@@ -230,7 +230,7 @@ test.describe("admin analytics — dashboard UI", () => {
     await expect(page.getByTestId("analytics-error")).toBeVisible();
     const retry = page.getByTestId("analytics-retry");
     await expect(retry).toBeVisible();
-    await expect(retry).toHaveText("Coba Lagi");
+    await expect(retry).toHaveText("Coba lagi");
 
     await retry.click();
     await expect(page.getByTestId("analytics-error")).toHaveCount(0);

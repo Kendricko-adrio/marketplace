@@ -88,8 +88,8 @@ test("handoff reviews actual transfer, and courier activity keeps absent event t
   await expect(page.getByRole("region", { name: "Keuangan pengiriman" })).toContainText("Rp 20.000");
   await expect(page.getByRole("region", { name: "Keuangan pengiriman" })).toContainText("Rp 25.000");
   await expect(page.getByRole("region", { name: "Keuangan pengiriman" })).toContainText("Belum ada tagihan");
-  await expect(page.getByRole("region", { name: "Activity delivery" })).toContainText("Waktu kejadian: Belum tersedia");
-  await expect(page.getByRole("region", { name: "Activity delivery" })).toContainText("Update diterima sistem:");
+  await expect(page.getByRole("region", { name: "Aktivitas pengiriman" })).toContainText("Waktu kejadian: Belum tersedia");
+  await expect(page.getByRole("region", { name: "Aktivitas pengiriman" })).toContainText("Update diterima sistem:");
   await page.getByRole("button", { name: "Catat serah terima", exact: true }).click();
   await expect(page.getByRole("dialog")).toContainText("FIXTURE-AWB");
   await expect(page.getByRole("dialog")).toContainText("Ini bukan bukti barang diterima pelanggan.");

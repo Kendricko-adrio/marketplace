@@ -35,9 +35,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 
 interface MarkdownEditorProps {
+  id?: string;
+  ariaLabelledBy?: string;
   value: string;
   onChange: (markdown: string) => void;
   placeholder?: string;
@@ -64,11 +67,16 @@ function ToolbarButton({
       type="button"
       variant="ghost"
       size="sm"
-      className={cn("h-8 w-8 p-0", isActive && "bg-muted text-foreground")}
+      className={cn(
+        "h-8 w-8 p-0",
+        isActive &&
+          "bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground"
+      )}
       onClick={onClick}
       disabled={disabled}
       title={title}
       aria-label={title}
+      aria-pressed={isActive}
     >
       {children}
     </Button>
@@ -76,6 +84,8 @@ function ToolbarButton({
 }
 
 export function MarkdownEditor({
+  id,
+  ariaLabelledBy,
   value,
   onChange,
   className,
@@ -121,8 +131,10 @@ export function MarkdownEditor({
     content: value,
     editorProps: {
       attributes: {
+        ...(id ? { id } : {}),
+        ...(ariaLabelledBy ? { "aria-labelledby": ariaLabelledBy } : {}),
         class:
-          "prose-editor min-h-[480px] max-w-none px-4 py-3 focus:outline-none",
+          "prose-editor bg-field min-h-[480px] max-w-none px-4 py-3 focus:outline-none",
       },
     },
     onUpdate: ({ editor }) => {
@@ -311,19 +323,23 @@ export function MarkdownEditor({
               ada.
             </DialogDescription>
           </DialogHeader>
-          <Input
-            type="url"
-            placeholder="https://"
-            value={linkUrl}
-            onChange={(e) => setLinkUrl(e.target.value)}
-            autoFocus
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                applyLink();
-              }
-            }}
-          />
+          <div className="space-y-2">
+            <Label htmlFor="markdown-link-url">URL Tautan</Label>
+            <Input
+              id="markdown-link-url"
+              type="url"
+              placeholder="https://"
+              value={linkUrl}
+              onChange={(e) => setLinkUrl(e.target.value)}
+              autoFocus
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  applyLink();
+                }
+              }}
+            />
+          </div>
           <DialogFooter className="gap-2 sm:gap-2">
             <Button
               type="button"

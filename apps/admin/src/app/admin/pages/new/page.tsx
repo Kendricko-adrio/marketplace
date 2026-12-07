@@ -1,6 +1,4 @@
-import Link from "next/link";
-import { ChevronLeft } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { AdminPageHeader } from "@/components/admin/patterns/AdminPageHeader";
 import {
   Card,
   CardContent,
@@ -20,18 +18,12 @@ export default async function NewPagePage() {
 
   return (
     <div className="space-y-6 max-w-5xl">
-      <div>
-        <Button asChild variant="ghost" size="sm" className="mb-2 -ml-2">
-          <Link href="/admin/pages">
-            <ChevronLeft className="h-4 w-4 mr-1" />
-            Kembali ke daftar halaman
-          </Link>
-        </Button>
-        <h2 className="text-2xl font-bold tracking-tight">Halaman Baru</h2>
-        <p className="text-muted-foreground text-sm mt-1">
-          Buat halaman statis baru dengan konten markdown.
-        </p>
-      </div>
+      <AdminPageHeader
+        title="Halaman Baru"
+        description="Buat halaman statis baru dengan konten markdown."
+        backHref="/admin/pages"
+        backLabel="Kembali ke daftar halaman"
+      />
 
       <Card>
         <CardHeader>

@@ -3,11 +3,15 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, Archive, Loader2, AlertTriangle } from "lucide-react";
+import { Archive, Loader2, AlertTriangle } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { AdminFormActions } from "@/components/admin/patterns/AdminFormActions";
+import { AdminPageHeader } from "@/components/admin/patterns/AdminPageHeader";
+import { AdminLoadingState } from "@/components/admin/patterns/AdminStateFeedback";
 import {
   Card,
   CardContent,
@@ -241,6 +245,7 @@ export function RoleEditorClient({ roleId }: { roleId: string }) {
           setMessage(body.error || "Gagal membuat role");
           return;
         }
+        toast.success("Role berhasil dibuat");
         router.push(`/admin/roles/${(body.data as RolePayload).id}`);
         return;
       }
@@ -268,6 +273,7 @@ export function RoleEditorClient({ roleId }: { roleId: string }) {
       const data = body.data as RolePayload;
       setRole(data);
       setMessage("Perubahan role tersimpan.");
+      toast.success("Perubahan role tersimpan");
     } finally {
       setSaving(false);
       setPendingImpact(null);
@@ -319,17 +325,14 @@ export function RoleEditorClient({ roleId }: { roleId: string }) {
       }
       await loadRole();
       setMessage("Role berhasil diaktifkan kembali.");
+      toast.success("Role berhasil diaktifkan kembali");
     } finally {
       setSaving(false);
     }
   };
 
   if (loading) {
-    return (
-      <div className="flex items-center justify-center py-16">
-        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-      </div>
-    );
+    return <AdminLoadingState label="Memuat data role..." />;
   }
 
   if (!isNew && !role) {
@@ -344,36 +347,31 @@ export function RoleEditorClient({ roleId }: { roleId: string }) {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <Button asChild variant="ghost" size="icon" aria-label="Kembali">
-            <Link href="/admin/roles">
-              <ArrowLeft className="h-4 w-4" />
-            </Link>
-          </Button>
-          <div>
-            <h1 className="text-xl font-bold text-foreground">
-              {isNew ? "Role Baru" : role!.name}
-            </h1>
-            {role && (
-              <p className="text-xs text-muted-foreground">
-                Versi {role.version} · {role.userCount} pengguna
-                {role.isSystem && " · Role sistem"}
-                {role.archived && " · Diarsipkan"}
-              </p>
-            )}
-          </div>
-        </div>
-        {!isNew && !isOwner && !role!.archived && !role!.isSystem && (
-          <Button
-            variant="outline"
-            data-testid="role-archive"
-            onClick={() => setArchiveOpen(true)}
-          >
-            <Archive className="mr-2 h-4 w-4" /> Arsipkan
-          </Button>
-        )}
-      </div>
+      <AdminPageHeader
+        title={isNew ? "Role Baru" : role!.name}
+        description={
+          role ? (
+            <>
+              Versi {role.version} · {role.userCount} pengguna
+              {role.isSystem && " · Role sistem"}
+              {role.archived && " · Diarsipkan"}
+            </>
+          ) : undefined
+        }
+        backHref="/admin/roles"
+        backLabel="Kembali ke daftar role"
+        actions={
+          !isNew && !isOwner && !role!.archived && !role!.isSystem ? (
+            <Button
+              variant="outline"
+              data-testid="role-archive"
+              onClick={() => setArchiveOpen(true)}
+            >
+              <Archive className="mr-2 h-4 w-4" /> Arsipkan
+            </Button>
+          ) : undefined
+        }
+      />
 
       {conflict && (
         <div
@@ -397,6 +395,10 @@ export function RoleEditorClient({ roleId }: { roleId: string }) {
         </p>
       )}
 
+      {!isOwner && mode !== "archived" && (
+        <p className="text-xs text-muted-foreground">* Wajib diisi</p>
+      )}
+
       <Card>
         <CardHeader>
           <CardTitle>Identitas</CardTitle>
@@ -409,11 +411,14 @@ export function RoleEditorClient({ roleId }: { roleId: string }) {
         </CardHeader>
         <CardContent className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-2">
-            <Label htmlFor="role-name">Nama Role</Label>
+            <Label htmlFor="role-name" required={!isOwner && mode !== "archived"}>
+              Nama Role
+            </Label>
             <Input
               id="role-name"
               value={name}
               onChange={(e) => setName(e.target.value)}
+              required={!isOwner && mode !== "archived"}
               disabled={isOwner || mode === "archived"}
             />
           </div>
@@ -466,7 +471,24 @@ export function RoleEditorClient({ roleId }: { roleId: string }) {
       )}
 
       {mode !== "archived" && !isOwner && (
-        <div className="flex items-center gap-3">
+        <AdminFormActions
+          cancelHref="/admin/roles"
+          cancelDisabled={saving}
+          disabledReason={
+            coverageError
+              ? "Perbaiki kesalahan cakupan izin terlebih dahulu."
+              : name.trim().length === 0
+                ? "Nama role wajib diisi."
+                : null
+          }
+        >
+          {!isNew && (
+            <Button asChild variant="ghost">
+              <Link href={`/admin/roles/new?cloneFrom=${roleId}`}>
+                Duplikat sebagai Role Baru
+              </Link>
+            </Button>
+          )}
           <Button
             onClick={requestSave}
             disabled={saving || coverageError || name.trim().length === 0}
@@ -475,14 +497,7 @@ export function RoleEditorClient({ roleId }: { roleId: string }) {
             {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
             {isNew ? "Simpan Role Baru" : "Simpan Perubahan"}
           </Button>
-          {!isNew && (
-            <Button asChild variant="ghost">
-              <Link href={`/admin/roles/new?cloneFrom=${roleId}`}>
-                Duplikat sebagai Role Baru
-              </Link>
-            </Button>
-          )}
-        </div>
+        </AdminFormActions>
       )}
 
       {mode === "archived" && (
@@ -508,7 +523,7 @@ export function RoleEditorClient({ roleId }: { roleId: string }) {
         <DialogContent data-testid="impact-dialog">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 text-amber-500" />
+              <AlertTriangle className="h-4 w-4 text-[color:var(--status-progress-foreground)]" />
               Pengurangan izin terdeteksi
             </DialogTitle>
             <DialogDescription>
@@ -534,9 +549,12 @@ export function RoleEditorClient({ roleId }: { roleId: string }) {
                 </span>
               </div>
               <div className="space-y-2">
-                <Label htmlFor="reduction-reason">Alasan pengurangan</Label>
+                <Label htmlFor="reduction-reason" required>
+                  Alasan pengurangan
+                </Label>
                 <Textarea
                   id="reduction-reason"
+                  required
                   value={reduceReason}
                   onChange={(e) => setReduceReason(e.target.value)}
                   placeholder="Wajib diisi untuk pengurangan hak akses"
@@ -571,9 +589,12 @@ export function RoleEditorClient({ roleId }: { roleId: string }) {
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2">
-            <Label htmlFor="archive-reason">Alasan pengarsipan</Label>
+            <Label htmlFor="archive-reason" required>
+              Alasan pengarsipan
+            </Label>
             <Textarea
               id="archive-reason"
+              required
               value={archiveReason}
               onChange={(e) => setArchiveReason(e.target.value)}
             />

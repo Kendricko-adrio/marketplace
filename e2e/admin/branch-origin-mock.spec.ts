@@ -84,9 +84,19 @@ const ORIGIN_LABELS = {
   shippingPostalCode: "Kode Pos Asal Kirim",
 } as const;
 
+async function selectRadixRegion(page: Page, label: string, optionName: string) {
+  await page.getByRole("combobox", { name: label }).click();
+  await page.getByRole("option", { name: optionName, exact: true }).click();
+}
+
 async function selectRegion(page: Page) {
-  for (const [label, value] of [["Provinsi Pengiriman", "01"], ["Kota/Kabupaten Pengiriman", "0101"], ["Kecamatan Pengiriman", "010101"], ["Kelurahan/Desa Pengiriman", "01010101"]]) {
-    await page.getByLabel(label, { exact: true }).selectOption(value);
+  for (const [label, optionName] of [
+    ["Provinsi Pengiriman", "Fixture Province"],
+    ["Kota/Kabupaten Pengiriman", "Fixture City"],
+    ["Kecamatan Pengiriman", "Fixture District"],
+    ["Kelurahan/Desa Pengiriman", "Fixture Area"],
+  ]) {
+    await selectRadixRegion(page, label, optionName);
   }
 }
 
@@ -224,8 +234,8 @@ test.describe("mock-only verified branch shipping regions", () => {
       await page.goto("/admin/branches/new");
       await page.getByLabel("Nama Cabang").fill("E2E Region Create");
       await page.getByLabel("Kode Cabang").fill(`${FIXTURE_CODE}NEW`);
-      await page.getByLabel("Kota", { exact: true }).fill("General City");
-      await page.getByLabel("Alamat", { exact: true }).fill("General Address");
+      await page.getByRole("textbox", { name: "Kota", exact: true }).fill("General City");
+      await page.getByRole("textbox", { name: "Alamat", exact: true }).fill("General Address");
       const save = page.getByRole("button", { name: "Buat Cabang", exact: true });
       await expect(save).toBeDisabled();
       await selectRegion(page);
@@ -268,7 +278,7 @@ test.describe("mock-only verified branch shipping regions", () => {
     await expect(page.getByText("Wilayah tersimpan tidak tersedia. Pilih ulang wilayah ini.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Simpan Perubahan" })).toBeDisabled();
     await expect(page.getByLabel("Kode Pos Asal Kirim")).toHaveValue("01234");
-    await expect(page.getByLabel("Kelurahan/Desa Pengiriman")).toHaveValue("01010101");
+    await expect(page.getByRole("combobox", { name: "Kelurahan/Desa Pengiriman" })).toContainText("Pilihan tersimpan perlu diverifikasi");
     await page.close();
   });
 
@@ -295,20 +305,22 @@ test.describe("mock-only verified branch shipping regions", () => {
     });
     try {
       await page.goto(`/admin/branches/${branchId}/edit`);
-      await page.getByLabel("Kelurahan/Desa Pengiriman").selectOption("01010102");
+      await selectRadixRegion(page, "Kelurahan/Desa Pengiriman", "Same Postcode Area");
       await expect(page.getByLabel("Kode Pos Asal Kirim")).toHaveValue("01234");
-      await page.getByLabel("Kecamatan Pengiriman").selectOption("");
-      await expect(page.getByLabel("Kelurahan/Desa Pengiriman")).toHaveValue("");
-      await expect(page.getByLabel("Kode Pos Asal Kirim")).toHaveValue("");
-      await page.getByLabel("Provinsi Pengiriman").selectOption("02");
+      await selectRadixRegion(page, "Provinsi Pengiriman", "Delayed Province");
       await started;
-      await expect(page.getByLabel("Kota/Kabupaten Pengiriman")).toBeDisabled();
-      await page.getByLabel("Provinsi Pengiriman").selectOption("03");
-      await expect(page.getByLabel("Kota/Kabupaten Pengiriman")).toBeEnabled();
+      await expect(page.getByRole("combobox", { name: "Kota/Kabupaten Pengiriman" })).toBeDisabled();
+      await expect(page.getByRole("combobox", { name: "Kelurahan/Desa Pengiriman" })).toContainText("Pilih wilayah");
+      await expect(page.getByLabel("Kode Pos Asal Kirim")).toHaveValue("");
+      await selectRadixRegion(page, "Provinsi Pengiriman", "Current Province");
+      await expect(page.getByRole("combobox", { name: "Kota/Kabupaten Pengiriman" })).toBeEnabled();
       releaseOld();
-      await expect(page.getByLabel("Kota/Kabupaten Pengiriman").locator("option")).toHaveText(["Pilih wilayah", "Current City"]);
-      await expect(page.getByLabel("Kecamatan Pengiriman")).toHaveValue("");
-      await expect(page.getByLabel("Kelurahan/Desa Pengiriman")).toHaveValue("");
+      await page.getByRole("combobox", { name: "Kota/Kabupaten Pengiriman" }).click();
+      await expect(page.getByRole("option", { name: "Current City", exact: true })).toBeVisible();
+      await expect(page.getByRole("option", { name: "Stale City", exact: true })).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("combobox", { name: "Kecamatan Pengiriman" })).toContainText("Pilih wilayah");
+      await expect(page.getByRole("combobox", { name: "Kelurahan/Desa Pengiriman" })).toContainText("Pilih wilayah");
       await expect(page.getByLabel("Kode Pos Asal Kirim")).toHaveValue("");
       await expect(page.getByRole("button", { name: "Simpan Perubahan" })).toBeDisabled();
     } finally { releaseOld?.(); await page.close(); }
@@ -330,15 +342,15 @@ test.describe("mock-only verified branch shipping regions", () => {
     try {
       await page.goto(`/admin/branches/${branchId}/edit`);
       await expect(page.getByRole("button", { name: "Simpan Perubahan" })).toBeEnabled();
-      await page.getByLabel("Provinsi Pengiriman").selectOption("02");
+      await selectRadixRegion(page, "Provinsi Pengiriman", "Other Province");
       delay = true;
-      await page.getByLabel("Provinsi Pengiriman").selectOption("01");
+      await selectRadixRegion(page, "Provinsi Pengiriman", "Fixture Province");
       await requested;
-      await expect(page.getByLabel("Kota/Kabupaten Pengiriman")).toBeDisabled();
+      await expect(page.getByRole("combobox", { name: "Kota/Kabupaten Pengiriman" })).toBeDisabled();
       await expect(page.getByLabel("Kode Pos Asal Kirim")).toHaveValue("");
       release();
-      await expect(page.getByLabel("Kota/Kabupaten Pengiriman")).toBeEnabled();
-      await expect(page.getByLabel("Kota/Kabupaten Pengiriman")).toHaveValue("");
+      await expect(page.getByRole("combobox", { name: "Kota/Kabupaten Pengiriman" })).toBeEnabled();
+      await expect(page.getByRole("combobox", { name: "Kota/Kabupaten Pengiriman" })).toContainText("Pilih wilayah");
     } finally { release?.(); await page.close(); }
   });
 
@@ -367,10 +379,7 @@ test.describe("mock-only verified branch shipping regions", () => {
     // Fill the four origin inputs (proposed labels; see header doc).
     await page.getByLabel(ORIGIN_LABELS.shippingPhone, { exact: true }).fill(ORIGIN.shippingPhone);
     await page.getByLabel(ORIGIN_LABELS.shippingAddress, { exact: true }).fill(ORIGIN.shippingAddress);
-    await page.getByLabel("Provinsi Pengiriman", { exact: true }).selectOption("01");
-    await page.getByLabel("Kota/Kabupaten Pengiriman", { exact: true }).selectOption("0101");
-    await page.getByLabel("Kecamatan Pengiriman", { exact: true }).selectOption("010101");
-    await page.getByLabel("Kelurahan/Desa Pengiriman", { exact: true }).selectOption("01010101");
+    await selectRegion(page);
     await expect(page.getByLabel(ORIGIN_LABELS.shippingPostalCode, { exact: true })).toHaveValue("01234");
     await expect(page.getByLabel(ORIGIN_LABELS.shippingPostalCode, { exact: true })).toHaveAttribute("readonly", "");
     await page.getByRole("button", { name: /Simpan Perubahan/ }).click();
@@ -405,8 +414,8 @@ test.describe("mock-only verified branch shipping regions", () => {
     await expect(page.getByLabel(ORIGIN_LABELS.shippingPostalCode, { exact: true })).toHaveValue(
       ORIGIN.shippingPostalCode
     );
-    await expect(page.getByLabel("Kelurahan/Desa Pengiriman", { exact: true })).toHaveValue(ORIGIN.shippingAreaId);
-    await expect(page.getByLabel("Kota", { exact: true })).toHaveValue(FIXTURE_CITY);
+    await expect(page.getByRole("combobox", { name: "Kelurahan/Desa Pengiriman" })).toContainText("Fixture Area");
+    await expect(page.getByRole("textbox", { name: "Kota", exact: true })).toHaveValue(FIXTURE_CITY);
 
     await page.close();
   });

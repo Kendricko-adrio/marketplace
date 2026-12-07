@@ -79,7 +79,7 @@ export default function ProductFilterEditor({
       {showSearch && (
         <div className="space-y-1">
           <Label className="text-xs" htmlFor={`${idPrefix}-search`}>
-            Search (opsional)
+            Search
           </Label>
           <Input
             id={`${idPrefix}-search`}

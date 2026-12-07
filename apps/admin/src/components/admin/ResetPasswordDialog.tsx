@@ -3,7 +3,6 @@
 import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import {
@@ -14,6 +13,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { PasswordInput } from "@/components/admin/patterns/PasswordInput";
 import { CredentialsDialog, type CredentialsData } from "./CredentialsDialog";
 
 interface ResetPasswordDialogProps {
@@ -71,6 +71,12 @@ export function ResetPasswordDialog({
         setError("Password minimal 8 karakter.");
         return;
       }
+      if (!/(?=.*[a-z])(?=.*[A-Z])(?=.*\d).+/.test(password)) {
+        setError(
+          "Password harus mengandung huruf besar, huruf kecil, dan angka."
+        );
+        return;
+      }
       if (password !== confirmPassword) {
         setError("Konfirmasi password tidak cocok.");
         return;
@@ -119,7 +125,10 @@ export function ResetPasswordDialog({
           </DialogHeader>
 
           {error && (
-            <div className="bg-destructive/10 text-destructive text-sm p-3 rounded-md">
+            <div
+              role="alert"
+              className="bg-destructive/10 text-destructive text-sm p-3 rounded-md"
+            >
               {error}
             </div>
           )}
@@ -165,42 +174,56 @@ export function ResetPasswordDialog({
                     Atur Manual
                   </Label>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    HQ mengetik kata sandi sendiri (min. 8 karakter).
+                    Ketik kata sandi sendiri (min. 8 karakter).
                   </p>
                 </div>
               </div>
             </RadioGroup>
 
             {passwordMode === "manual" && (
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="space-y-2">
-                  <Label htmlFor="rp-password">Kata Sandi Baru</Label>
-                  <Input
-                    id="rp-password"
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    required={passwordMode === "manual"}
-                    disabled={submitting}
-                    minLength={8}
-                  />
+              <div className="space-y-3">
+                <p className="text-xs text-muted-foreground">* Wajib diisi</p>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-2">
+                    <Label htmlFor="rp-password" required>Kata Sandi Baru</Label>
+                    <PasswordInput
+                      id="rp-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="••••••••"
+                      required={passwordMode === "manual"}
+                      disabled={submitting}
+                      minLength={8}
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="rp-confirm" required>Konfirmasi</Label>
+                    <PasswordInput
+                      id="rp-confirm"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="••••••••"
+                      required={passwordMode === "manual"}
+                      disabled={submitting}
+                    />
+                  </div>
                 </div>
-                <div className="space-y-2">
-                  <Label htmlFor="rp-confirm">Konfirmasi</Label>
-                  <Input
-                    id="rp-confirm"
-                    type="password"
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    required={passwordMode === "manual"}
-                    disabled={submitting}
-                  />
-                </div>
+                <p className="text-xs text-muted-foreground">
+                  Minimal 8 karakter, mengandung huruf besar, huruf kecil, dan angka.
+                </p>
               </div>
             )}
 
-            <DialogFooter>
-              <Button type="submit" disabled={submitting} className="w-full">
+            <DialogFooter className="gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleClose}
+                disabled={submitting}
+              >
+                Batal
+              </Button>
+              <Button type="submit" disabled={submitting}>
                 {submitting && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
                 Reset Kata Sandi
               </Button>

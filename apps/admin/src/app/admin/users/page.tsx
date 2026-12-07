@@ -1,19 +1,18 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
-  MoreHorizontal,
-  UserPlus,
-  Search,
-  ShieldCheck,
   KeyRound,
+  MoreHorizontal,
   Pencil,
+  ShieldCheck,
   Trash2,
-  AlertCircle,
+  UserPlus,
 } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import {
   Table,
   TableBody,
@@ -29,9 +28,9 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import {
   Card,
   CardContent,
+  CardDescription,
   CardHeader,
   CardTitle,
-  CardDescription,
 } from "@/components/ui/card";
 import {
   DropdownMenu,
@@ -41,15 +40,15 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ResetPasswordDialog } from "@/components/admin/ResetPasswordDialog";
+import { AdminPageHeader } from "@/components/admin/patterns/AdminPageHeader";
+import { AdminSearchInput } from "@/components/admin/patterns/AdminSearchInput";
+import {
+  AdminEmptyState,
+  AdminErrorBanner,
+  AdminLoadingState,
+} from "@/components/admin/patterns/AdminStateFeedback";
 import { buildResetPasswordPayload } from "@/lib/reset-password-contract";
 import { useAuth } from "@/providers/auth-provider";
 import {
@@ -92,25 +91,64 @@ interface RoleFilterOption {
 }
 
 export default function AdminUsersPage() {
+  return (
+    <Suspense fallback={<AdminLoadingState label="Memuat pengguna..." />}>
+      <UsersList />
+    </Suspense>
+  );
+}
+
+function UsersList() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const urlSearch = searchParams.get("search") ?? "";
+  const roleFilter = searchParams.get("roleId") ?? "all";
+
   const [users, setUsers] = useState<UserRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
-  const [roleFilter, setRoleFilter] = useState<string>("all");
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [searchInput, setSearchInput] = useState(urlSearch);
   const [roles, setRoles] = useState<RoleFilterOption[]>([]);
 
-  // Reset password dialog state
   const [resetOpen, setResetOpen] = useState(false);
   const [resetTarget, setResetTarget] = useState<UserRow | null>(null);
 
-  // Delete dialog state
   const [deleteTarget, setDeleteTarget] = useState<UserRow | null>(null);
-  const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const { hasPermission } = useAuth();
 
-  // Dynamic Role list for the filter select; failures leave only the
-  // "all" option instead of blocking the directory.
+  useEffect(() => {
+    setSearchInput(urlSearch);
+  }, [urlSearch]);
+
+  const updateUrl = useCallback(
+    (updates: { search?: string; roleId?: string }) => {
+      const next = new URLSearchParams(searchParams.toString());
+      if (updates.search !== undefined) {
+        if (updates.search) next.set("search", updates.search);
+        else next.delete("search");
+      }
+      if (updates.roleId !== undefined) {
+        if (updates.roleId === "all") next.delete("roleId");
+        else next.set("roleId", updates.roleId);
+      }
+      const qs = next.toString();
+      router.replace(qs ? `/admin/users?${qs}` : "/admin/users", {
+        scroll: false,
+      });
+    },
+    [router, searchParams],
+  );
+
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (trimmed === urlSearch) return;
+    const handle = setTimeout(() => {
+      updateUrl({ search: trimmed });
+    }, 300);
+    return () => clearTimeout(handle);
+  }, [searchInput, urlSearch, updateUrl]);
+
   useEffect(() => {
     fetch("/api/admin/roles")
       .then(async (res) => {
@@ -118,45 +156,44 @@ export default function AdminUsersPage() {
         const body = await res.json();
         if (body.success) {
           setRoles(
-            (body.data as Array<{
-              id: string;
-              name: string;
-              archived: boolean;
-            }>).filter((role) => !role.archived)
+            (
+              body.data as Array<{
+                id: string;
+                name: string;
+                archived: boolean;
+              }>
+            ).filter((role) => !role.archived),
           );
         }
       })
-      .catch(() => {
-        // Filter stays unavailable; the list itself still loads.
-      });
+      .catch(() => {});
   }, []);
 
   const fetchUsers = useCallback(async () => {
     setLoading(true);
-    setError(null);
+    setFetchError(null);
     try {
       const params = new URLSearchParams();
-      if (search) params.set("search", search);
+      if (urlSearch) params.set("search", urlSearch);
       if (roleFilter !== "all") params.set("roleId", roleFilter);
       const res = await fetch(`/api/admin/users?${params.toString()}`);
       const json = await res.json();
       if (!json.success) throw new Error(json.error);
       setUsers(json.data);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Gagal memuat data");
+      setFetchError(err instanceof Error ? err.message : "Gagal memuat data");
     } finally {
       setLoading(false);
     }
-  }, [search, roleFilter]);
+  }, [urlSearch, roleFilter]);
 
   useEffect(() => {
-    const t = setTimeout(fetchUsers, 250);
-    return () => clearTimeout(t);
+    void fetchUsers();
   }, [fetchUsers]);
 
   const handleResetPassword = async (
     passwordMode: "generate" | "manual",
-    password?: string
+    password?: string,
   ): Promise<{ password: string }> => {
     if (!resetTarget) throw new Error("Tidak ada target");
     const res = await fetch(
@@ -165,7 +202,7 @@ export default function AdminUsersPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(buildResetPasswordPayload(passwordMode, password)),
-      }
+      },
     );
     const json = await res.json();
     if (!res.ok || !json.success) {
@@ -185,62 +222,64 @@ export default function AdminUsersPage() {
       if (!res.ok || !json.success) {
         throw new Error(json.error || "Gagal menghapus pengguna");
       }
-      setDeleteOpen(false);
+      toast.success("Pengguna berhasil dihapus");
       setDeleteTarget(null);
-      fetchUsers();
+      void fetchUsers();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Gagal menghapus");
+      toast.error(err instanceof Error ? err.message : "Gagal menghapus pengguna");
     } finally {
       setDeleting(false);
     }
   };
 
+  const isFiltered = Boolean(urlSearch) || roleFilter !== "all";
+
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight">Pengguna &amp; Akses</h2>
-          <p className="text-sm text-muted-foreground mt-1">
-            Kelola akun admin, peran, dan akses cabang.
-          </p>
-        </div>
-        {hasPermission("users", "edit") && (
-          <Button asChild className="gap-2">
-            <Link href="/admin/users/new">
-              <UserPlus className="h-4 w-4" /> Tambah Admin
-            </Link>
-          </Button>
-        )}
-      </div>
+      <AdminPageHeader
+        title="Pengguna & Akses"
+        description="Kelola akun admin, peran, dan akses cabang."
+        actions={
+          hasPermission("users", "edit") ? (
+            <Button asChild className="gap-2">
+              <Link href="/admin/users/new">
+                <UserPlus className="h-4 w-4" aria-hidden /> Tambah Admin
+              </Link>
+            </Button>
+          ) : null
+        }
+      />
 
-      {error && (
-        <div className="bg-destructive/10 text-destructive text-sm p-3 rounded-md flex items-center gap-2">
-          <AlertCircle className="h-4 w-4" />
-          {error}
-        </div>
+      {fetchError && (
+        <AdminErrorBanner
+          message={fetchError}
+          onRetry={() => void fetchUsers()}
+        />
       )}
 
       <Card>
         <CardHeader>
           <CardTitle>Daftar Pengguna</CardTitle>
           <CardDescription>
-            Total {users.length} pengguna. Hanya HQ yang dapat mengelola
-            pengguna.
+            Total {users.length} pengguna. Akses mengikuti pengaturan Hak Akses
+            Role.
           </CardDescription>
         </CardHeader>
-        <CardContent>
-          <div className="flex flex-col sm:flex-row gap-3 mb-6">
-            <div className="relative flex-1 max-w-sm">
-              <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-              <Input
-                placeholder="Cari nama, email, username..."
-                className="pl-8"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-            </div>
-            <Select value={roleFilter} onValueChange={setRoleFilter}>
-              <SelectTrigger className="w-[180px]">
+        <CardContent className="space-y-4">
+          <div className="flex flex-col gap-3 sm:flex-row">
+            <AdminSearchInput
+              value={searchInput}
+              onChange={setSearchInput}
+              onClear={() => updateUrl({ search: "" })}
+              placeholder="Cari nama, email, username..."
+              ariaLabel="Cari pengguna"
+              className="max-w-sm flex-1"
+            />
+            <Select
+              value={roleFilter}
+              onValueChange={(value) => updateUrl({ roleId: value })}
+            >
+              <SelectTrigger aria-label="Filter peran" className="w-[180px]">
                 <SelectValue placeholder="Filter peran" />
               </SelectTrigger>
               <SelectContent>
@@ -254,32 +293,28 @@ export default function AdminUsersPage() {
             </Select>
           </div>
 
-          <div className="rounded-md border">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="w-[280px]">Pengguna</TableHead>
-                  <TableHead>Peran</TableHead>
-                  <TableHead>Cabang</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Aksi</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {loading ? (
+          {loading ? (
+            <AdminLoadingState label="Memuat pengguna..." />
+          ) : users.length === 0 ? (
+            <AdminEmptyState
+              isFiltered={isFiltered}
+              emptyMessage="Belum ada pengguna."
+              filteredMessage="Tidak ada pengguna yang cocok dengan pencarian/filter."
+            />
+          ) : (
+            <div className="overflow-x-auto rounded-md border">
+              <Table>
+                <TableHeader>
                   <TableRow>
-                    <TableCell colSpan={5} className="text-center py-8 text-muted-foreground">
-                      Memuat...
-                    </TableCell>
+                    <TableHead className="w-[280px]">Pengguna</TableHead>
+                    <TableHead>Peran</TableHead>
+                    <TableHead>Cabang</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead className="text-right">Aksi</TableHead>
                   </TableRow>
-                ) : users.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={5} className="text-center py-8 text-muted-foreground">
-                      Tidak ada pengguna ditemukan.
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  users.map((user) => (
+                </TableHeader>
+                <TableBody>
+                  {users.map((user) => (
                     <TableRow key={user.id}>
                       <TableCell>
                         <div className="flex items-center gap-3">
@@ -289,10 +324,15 @@ export default function AdminUsersPage() {
                             </AvatarFallback>
                           </Avatar>
                           <div>
-                            <div className="font-medium flex items-center gap-2">
+                            <div className="flex items-center gap-2 font-medium">
                               {user.name}
                               {user.mustResetPassword && (
-                                <StatusBadge tone={getStatusTone("admin-user", "reset_required")}>
+                                <StatusBadge
+                                  tone={getStatusTone(
+                                    "admin-user",
+                                    "reset_required",
+                                  )}
+                                >
                                   Reset diperlukan
                                 </StatusBadge>
                               )}
@@ -311,7 +351,7 @@ export default function AdminUsersPage() {
                       <TableCell>
                         <Badge className="gap-1">
                           {user.role?.isSystem && (
-                            <ShieldCheck className="h-3 w-3" />
+                            <ShieldCheck className="h-3 w-3" aria-hidden />
                           )}
                           {user.role?.name ?? "—"}
                         </Badge>
@@ -320,7 +360,7 @@ export default function AdminUsersPage() {
                         {user.branch ? (
                           <span className="text-sm">
                             {user.branch.name}
-                            <span className="text-xs text-muted-foreground ml-1">
+                            <span className="ml-1 text-xs text-muted-foreground">
                               ({user.branch.code})
                             </span>
                           </span>
@@ -331,57 +371,85 @@ export default function AdminUsersPage() {
                         )}
                       </TableCell>
                       <TableCell>
-                        <StatusBadge tone={getStatusTone("admin-user", "active")}>
-                          Aktif
+                        <StatusBadge
+                          tone={getStatusTone(
+                            "admin-user",
+                            user.isActive ? "active" : "inactive",
+                          )}
+                        >
+                          {user.isActive ? "Aktif" : "Nonaktif"}
                         </StatusBadge>
                       </TableCell>
                       <TableCell className="text-right">
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button variant="ghost" className="h-8 w-8 p-0">
-                              <span className="sr-only">Open menu</span>
-                              <MoreHorizontal className="h-4 w-4" />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
-                            <DropdownMenuLabel>Aksi</DropdownMenuLabel>
-                            <DropdownMenuItem asChild>
-                              <Link href={`/admin/users/${user.id}/edit`}>
-                                <Pencil className="mr-2 h-4 w-4" /> Edit
-                              </Link>
-                            </DropdownMenuItem>
-                            {hasPermission("users", "edit") && (
-                              <DropdownMenuItem
-                                onClick={() => {
-                                  setResetTarget(user);
-                                  setResetOpen(true);
-                                }}
+                        {(hasPermission("users", "edit") ||
+                          hasPermission("users", "delete")) && (
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 p-0"
+                                aria-label={`Aksi untuk ${user.name}`}
                               >
-                                <KeyRound className="mr-2 h-4 w-4" /> Reset
-                                Password
-                              </DropdownMenuItem>
-                            )}
-                            <DropdownMenuSeparator />
-                            {hasPermission("users", "delete") && (
-                              <DropdownMenuItem
-                                className="text-destructive focus:text-destructive"
-                                onClick={() => {
-                                  setDeleteTarget(user);
-                                  setDeleteOpen(true);
-                                }}
-                              >
-                                <Trash2 className="mr-2 h-4 w-4" /> Hapus
-                              </DropdownMenuItem>
-                            )}
-                          </DropdownMenuContent>
-                        </DropdownMenu>
+                                <MoreHorizontal
+                                  className="h-4 w-4"
+                                  aria-hidden
+                                />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                              <DropdownMenuLabel>Aksi</DropdownMenuLabel>
+                              {hasPermission("users", "edit") && (
+                                <>
+                                  <DropdownMenuItem asChild>
+                                    <Link href={`/admin/users/${user.id}/edit`}>
+                                      <Pencil
+                                        className="mr-2 h-4 w-4"
+                                        aria-hidden
+                                      />{" "}
+                                      Edit
+                                    </Link>
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem
+                                    onClick={() => {
+                                      setResetTarget(user);
+                                      setResetOpen(true);
+                                    }}
+                                  >
+                                    <KeyRound
+                                      className="mr-2 h-4 w-4"
+                                      aria-hidden
+                                    />{" "}
+                                    Reset Password
+                                  </DropdownMenuItem>
+                                </>
+                              )}
+                              {hasPermission("users", "edit") &&
+                                hasPermission("users", "delete") && (
+                                  <DropdownMenuSeparator />
+                                )}
+                              {hasPermission("users", "delete") && (
+                                <DropdownMenuItem
+                                  className="text-destructive focus:text-destructive"
+                                  onClick={() => setDeleteTarget(user)}
+                                >
+                                  <Trash2
+                                    className="mr-2 h-4 w-4"
+                                    aria-hidden
+                                  />{" "}
+                                  Hapus
+                                </DropdownMenuItem>
+                              )}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        )}
                       </TableCell>
                     </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </div>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -401,40 +469,25 @@ export default function AdminUsersPage() {
         onConfirm={handleResetPassword}
       />
 
-      <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
-        <DialogContent className="sm:max-w-[420px]">
-          <DialogHeader>
-            <DialogTitle>Hapus Pengguna?</DialogTitle>
-            <DialogDescription>
-              Anda akan menghapus{" "}
-              <strong>{deleteTarget?.name}</strong> ({deleteTarget?.email}).
-              Tindakan ini tidak dapat dibatalkan. Semua sesi pengguna akan
-              dihapus.
-            </DialogDescription>
-          </DialogHeader>
-          {error && (
-            <div className="bg-destructive/10 text-destructive text-sm p-3 rounded-md">
-              {error}
-            </div>
-          )}
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => setDeleteOpen(false)}
-              disabled={deleting}
-            >
-              Batal
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={handleDelete}
-              disabled={deleting}
-            >
-              {deleting ? "Menghapus..." : "Hapus"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <ConfirmDialog
+        open={!!deleteTarget}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+        title="Hapus Pengguna?"
+        description={
+          deleteTarget ? (
+            <>
+              Anda akan menghapus <strong>{deleteTarget.name}</strong> (
+              {deleteTarget.email}). Tindakan ini tidak dapat dibatalkan. Semua
+              sesi pengguna akan dihapus.
+            </>
+          ) : null
+        }
+        confirmLabel="Hapus"
+        loading={deleting}
+        onConfirm={handleDelete}
+      />
     </div>
   );
 }

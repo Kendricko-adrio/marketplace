@@ -176,7 +176,7 @@ export function DiscountSimulationPanel(props: {
         ) : (
           <div className="space-y-4">
             {stale ? (
-              <p className="rounded-md border border-amber-500/60 p-3 text-sm">
+              <p className="rounded-md border border-[color:var(--status-progress-border)] bg-[color:var(--status-progress-background)] p-3 text-sm text-[color:var(--status-progress-foreground)]">
                 Konfigurasi berubah setelah simulasi ini dijalankan. Jalankan lagi
                 untuk hasil terkini.
               </p>

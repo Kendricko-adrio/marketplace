@@ -7,19 +7,74 @@ import { Loader2 } from "lucide-react";
 import { useAuth } from "@/providers/auth-provider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { getStatusTone } from "@marketplace/ui/src/lib/status-presentation";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { DELIVERY_STAGE_LABELS, type DeliveryStage } from "@/lib/delivery-workflow";
+import { getStatusToneClassName } from "@marketplace/ui/src/lib/status-styles";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import {
+  AdminEmptyState,
+  AdminErrorBanner,
+} from "@/components/admin/patterns/AdminStateFeedback";
+import { AdminPageHeader } from "@/components/admin/patterns/AdminPageHeader";
+import { AdminPagination } from "@/components/admin/patterns/AdminPagination";
+import { AdminSearchInput } from "@/components/admin/patterns/AdminSearchInput";
+import {
+  DELIVERY_STAGE_LABELS,
+  type DeliveryStage,
+} from "@/lib/delivery-workflow";
+import {
+  ORDER_STATUS_LABELS,
+  getOrderStatusLabel,
+  getPaymentStatusLabel,
+} from "@/lib/admin-labels";
+import { cn } from "@/lib/utils";
 
-type Row = { id: string; createdAt: string; status: string; paymentStatus: string; total: string; fulfillmentMethod: string; customer: { name: string }; branch: { name: string } | null; stage?: DeliveryStage; stockNeedsReview?: boolean };
-const QUEUES = { actionable: "Perlu dikerjakan", followup: "Tindak lanjut", monitoring: "Monitoring", completed: "Selesai", all: "Semua pengiriman" };
-const STATUS = { pending_payment: "Menunggu Pembayaran", processing: "Diproses", ready_for_pickup: "Siap Diambil", completed: "Selesai", cancelled: "Dibatalkan", failed_payment: "Pembayaran Gagal" };
-const selectClass = "h-9 max-w-full rounded-md border bg-[var(--field)] px-3 text-sm focus-visible:outline-2 focus-visible:outline-ring";
+type Row = {
+  id: string;
+  createdAt: string;
+  status: string;
+  paymentStatus: string;
+  total: string;
+  fulfillmentMethod: string;
+  customer: { name: string };
+  branch: { name: string } | null;
+  stage?: DeliveryStage;
+  stockNeedsReview?: boolean;
+};
+
+const QUEUES = {
+  actionable: "Perlu dikerjakan",
+  followup: "Tindak lanjut",
+  monitoring: "Monitoring",
+  completed: "Selesai",
+  all: "Semua pengiriman",
+} as const;
+
+const ALL_SENTINEL = "__all__";
 
 export default function AdminOrdersPage() {
-  return <Suspense fallback={<p>Memuat pesanan…</p>}><OrdersList /></Suspense>;
+  return (
+    <Suspense fallback={<p>Memuat pesanan…</p>}>
+      <OrdersList />
+    </Suspense>
+  );
 }
+
 function OrdersList() {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
@@ -32,11 +87,24 @@ function OrdersList() {
   const [searchInput, setSearchInput] = useState(urlSearch);
   const [retryKey, setRetryKey] = useState(0);
   const [rows, setRows] = useState<Row[]>([]);
-  const [pagination, setPagination] = useState({ total: 0, baseTotal: 0, totalPages: 0, page: 1 });
+  const [pagination, setPagination] = useState({
+    total: 0,
+    baseTotal: 0,
+    totalPages: 0,
+    page: 1,
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [branches, setBranches] = useState<Array<{ id: string; name: string }>>([]);
-  const allScope = policy?.grants.some((grant) => grant.module === "orders" && grant.action === "view" && grant.scope === "all_branches") || policy?.role.key === "system_owner";
+  const [branches, setBranches] = useState<Array<{ id: string; name: string }>>(
+    [],
+  );
+  const allScope =
+    policy?.grants.some(
+      (grant) =>
+        grant.module === "orders" &&
+        grant.action === "view" &&
+        grant.scope === "all_branches",
+    ) || policy?.role.key === "system_owner";
   const currentUrl = `/admin/orders${query.toString() ? `?${query}` : ""}`;
 
   useEffect(() => {
@@ -58,21 +126,37 @@ function OrdersList() {
 
   function change(key: string, value: string) {
     const next = new URLSearchParams(query.toString());
-    if (value) next.set(key, value); else next.delete(key);
+    if (value) next.set(key, value);
+    else next.delete(key);
     if (key !== "page") next.delete("page");
-    if (key === "tab") { next.delete("stage"); next.delete("status"); next.delete("queue"); }
+    if (key === "tab") {
+      next.delete("stage");
+      next.delete("status");
+      next.delete("queue");
+    }
     if (key === "queue" && value === "followup") {
-      router.push(`/admin/orders/follow-up?returnTo=${encodeURIComponent(currentUrl)}`);
+      router.push(
+        `/admin/orders/follow-up?returnTo=${encodeURIComponent(currentUrl)}`,
+      );
       return;
     }
     startTransition(() => router.replace(`/admin/orders?${next}`));
   }
+
   useEffect(() => {
     if (!allScope || !hasPermission("branches", "view")) return;
     let active = true;
-    fetch("/api/admin/branches?limit=100").then((response) => response.json()).then((body) => { if (active && body.success) setBranches(body.data); }).catch(() => {});
-    return () => { active = false; };
+    fetch("/api/admin/branches?limit=100")
+      .then((response) => response.json())
+      .then((body) => {
+        if (active && body.success) setBranches(body.data);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, [allScope, hasPermission]);
+
   useEffect(() => {
     let active = true;
     const params = new URLSearchParams(query.toString());
@@ -81,76 +165,355 @@ function OrdersList() {
     if (tab === "delivery") params.set("queue", queue);
     params.set("limit", "20");
     async function load() {
-      setLoading(true); setError("");
+      setLoading(true);
+      setError("");
       try {
         const response = await fetch(`/api/admin/orders?${params}`);
         const body = await response.json();
         if (!response.ok || !body.success) throw new Error("read failed");
         if (!active) return;
-        setRows(body.data); setPagination({ ...body.pagination, baseTotal: body.pagination.baseTotal ?? body.pagination.total });
+        setRows(body.data);
+        setPagination({
+          ...body.pagination,
+          baseTotal: body.pagination.baseTotal ?? body.pagination.total,
+        });
         if (body.pagination.page !== page) {
-          const next = new URLSearchParams(query.toString()); next.set("page", String(body.pagination.page)); router.replace(`/admin/orders?${next}`);
+          const next = new URLSearchParams(query.toString());
+          next.set("page", String(body.pagination.page));
+          router.replace(`/admin/orders?${next}`);
         }
-      } catch { if (active) { setRows([]); setError("Daftar pesanan belum berhasil dimuat."); } }
-      finally { if (active) setLoading(false); }
+      } catch {
+        if (active) {
+          setRows([]);
+          setError("Daftar pesanan belum berhasil dimuat.");
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
     }
     void load();
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [query, tab, queue, page, router, retryKey]);
+
   if (policyStatus !== "ready" || !hasPermission("orders", "view")) return null;
-  return <div className="min-w-0 space-y-4">
-    <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-2xl font-bold">Pesanan</h2><Link className="text-sm text-primary underline" href={`/admin/orders/follow-up?returnTo=${encodeURIComponent(currentUrl)}`}>Tindak lanjut pengiriman</Link></div>
-    <div role="tablist" aria-label="Jenis pesanan" className="flex gap-2">{[["delivery", "Pengiriman"], ["pickup", "Ambil di Toko"], ["all", "Semua"]].map(([key, label]) => <Button key={key} role="tab" aria-selected={tab === key} variant={tab === key ? "default" : "outline"} onClick={() => change("tab", key)}>{label}</Button>)}</div>
-    <div className="flex flex-wrap items-end gap-3 rounded-lg border bg-card p-4">
-      {tab === "delivery" && <><label className="grid gap-1 text-xs font-medium">Pekerjaan pengiriman<select aria-label="Pekerjaan pengiriman" className={selectClass} value={queue} onChange={(event) => change("queue", event.target.value)}>{Object.entries(QUEUES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label><label className="grid gap-1 text-xs font-medium">Tahap pengiriman<select aria-label="Tahap pengiriman" className={selectClass} value={query.get("stage") ?? ""} onChange={(event) => change("stage", event.target.value)}><option value="">Semua tahap</option>{DELIVERY_STAGE_LABELS.map((label) => <option key={label}>{label}</option>)}</select></label></>}
-      {tab !== "delivery" && <label className="grid gap-1 text-xs font-medium">Status pesanan<select aria-label="Status pesanan" className={selectClass} value={query.get("status") ?? ""} onChange={(event) => change("status", event.target.value)}><option value="">Semua status</option>{Object.entries(STATUS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>}
-      <label className="grid gap-1 text-xs font-medium">Cari pesanan<Input aria-label="Cari pesanan" placeholder="ID, nama customer, telepon" value={searchInput} onChange={(event) => setSearchInput(event.target.value)} /></label>
-      {allScope && <label className="grid gap-1 text-xs font-medium">Cabang<select aria-label="Cabang" className={selectClass} value={query.get("branchId") ?? ""} onChange={(event) => change("branchId", event.target.value)}><option value="">Semua cabang</option>{branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</select></label>}
-      {[["from", "Tanggal order dari"], ["to", "Tanggal order sampai"], ...(tab === "pickup" ? [["pickupFrom", "Tanggal pickup dari"], ["pickupTo", "Tanggal pickup sampai"]] : [])].map(([key, label]) => <label key={key} className="grid gap-1 text-xs font-medium">{label}<Input aria-label={label} type="date" className="w-40" value={query.get(key) ?? ""} onChange={(event) => change(key, event.target.value)} /></label>)}
-    </div>
-    {(query.get("from") || query.get("to")) && <p className="text-sm text-amber-800 dark:text-amber-300">Tanggal pembuatan {query.get("from") ?? "awal"} – {query.get("to") ?? "sekarang"} mempersempit hasil. Order lama yang belum selesai dapat tersembunyi. Bukan penilaian SLA.</p>}
-    <p role="status" className="text-sm text-muted-foreground">{loading ? "Memuat pesanan…" : `${pagination.total} hasil dari ${pagination.baseTotal} tanpa batas tanggal · 20 per halaman`}</p>
-    {error && (
-      <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
-        <span>{error}</span>
-        <Button type="button" variant="outline" size="sm" onClick={() => setRetryKey((k) => k + 1)}>
-          Coba lagi
-        </Button>
+
+  const hasActiveFilter = Boolean(
+    urlSearch ||
+      query.get("stage") ||
+      query.get("status") ||
+      query.get("branchId") ||
+      query.get("from") ||
+      query.get("to") ||
+      query.get("pickupFrom") ||
+      query.get("pickupTo") ||
+      (tab === "delivery" && queue !== "actionable"),
+  );
+
+  return (
+    <div className="min-w-0 space-y-4">
+      <AdminPageHeader
+        title="Pesanan"
+        actions={
+          <Button asChild variant="outline" size="sm">
+            <Link
+              href={`/admin/orders/follow-up?returnTo=${encodeURIComponent(currentUrl)}`}
+            >
+              Tindak lanjut pengiriman
+            </Link>
+          </Button>
+        }
+      />
+
+      <Tabs value={tab} onValueChange={(value) => change("tab", value)}>
+        <TabsList aria-label="Jenis pesanan" className="flex-wrap h-auto">
+          <TabsTrigger value="delivery">Pengiriman</TabsTrigger>
+          <TabsTrigger value="pickup">Ambil di Toko</TabsTrigger>
+          <TabsTrigger value="all">Semua</TabsTrigger>
+        </TabsList>
+      </Tabs>
+
+      <div className="flex flex-wrap items-end gap-3 rounded-lg border bg-card p-4">
+        {tab === "delivery" && (
+          <>
+            <div className="grid gap-1 text-xs font-medium">
+              <span>Pekerjaan pengiriman</span>
+              <Select
+                value={queue}
+                onValueChange={(value) => change("queue", value)}
+              >
+                <SelectTrigger
+                  aria-label="Pekerjaan pengiriman"
+                  className="w-[190px]"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {Object.entries(QUEUES).map(([key, label]) => (
+                    <SelectItem key={key} value={key}>
+                      {label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-1 text-xs font-medium">
+              <span>Tahap pengiriman</span>
+              <Select
+                value={query.get("stage") || ALL_SENTINEL}
+                onValueChange={(value) =>
+                  change("stage", value === ALL_SENTINEL ? "" : value)
+                }
+              >
+                <SelectTrigger
+                  aria-label="Tahap pengiriman"
+                  className="w-[210px]"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL_SENTINEL}>Semua tahap</SelectItem>
+                  {DELIVERY_STAGE_LABELS.map((label) => (
+                    <SelectItem key={label} value={label}>
+                      {label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </>
+        )}
+
+        {tab !== "delivery" && (
+          <div className="grid gap-1 text-xs font-medium">
+            <span>Status pesanan</span>
+            <Select
+              value={query.get("status") || ALL_SENTINEL}
+              onValueChange={(value) =>
+                change("status", value === ALL_SENTINEL ? "" : value)
+              }
+            >
+              <SelectTrigger aria-label="Status pesanan" className="w-[200px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL_SENTINEL}>Semua status</SelectItem>
+                {Object.entries(ORDER_STATUS_LABELS).map(([key, label]) => (
+                  <SelectItem key={key} value={key}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+
+        <div className="grid min-w-[220px] flex-1 gap-1 text-xs font-medium">
+          <span>Cari pesanan</span>
+          <AdminSearchInput
+            ariaLabel="Cari pesanan"
+            placeholder="ID, nama customer, telepon"
+            value={searchInput}
+            onChange={setSearchInput}
+            onClear={() => change("search", "")}
+          />
+        </div>
+
+        {allScope && (
+          <div className="grid gap-1 text-xs font-medium">
+            <span>Cabang</span>
+            <Select
+              value={query.get("branchId") || ALL_SENTINEL}
+              onValueChange={(value) =>
+                change("branchId", value === ALL_SENTINEL ? "" : value)
+              }
+            >
+              <SelectTrigger aria-label="Cabang" className="w-[180px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL_SENTINEL}>Semua cabang</SelectItem>
+                {branches.map((branch) => (
+                  <SelectItem key={branch.id} value={branch.id}>
+                    {branch.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+
+        {[
+          ["from", "Tanggal order dari"],
+          ["to", "Tanggal order sampai"],
+          ...(tab === "pickup"
+            ? [
+                ["pickupFrom", "Tanggal pickup dari"],
+                ["pickupTo", "Tanggal pickup sampai"],
+              ]
+            : []),
+        ].map(([key, label]) => (
+          <label key={key} className="grid gap-1 text-xs font-medium">
+            {label}
+            <Input
+              aria-label={label}
+              type="date"
+              className="w-40"
+              value={query.get(key) ?? ""}
+              onChange={(event) => change(key, event.target.value)}
+            />
+          </label>
+        ))}
       </div>
-    )}
-    <div className="min-w-0 max-w-full overflow-x-auto rounded-md border bg-card">
-      <Table className="min-w-[760px]">
-        <TableHeader>
-          <TableRow>
-            {["Referensi / tanggal", "Customer", "Asal kirim", "Pembayaran", tab === "delivery" ? "Tahap pengiriman" : "Status", "Langkah berikutnya", "Detail"].map((label) => <TableHead key={label}>{label}</TableHead>)}
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {loading ? (
-            <TableRow>
-              <TableCell colSpan={7} className="h-24 text-center">
-                <span className="inline-flex items-center gap-2 text-muted-foreground">
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-                  Memuat pesanan...
-                </span>
-              </TableCell>
-            </TableRow>
-          ) : rows.length === 0 ? (
-            <TableRow><TableCell colSpan={7} className="h-24 text-center">Tidak ada pesanan yang cocok. Sesuaikan pekerjaan, tahap, pencarian atau tanggal.</TableCell></TableRow>
-          ) : rows.map((row) => (
-            <TableRow key={row.id}>
-              <TableCell><span className="font-mono font-semibold">#{row.id.slice(0, 8)}</span><div className="mt-1 text-xs text-muted-foreground">{new Date(row.createdAt).toLocaleDateString("id-ID")}</div></TableCell>
-              <TableCell>{row.customer.name}</TableCell>
-              <TableCell>{row.branch?.name ?? "Belum tersedia"}</TableCell>
-              <TableCell><StatusBadge tone={getStatusTone("payment", row.paymentStatus)}>{row.paymentStatus}</StatusBadge></TableCell>
-              <TableCell><StatusBadge tone={row.stage ? getStatusTone("delivery-stage", row.stage.label) : getStatusTone("order", row.status)}>{row.stage?.label ?? STATUS[row.status as keyof typeof STATUS] ?? row.status}</StatusBadge>{row.stockNeedsReview && <StatusBadge tone="progress" className="mt-1 block w-fit">Review stok</StatusBadge>}</TableCell>
-              <TableCell className="max-w-64">{row.stage?.guidance ?? (row.status === "ready_for_pickup" ? "Verifikasi pickup setelah customer hadir." : "Lihat detail pesanan.")}</TableCell>
-              <TableCell><Link aria-disabled={isPending || loading} onClick={(event) => { if (isPending || loading) event.preventDefault(); }} className="text-primary underline focus-visible:outline-2" href={`/admin/orders/${row.id}?returnTo=${encodeURIComponent(currentUrl)}`}>Lihat detail</Link>{row.fulfillmentMethod === "pickup" && row.status === "ready_for_pickup" && hasPermission("orders", "edit") && <Link className="block text-primary underline" href={`/admin/orders/${row.id}?verify=1&returnTo=${encodeURIComponent(currentUrl)}`}>Verifikasi Pickup</Link>}</TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+
+      {(query.get("from") || query.get("to")) && (
+        <p
+          className={cn(
+            "rounded-md border px-3 py-2 text-sm",
+            getStatusToneClassName("progress"),
+          )}
+        >
+          Tanggal pembuatan {query.get("from") ?? "awal"} –{" "}
+          {query.get("to") ?? "sekarang"} mempersempit hasil. Order lama yang
+          belum selesai dapat tersembunyi. Bukan penilaian SLA.
+        </p>
+      )}
+
+      <p role="status" className="text-sm text-muted-foreground">
+        {loading
+          ? "Memuat pesanan…"
+          : `${pagination.total} hasil dari ${pagination.baseTotal} tanpa batas tanggal · 20 per halaman`}
+      </p>
+
+      {error && (
+        <AdminErrorBanner
+          message={error}
+          onRetry={() => setRetryKey((k) => k + 1)}
+        />
+      )}
+
+      {!loading && !error && rows.length === 0 ? (
+        <AdminEmptyState
+          isFiltered={hasActiveFilter}
+          emptyMessage="Belum ada pesanan."
+          filteredMessage="Tidak ada pesanan yang cocok. Sesuaikan pekerjaan, tahap, pencarian atau tanggal."
+        />
+      ) : (
+        <div className="min-w-0 max-w-full overflow-x-auto rounded-md border bg-card">
+          <Table className="min-w-[760px]">
+            <TableHeader>
+              <TableRow>
+                {[
+                  "Referensi / tanggal",
+                  "Customer",
+                  "Asal kirim",
+                  "Pembayaran",
+                  tab === "delivery" ? "Tahap pengiriman" : "Status",
+                  "Langkah berikutnya",
+                  "Aksi",
+                ].map((label) => (
+                  <TableHead key={label}>{label}</TableHead>
+                ))}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {loading ? (
+                <TableRow>
+                  <TableCell colSpan={7} className="h-24 text-center">
+                    <span className="inline-flex items-center gap-2 text-muted-foreground">
+                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                      Memuat pesanan...
+                    </span>
+                  </TableCell>
+                </TableRow>
+              ) : (
+                rows.map((row) => (
+                  <TableRow key={row.id}>
+                    <TableCell>
+                      <span className="font-mono font-semibold">
+                        #{row.id.slice(0, 8)}
+                      </span>
+                      <div className="mt-1 text-xs text-muted-foreground">
+                        {new Date(row.createdAt).toLocaleDateString("id-ID")}
+                      </div>
+                    </TableCell>
+                    <TableCell>{row.customer.name}</TableCell>
+                    <TableCell>{row.branch?.name ?? "Belum tersedia"}</TableCell>
+                    <TableCell>
+                      <StatusBadge
+                        tone={getStatusTone("payment", row.paymentStatus)}
+                      >
+                        {getPaymentStatusLabel(row.paymentStatus)}
+                      </StatusBadge>
+                    </TableCell>
+                    <TableCell>
+                      <StatusBadge
+                        tone={
+                          row.stage
+                            ? getStatusTone("delivery-stage", row.stage.label)
+                            : getStatusTone("order", row.status)
+                        }
+                      >
+                        {row.stage?.label ?? getOrderStatusLabel(row.status)}
+                      </StatusBadge>
+                      {row.stockNeedsReview && (
+                        <StatusBadge
+                          tone="progress"
+                          className="mt-1 block w-fit"
+                        >
+                          Review stok
+                        </StatusBadge>
+                      )}
+                    </TableCell>
+                    <TableCell className="max-w-64">
+                      {row.stage?.guidance ??
+                        (row.status === "ready_for_pickup"
+                          ? "Verifikasi pickup setelah customer hadir."
+                          : "Lihat detail pesanan.")}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button asChild variant="outline" size="sm">
+                          <Link
+                            aria-disabled={isPending || loading}
+                            onClick={(event) => {
+                              if (isPending || loading) event.preventDefault();
+                            }}
+                            href={`/admin/orders/${row.id}?returnTo=${encodeURIComponent(currentUrl)}`}
+                          >
+                            Detail
+                          </Link>
+                        </Button>
+                        {row.fulfillmentMethod === "pickup" &&
+                          row.status === "ready_for_pickup" &&
+                          hasPermission("orders", "edit") && (
+                            <Button asChild variant="outline" size="sm">
+                              <Link
+                                href={`/admin/orders/${row.id}?verify=1&returnTo=${encodeURIComponent(currentUrl)}`}
+                              >
+                                Verifikasi Pickup
+                              </Link>
+                            </Button>
+                          )}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+
+      <AdminPagination
+        page={pagination.page}
+        totalPages={pagination.totalPages}
+        total={pagination.total}
+        itemLabel="pesanan"
+        disabled={loading}
+        onPageChange={(nextPage) => change("page", String(nextPage))}
+      />
     </div>
-    <div className="flex flex-wrap items-center gap-3"><Button variant="outline" disabled={page <= 1 || loading} onClick={() => change("page", String(page - 1))}>Sebelumnya</Button><span>Halaman {pagination.page} / {Math.max(1, pagination.totalPages)}</span><Button variant="outline" disabled={page >= pagination.totalPages || loading} onClick={() => change("page", String(page + 1))}>Berikutnya</Button></div>
-  </div>;
+  );
 }

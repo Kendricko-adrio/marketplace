@@ -31,6 +31,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { AdminPageHeader } from "@/components/admin/patterns/AdminPageHeader";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/providers/auth-provider";
 
@@ -66,6 +67,7 @@ export default function AdminHomepagePage() {
   const { hasPermission } = useAuth();
   const [sections, setSections] = useState<AdminSection[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [showAddDialog, setShowAddDialog] = useState(false);
   const [reordering, setReordering] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
@@ -78,12 +80,19 @@ export default function AdminHomepagePage() {
 
   const fetchSections = async () => {
     setLoading(true);
+    setError(null);
     try {
       const res = await fetch("/api/admin/homepage");
       const data = await res.json();
-      if (data.success) setSections(data.data);
-    } catch (error) {
-      console.error("Error fetching sections:", error);
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Gagal memuat section homepage.");
+      }
+      setSections(data.data);
+    } catch (err) {
+      setSections([]);
+      setError(
+        err instanceof Error ? err.message : "Gagal memuat section homepage."
+      );
     } finally {
       setLoading(false);
     }
@@ -175,30 +184,47 @@ export default function AdminHomepagePage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight">Homepage CMS</h2>
-          <p className="text-sm text-muted-foreground">
-            Kelola konten halaman depan toko
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Button variant="outline" asChild>
-            <a href="/admin/homepage/preview" target="_blank">
-              <Eye className="h-4 w-4" /> Preview
-            </a>
-          </Button>
-          {hasPermission("homepage", "edit") && (
-            <Button onClick={() => setShowAddDialog(true)} className="gap-2">
-              <Plus className="h-4 w-4" /> Tambah Section
+      <AdminPageHeader
+        title="Homepage CMS"
+        description="Kelola konten halaman depan toko"
+        actions={
+          <>
+            <Button variant="outline" asChild>
+              <a
+                href="/admin/homepage/preview"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <Eye className="mr-2 h-4 w-4" aria-hidden /> Preview
+              </a>
             </Button>
-          )}
-        </div>
-      </div>
+            {hasPermission("homepage", "edit") && (
+              <Button onClick={() => setShowAddDialog(true)} className="gap-2">
+                <Plus className="h-4 w-4" aria-hidden /> Tambah Section
+              </Button>
+            )}
+          </>
+        }
+      />
 
       {loading ? (
         <div className="flex justify-center py-20">
           <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+        </div>
+      ) : error ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive"
+        >
+          <span>{error}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void fetchSections()}
+          >
+            Coba lagi
+          </Button>
         </div>
       ) : sections.length === 0 ? (
         <div className="text-center py-20 border rounded-lg bg-muted/30">
@@ -320,7 +346,7 @@ function SortableSectionRow({
         {...attributes}
         {...listeners}
         className="cursor-grab active:cursor-grabbing text-muted-foreground hover:text-foreground"
-        aria-label="Drag to reorder"
+        aria-label="Seret untuk mengubah urutan"
       >
         <GripVertical className="h-5 w-5" />
       </button>

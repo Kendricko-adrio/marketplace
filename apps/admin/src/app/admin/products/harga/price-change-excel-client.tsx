@@ -314,7 +314,7 @@ export function PriceChangeExcelClient({
               <div className="grid gap-4 sm:grid-cols-[1fr_auto] sm:items-end">
                 <div className="min-w-0 space-y-1.5">
                   <Label htmlFor="excel-reason">
-                    Catatan perubahan (opsional)
+                    Catatan perubahan
                   </Label>
                   <Input
                     id="excel-reason"

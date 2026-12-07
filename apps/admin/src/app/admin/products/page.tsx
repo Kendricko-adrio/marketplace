@@ -1,10 +1,10 @@
 "use client";
-import { Suspense, useCallback, useState, useEffect } from "react";
+
+import { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Search, Loader2, Eye } from "lucide-react";
+import { ExternalLink, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import {
   Table,
   TableBody,
@@ -19,10 +19,18 @@ import { toStoreUrl } from "@/lib/store-url";
 import {
   Card,
   CardContent,
+  CardDescription,
   CardHeader,
   CardTitle,
-  CardDescription,
 } from "@/components/ui/card";
+import { AdminPageHeader } from "@/components/admin/patterns/AdminPageHeader";
+import { AdminSearchInput } from "@/components/admin/patterns/AdminSearchInput";
+import { AdminPagination } from "@/components/admin/patterns/AdminPagination";
+import {
+  AdminEmptyState,
+  AdminErrorBanner,
+  AdminLoadingState,
+} from "@/components/admin/patterns/AdminStateFeedback";
 
 interface Product {
   id: string;
@@ -64,12 +72,12 @@ function ProductsList() {
   const [error, setError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState(urlSearch);
   const [totalPages, setTotalPages] = useState(1);
+  const [total, setTotal] = useState<number | undefined>(undefined);
 
   useEffect(() => {
     setSearchTerm(urlSearch);
   }, [urlSearch]);
 
-  // Debounce search input and sync to URL searchParams, resetting page to 1.
   useEffect(() => {
     const trimmed = searchTerm.trim();
     if (trimmed === urlSearch) return;
@@ -79,7 +87,9 @@ function ProductsList() {
       else next.delete("search");
       next.delete("page");
       const qs = next.toString();
-      router.replace(qs ? `/admin/products?${qs}` : "/admin/products");
+      router.replace(qs ? `/admin/products?${qs}` : "/admin/products", {
+        scroll: false,
+      });
     }, 300);
     return () => clearTimeout(handle);
   }, [searchTerm, urlSearch, searchParams, router]);
@@ -89,7 +99,9 @@ function ProductsList() {
     if (nextPage > 1) next.set("page", String(nextPage));
     else next.delete("page");
     const qs = next.toString();
-    router.replace(qs ? `/admin/products?${qs}` : "/admin/products");
+    router.replace(qs ? `/admin/products?${qs}` : "/admin/products", {
+      scroll: false,
+    });
   };
 
   const fetchProducts = useCallback(async () => {
@@ -108,6 +120,11 @@ function ProductsList() {
       }
       setProducts(data.data);
       setTotalPages(Math.max(1, data.pagination.totalPages));
+      setTotal(
+        typeof data.pagination.total === "number"
+          ? data.pagination.total
+          : undefined,
+      );
     } catch {
       setProducts([]);
       setError("Gagal memuat daftar produk.");
@@ -120,17 +137,12 @@ function ProductsList() {
     void fetchProducts();
   }, [fetchProducts]);
 
-  const filteredProducts = products;
-
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-        <h2 className="text-2xl font-bold tracking-tight">Produk</h2>
-        <p className="text-sm text-muted-foreground">
-          Katalog disinkronkan dari Jubelio (source of truth). Buka detail untuk
-          menyinkronkan ulang sebuah produk.
-        </p>
-      </div>
+      <AdminPageHeader
+        title="Produk"
+        description="Katalog disinkronkan dari Jubelio (source of truth). Buka detail untuk menyinkronkan ulang sebuah produk."
+      />
 
       <Card>
         <CardHeader className="pb-3">
@@ -139,143 +151,128 @@ function ProductsList() {
             Kelola katalog produk, harga, dan stok inventaris Anda.
           </CardDescription>
         </CardHeader>
-        <CardContent>
-          <div className="flex gap-4 mb-4">
-            <div className="relative flex-1 max-w-sm">
-              <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-              <Input
-                placeholder="Cari nama produk..."
-                className="pl-8"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-              />
-            </div>
+        <CardContent className="space-y-4">
+          <div className="flex gap-4">
+            <AdminSearchInput
+              value={searchTerm}
+              onChange={setSearchTerm}
+              onClear={() => setSearchTerm("")}
+              placeholder="Cari nama produk..."
+              ariaLabel="Cari nama produk"
+              className="max-w-sm flex-1"
+            />
           </div>
 
           {loading ? (
-            <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
-              <Loader2 className="h-5 w-5 animate-spin text-primary" aria-hidden />
-              <span>Memuat produk...</span>
-            </div>
+            <AdminLoadingState label="Memuat produk..." />
           ) : error ? (
-            <div
-              role="alert"
-              className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive"
-            >
-              <span>{error}</span>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => void fetchProducts()}
-              >
-                Coba lagi
-              </Button>
-            </div>
+            <AdminErrorBanner
+              message={error}
+              onRetry={() => void fetchProducts()}
+            />
+          ) : products.length === 0 ? (
+            <AdminEmptyState
+              isFiltered={Boolean(urlSearch)}
+              emptyMessage="Belum ada produk."
+              filteredMessage={`Tidak ada produk yang cocok dengan pencarian "${urlSearch}".`}
+            />
           ) : (
-            <>
-              <div className="rounded-md border">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Nama Produk</TableHead>
-                      <TableHead>Kategori</TableHead>
-                      <TableHead className="text-right">Harga</TableHead>
-                      <TableHead className="text-center">Varian</TableHead>
-                      <TableHead className="text-right">Stok</TableHead>
-                      <TableHead className="text-center">Status</TableHead>
-                      <TableHead className="w-[80px] text-right">Aksi</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {filteredProducts.length === 0 ? (
-                      <TableRow>
-                        <TableCell colSpan={7} className="h-24 text-center">
-                          Tidak ada produk ditemukan.
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      filteredProducts.map((product) => (
-                        <TableRow key={product.id}>
-                          <TableCell className="font-medium">
+            <div className="overflow-x-auto rounded-md border">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Nama Produk</TableHead>
+                    <TableHead>Kategori</TableHead>
+                    <TableHead className="text-right">Harga</TableHead>
+                    <TableHead className="text-center">Varian</TableHead>
+                    <TableHead className="text-right">Stok</TableHead>
+                    <TableHead className="text-center">Status</TableHead>
+                    <TableHead className="text-right">Aksi</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {products.map((product) => (
+                    <TableRow key={product.id}>
+                      <TableCell className="font-medium">
+                        <Link
+                          href={`/admin/products/${product.id}`}
+                          className="font-medium hover:underline"
+                        >
+                          {product.name}
+                        </Link>
+                      </TableCell>
+                      <TableCell>
+                        {product.categories.length > 0
+                          ? product.categories.join(", ")
+                          : "-"}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        Rp{" "}
+                        {parseFloat(product.basePrice).toLocaleString("id-ID")}
+                      </TableCell>
+                      <TableCell className="text-center">
+                        {product.variantCount}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <div className="font-medium">
+                          {product.totalAvailable}
+                        </div>
+                        {product.totalReserved > 0 && (
+                          <div className="text-xs text-muted-foreground">
+                            {product.totalReserved} dipesan
+                          </div>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-center">
+                        <StatusBadge
+                          tone={getStatusTone("product", product.status)}
+                          className="capitalize"
+                        >
+                          {product.status}
+                        </StatusBadge>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <div className="inline-flex items-center justify-end gap-1">
+                          <Button asChild variant="outline" size="sm">
+                            <Link href={`/admin/products/${product.id}`}>
+                              Detail
+                            </Link>
+                          </Button>
+                          <Button
+                            asChild
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8"
+                          >
                             <a
                               href={toStoreUrl(`/products/${product.slug}`)}
-                              className="hover:text-primary"
                               target="_blank"
                               rel="noopener noreferrer"
+                              aria-label={`Buka ${product.name} di toko (tab baru)`}
                             >
-                              {product.name}
+                              <ExternalLink
+                                className="h-3.5 w-3.5"
+                                aria-hidden
+                              />
                             </a>
-                          </TableCell>
-                          <TableCell>
-                            {product.categories.length > 0
-                              ? product.categories.join(", ")
-                              : "-"}
-                          </TableCell>
-                          <TableCell className="text-right">
-                            Rp{" "}
-                            {parseFloat(product.basePrice).toLocaleString(
-                              "id-ID"
-                            )}
-                          </TableCell>
-                          <TableCell className="text-center">
-                            {product.variantCount}
-                          </TableCell>
-                          <TableCell className="text-right">
-                            <div className="font-medium">
-                              {product.totalAvailable}
-                            </div>
-                            {product.totalReserved > 0 && (
-                              <div className="text-xs text-muted-foreground">
-                                {product.totalReserved} reserved
-                              </div>
-                            )}
-                          </TableCell>
-                          <TableCell className="text-center">
-                            <StatusBadge
-                              tone={getStatusTone("product", product.status)}
-                              className="capitalize"
-                            >
-                              {product.status}
-                            </StatusBadge>
-                          </TableCell>
-                          <TableCell className="text-right">
-                            <Button asChild variant="ghost" className="h-8 gap-2">
-                              <Link href={`/admin/products/${product.id}`}>
-                                <Eye className="h-4 w-4" aria-hidden /> Detail
-                              </Link>
-                            </Button>
-                          </TableCell>
-                        </TableRow>
-                      ))
-                    )}
-                  </TableBody>
-                </Table>
-              </div>
-
-              <div className="flex items-center justify-end space-x-2 py-4">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={page <= 1}
-                  onClick={() => setPageInUrl(page - 1)}
-                >
-                  Sebelumnya
-                </Button>
-                <span className="text-sm text-muted-foreground">
-                  Halaman {page} / {totalPages}
-                </span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={page >= totalPages}
-                  onClick={() => setPageInUrl(page + 1)}
-                >
-                  Berikutnya
-                </Button>
-              </div>
-            </>
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
           )}
+
+          <AdminPagination
+            page={page}
+            totalPages={totalPages}
+            total={total}
+            itemLabel="produk"
+            disabled={loading}
+            onPageChange={setPageInUrl}
+          />
         </CardContent>
       </Card>
     </div>

@@ -1,19 +1,18 @@
 "use client";
-import { useCallback, useState, useEffect } from "react";
+
+import { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
-  Edit,
-  Trash2,
-  Plus,
-  MoreHorizontal,
-  Search,
   Loader2,
   MapPin,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import {
   Table,
   TableBody,
@@ -35,11 +34,19 @@ import {
 import {
   Card,
   CardContent,
+  CardDescription,
   CardHeader,
   CardTitle,
-  CardDescription,
 } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { AdminPageHeader } from "@/components/admin/patterns/AdminPageHeader";
+import { AdminSearchInput } from "@/components/admin/patterns/AdminSearchInput";
+import { AdminPagination } from "@/components/admin/patterns/AdminPagination";
+import {
+  AdminEmptyState,
+  AdminErrorBanner,
+  AdminLoadingState,
+} from "@/components/admin/patterns/AdminStateFeedback";
 import { useAuth } from "@/providers/auth-provider";
 
 interface Branch {
@@ -52,52 +59,95 @@ interface Branch {
 }
 
 export default function AdminBranchesPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex items-center justify-center py-16">
+          <Loader2 className="h-8 w-8 animate-spin text-primary" />
+        </div>
+      }
+    >
+      <BranchesList />
+    </Suspense>
+  );
+}
+
+function BranchesList() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const urlSearch = searchParams.get("search") ?? "";
+  const page = Math.max(1, Number(searchParams.get("page") ?? 1) || 1);
+
   const { hasPermission } = useAuth();
   const [branches, setBranches] = useState<Branch[]>([]);
   const [loading, setLoading] = useState(true);
-  const [searchTerm, setSearchTerm] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [page, setPage] = useState(1);
+  const [error, setError] = useState<string | null>(null);
+  const [searchTerm, setSearchTerm] = useState(urlSearch);
   const [totalPages, setTotalPages] = useState(1);
+  const [total, setTotal] = useState<number | undefined>(undefined);
   const [deleteTarget, setDeleteTarget] = useState<Branch | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  // Debounce the input so the DB is only queried after typing stops.
   useEffect(() => {
-    const handle = setTimeout(() => {
-      setDebouncedSearch(searchTerm.trim());
-    }, 400);
-    return () => clearTimeout(handle);
-  }, [searchTerm]);
+    setSearchTerm(urlSearch);
+  }, [urlSearch]);
 
-  // A new search re-slices the result set from page 1.
   useEffect(() => {
-    setPage(1);
-  }, [debouncedSearch]);
+    const trimmed = searchTerm.trim();
+    if (trimmed === urlSearch) return;
+    const handle = setTimeout(() => {
+      const next = new URLSearchParams(searchParams.toString());
+      if (trimmed) next.set("search", trimmed);
+      else next.delete("search");
+      next.delete("page");
+      const qs = next.toString();
+      router.replace(qs ? `/admin/branches?${qs}` : "/admin/branches", {
+        scroll: false,
+      });
+    }, 300);
+    return () => clearTimeout(handle);
+  }, [searchTerm, urlSearch, searchParams, router]);
+
+  function setPageInUrl(nextPage: number) {
+    const next = new URLSearchParams(searchParams.toString());
+    if (nextPage > 1) next.set("page", String(nextPage));
+    else next.delete("page");
+    const qs = next.toString();
+    router.replace(qs ? `/admin/branches?${qs}` : "/admin/branches", {
+      scroll: false,
+    });
+  }
 
   const fetchBranches = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
-      // The search term goes to the API (server-side filter across ALL rows),
-      // not a client-side filter over the current page.
       const params = new URLSearchParams({
         page: String(page),
         limit: "10",
       });
-      if (debouncedSearch) params.set("search", debouncedSearch);
+      if (urlSearch) params.set("search", urlSearch);
       const res = await fetch(`/api/admin/branches?${params.toString()}`);
       const data = await res.json();
-      if (data.success) {
-        setBranches(data.data);
-        setTotalPages(Math.max(1, data.pagination.totalPages));
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Gagal memuat daftar cabang.");
       }
-    } catch (error) {
-      console.error("Error fetching branches:", error);
+      setBranches(data.data);
+      setTotalPages(Math.max(1, data.pagination.totalPages));
+      setTotal(
+        typeof data.pagination.total === "number"
+          ? data.pagination.total
+          : undefined,
+      );
+    } catch (err) {
+      setBranches([]);
+      setError(
+        err instanceof Error ? err.message : "Gagal memuat daftar cabang.",
+      );
     } finally {
       setLoading(false);
     }
-  }, [page, debouncedSearch]);
+  }, [page, urlSearch]);
 
   useEffect(() => {
     void fetchBranches();
@@ -114,7 +164,7 @@ export default function AdminBranchesPage() {
       if (data.success) {
         toast.success("Cabang berhasil dihapus");
         setDeleteTarget(null);
-        fetchBranches();
+        void fetchBranches();
       } else {
         toast.error(data.error || "Gagal menghapus cabang");
       }
@@ -127,16 +177,18 @@ export default function AdminBranchesPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-        <h2 className="text-2xl font-bold tracking-tight">Cabang</h2>
-        {hasPermission("branches", "edit") && (
-          <Link href="/admin/branches/new">
-            <Button className="gap-2">
-              <Plus className="h-4 w-4" /> Tambah Cabang
+      <AdminPageHeader
+        title="Cabang"
+        actions={
+          hasPermission("branches", "edit") ? (
+            <Button asChild className="gap-2">
+              <Link href="/admin/branches/new">
+                <Plus className="h-4 w-4" aria-hidden /> Tambah Cabang
+              </Link>
             </Button>
-          </Link>
-        )}
-      </div>
+          ) : null
+        }
+      />
 
       <Card>
         <CardHeader className="pb-3">
@@ -145,136 +197,131 @@ export default function AdminBranchesPage() {
             Kelola lokasi cabang toko, alamat, dan jam operasional.
           </CardDescription>
         </CardHeader>
-        <CardContent>
-          <div className="flex gap-4 mb-4">
-            <div className="relative flex-1 max-w-sm">
-              <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-              <Input
-                placeholder="Cari nama/kode/kota..."
-                aria-label="Cari cabang berdasarkan nama, kode, atau kota"
-                className="pl-8"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-              />
-            </div>
+        <CardContent className="space-y-4">
+          <div className="flex gap-4">
+            <AdminSearchInput
+              value={searchTerm}
+              onChange={setSearchTerm}
+              onClear={() => setSearchTerm("")}
+              placeholder="Cari nama/kode/kota..."
+              ariaLabel="Cari cabang berdasarkan nama, kode, atau kota"
+              className="max-w-sm flex-1"
+            />
           </div>
 
           {loading ? (
-            <div className="flex items-center justify-center py-16">
-              <Loader2 className="h-8 w-8 animate-spin text-primary" />
-            </div>
+            <AdminLoadingState label="Memuat cabang..." />
+          ) : error ? (
+            <AdminErrorBanner
+              message={error}
+              onRetry={() => void fetchBranches()}
+            />
+          ) : branches.length === 0 ? (
+            <AdminEmptyState
+              isFiltered={Boolean(urlSearch)}
+              emptyMessage="Belum ada cabang."
+              filteredMessage={`Tidak ada cabang yang cocok dengan pencarian "${urlSearch}".`}
+            />
           ) : (
-            <>
-              <div className="rounded-md border">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Nama Cabang</TableHead>
-                      <TableHead>Kode</TableHead>
-                      <TableHead>Kota</TableHead>
-                      <TableHead>Alamat</TableHead>
-                      <TableHead className="text-center">Status</TableHead>
-                      <TableHead className="w-[80px] text-right">Aksi</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {branches.length === 0 ? (
-                      <TableRow>
-                        <TableCell colSpan={6} className="h-24 text-center">
-                          {debouncedSearch
-                            ? `Tidak ada cabang yang cocok dengan pencarian "${debouncedSearch}".`
-                            : "Belum ada cabang."}
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      branches.map((branch) => (
-                        <TableRow key={branch.id}>
-                          <TableCell className="font-medium">
-                            <span className="inline-flex items-center gap-2">
-                              <MapPin className="h-4 w-4 text-muted-foreground" />
-                              {branch.name}
-                            </span>
-                          </TableCell>
-                          <TableCell className="font-mono text-sm">
-                            {branch.code}
-                          </TableCell>
-                          <TableCell>{branch.city}</TableCell>
-                          <TableCell className="max-w-xs truncate text-muted-foreground">
-                            {branch.address}
-                          </TableCell>
-                          <TableCell className="text-center">
-                            <StatusBadge
-                              tone={getStatusTone("branch", branch.status)}
-                              className="capitalize"
-                            >
-                              {branch.status}
-                            </StatusBadge>
-                          </TableCell>
-                          <TableCell className="text-right">
-                            <DropdownMenu>
-                              <DropdownMenuTrigger asChild>
-                                <Button variant="ghost" className="h-8 w-8 p-0">
-                                  <MoreHorizontal className="h-4 w-4" />
-                                </Button>
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent align="end">
-                                <DropdownMenuLabel>Aksi</DropdownMenuLabel>
-                                {hasPermission("branches", "edit") && (
-                                  <DropdownMenuItem
-                                    className="cursor-pointer gap-2"
-                                    onSelect={() =>
-                                      router.push(
-                                        `/admin/branches/${branch.id}/edit`
-                                      )
-                                    }
-                                  >
-                                    <Edit className="h-4 w-4" /> Edit
-                                  </DropdownMenuItem>
-                                )}
-                                {hasPermission("branches", "delete") && hasPermission("branches", "edit") && (
+            <div className="overflow-x-auto rounded-md border">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Nama Cabang</TableHead>
+                    <TableHead>Kode</TableHead>
+                    <TableHead>Kota</TableHead>
+                    <TableHead>Alamat</TableHead>
+                    <TableHead className="text-center">Status</TableHead>
+                    <TableHead className="w-[80px] text-right">Aksi</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {branches.map((branch) => (
+                    <TableRow key={branch.id}>
+                      <TableCell className="font-medium">
+                        <span className="inline-flex items-center gap-2">
+                          <MapPin
+                            className="h-4 w-4 text-muted-foreground"
+                            aria-hidden
+                          />
+                          {branch.name}
+                        </span>
+                      </TableCell>
+                      <TableCell className="font-mono text-sm">
+                        {branch.code}
+                      </TableCell>
+                      <TableCell>{branch.city}</TableCell>
+                      <TableCell className="max-w-xs truncate text-muted-foreground">
+                        {branch.address}
+                      </TableCell>
+                      <TableCell className="text-center">
+                        <StatusBadge
+                          tone={getStatusTone("branch", branch.status)}
+                          className="capitalize"
+                        >
+                          {branch.status}
+                        </StatusBadge>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {(hasPermission("branches", "edit") ||
+                          hasPermission("branches", "delete")) && (
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 p-0"
+                                aria-label={`Aksi untuk ${branch.name}`}
+                              >
+                                <MoreHorizontal className="h-4 w-4" aria-hidden />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                              <DropdownMenuLabel>Aksi</DropdownMenuLabel>
+                              {hasPermission("branches", "edit") && (
+                                <DropdownMenuItem
+                                  className="cursor-pointer gap-2"
+                                  onSelect={() =>
+                                    router.push(
+                                      `/admin/branches/${branch.id}/edit`,
+                                    )
+                                  }
+                                >
+                                  <Pencil className="h-4 w-4" aria-hidden /> Edit
+                                </DropdownMenuItem>
+                              )}
+                              {hasPermission("branches", "delete") &&
+                                hasPermission("branches", "edit") && (
                                   <DropdownMenuSeparator />
                                 )}
-                                {hasPermission("branches", "delete") && (
-                                  <DropdownMenuItem
-                                    className="cursor-pointer gap-2 text-destructive focus:text-destructive focus:bg-destructive/10"
-                                    onSelect={() => setDeleteTarget(branch)}
-                                  >
-                                    <Trash2 className="h-4 w-4" /> Hapus
-                                  </DropdownMenuItem>
-                                )}
-                              </DropdownMenuContent>
-                            </DropdownMenu>
-                          </TableCell>
-                        </TableRow>
-                      ))
-                    )}
-                  </TableBody>
-                </Table>
-              </div>
-
-              <div className="flex items-center justify-end space-x-2 py-4">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={page <= 1}
-                  onClick={() => setPage(page - 1)}
-                >
-                  Previous
-                </Button>
-                <span className="text-sm text-muted-foreground">
-                  Page {page} of {totalPages}
-                </span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={page >= totalPages}
-                  onClick={() => setPage(page + 1)}
-                >
-                  Next
-                </Button>
-              </div>
-            </>
+                              {hasPermission("branches", "delete") && (
+                                <DropdownMenuItem
+                                  className="cursor-pointer gap-2 text-destructive focus:bg-destructive/10 focus:text-destructive"
+                                  onSelect={() => setDeleteTarget(branch)}
+                                >
+                                  <Trash2 className="h-4 w-4" aria-hidden />{" "}
+                                  Hapus
+                                </DropdownMenuItem>
+                              )}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
           )}
+
+          <AdminPagination
+            page={page}
+            totalPages={totalPages}
+            total={total}
+            itemLabel="cabang"
+            disabled={loading}
+            onPageChange={setPageInUrl}
+          />
         </CardContent>
       </Card>
 

@@ -7,13 +7,11 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   Download,
-  Loader2,
   MoreHorizontal,
-  Search,
-  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -30,7 +28,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { InfoHint } from "@/components/ui/info-hint";
-import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -47,6 +44,13 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { AdminPageHeader } from "@/components/admin/patterns/AdminPageHeader";
+import { AdminSearchInput } from "@/components/admin/patterns/AdminSearchInput";
+import { AdminPagination } from "@/components/admin/patterns/AdminPagination";
+import {
+  AdminErrorBanner,
+  AdminLoadingState,
+} from "@/components/admin/patterns/AdminStateFeedback";
 import { useAuth } from "@/providers/auth-provider";
 import { cn } from "@/lib/utils";
 import {
@@ -57,7 +61,6 @@ import {
   type BatchRow,
   type Candidate,
   type CandidatePage,
-  type Pagination,
 } from "./price-change-shared";
 import {
   PriceChangeDialog,
@@ -117,59 +120,20 @@ function useCandidates(
   return { data, error, loading };
 }
 
-function PageControls({
-  pagination,
-  busy,
-  onPage,
-}: {
-  pagination: Pagination | undefined;
-  busy: boolean;
-  onPage: (page: number) => void;
-}) {
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-muted-foreground">
-      <p>
-        {pagination
-          ? `Halaman ${pagination.page} dari ${Math.max(1, pagination.totalPages)} · ${pagination.total} SKU`
-          : "Memuat jumlah SKU…"}
-      </p>
-      <div className="flex gap-2">
-        <Button
-          variant="outline"
-          size="sm"
-          data-testid="bulk-prev-page"
-          aria-label="Halaman sebelumnya"
-          disabled={busy || !pagination || pagination.page <= 1}
-          onClick={() => pagination && onPage(pagination.page - 1)}
-        >
-          Sebelumnya
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          data-testid="bulk-next-page"
-          aria-label="Halaman berikutnya"
-          disabled={
-            busy || !pagination || pagination.page >= pagination.totalPages
-          }
-          onClick={() => pagination && onPage(pagination.page + 1)}
-        >
-          Berikutnya
-        </Button>
-      </div>
-    </div>
-  );
-}
-
 export function PriceChangeClient() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const { hasPermission } = useAuth();
   const canEdit = hasPermission("prices", "edit");
-  const [view, setView] = useState<"prices" | "import">("prices");
+
+  const view: "prices" | "import" =
+    searchParams.get("tab") === "import" ? "import" : "prices";
+  const search = searchParams.get("search") ?? "";
+  const page = Math.max(1, Number(searchParams.get("page") ?? 1) || 1);
+  const markdownStatus = searchParams.get("status") ?? "all";
+
   const [importBatch, setImportBatch] = useState<Batch | null>(null);
-  const [query, setQuery] = useState("");
-  const [search, setSearch] = useState("");
-  const [page, setPage] = useState(1);
-  const [markdownStatus, setMarkdownStatus] = useState("all");
+  const [query, setQuery] = useState(search);
   const [revision, setRevision] = useState(0);
   const [selected, setSelected] = useState<Map<string, Candidate>>(new Map());
   const candidates = useCandidates(search, page, revision, markdownStatus);
@@ -195,16 +159,52 @@ export function PriceChangeClient() {
   const applyKey = useRef<string | null>(null);
   const pendingApply = applied && (batch?.pendingCount ?? 0) > 0;
 
+  const updateUrl = useCallback(
+    (updates: {
+      tab?: "prices" | "import";
+      search?: string;
+      status?: string;
+      page?: number;
+    }) => {
+      const next = new URLSearchParams(searchParams.toString());
+      if (updates.tab !== undefined) {
+        if (updates.tab === "prices") next.delete("tab");
+        else next.set("tab", updates.tab);
+      }
+      if (updates.search !== undefined) {
+        if (updates.search) next.set("search", updates.search);
+        else next.delete("search");
+      }
+      if (updates.status !== undefined) {
+        if (updates.status === "all") next.delete("status");
+        else next.set("status", updates.status);
+      }
+      if (updates.page !== undefined) {
+        if (updates.page <= 1) next.delete("page");
+        else next.set("page", String(updates.page));
+      }
+      const qs = next.toString();
+      router.replace(
+        qs ? `/admin/products/harga?${qs}` : "/admin/products/harga",
+        { scroll: false },
+      );
+    },
+    [router, searchParams],
+  );
+
+  useEffect(() => {
+    setQuery(search);
+  }, [search]);
+
   // Debounce search input like /admin/products so typing triggers backend search smoothly.
   useEffect(() => {
     const trimmed = query.trim();
     if (trimmed === search) return;
     const handle = setTimeout(() => {
-      setSearch(trimmed);
-      setPage(1);
+      updateUrl({ search: trimmed, page: 1 });
     }, 300);
     return () => clearTimeout(handle);
-  }, [query, search]);
+  }, [query, search, updateUrl]);
 
   function rememberFocus() {
     focusReturn.current =
@@ -485,7 +485,7 @@ export function PriceChangeClient() {
   }
 
   function openImportResults() {
-    setView("import");
+    updateUrl({ tab: "import" });
     requestAnimationFrame(() => {
       const results = document.getElementById("excel-results");
       results?.scrollIntoView({ block: "center" });
@@ -504,8 +504,7 @@ export function PriceChangeClient() {
 
   function searchSkus(event: FormEvent) {
     event.preventDefault();
-    setSearch(query.trim());
-    setPage(1);
+    updateUrl({ search: query.trim(), page: 1 });
     refresh();
   }
 
@@ -513,18 +512,16 @@ export function PriceChangeClient() {
 
   return (
     <div className="min-w-0 space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="max-w-3xl space-y-1">
-          <h1 className="text-2xl font-bold text-foreground">Harga SKU</h1>
-          <p className="text-sm text-muted-foreground">
-            Atur harga coret per SKU atau import massal dari Excel.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Badge variant="outline">Harga global · semua cabang</Badge>
-          <PriceRulesGuideButton />
-        </div>
-      </div>
+      <AdminPageHeader
+        title="Harga SKU"
+        description="Atur harga coret per SKU atau import massal dari Excel."
+        actions={
+          <>
+            <Badge variant="outline">Harga global · semua cabang</Badge>
+            <PriceRulesGuideButton />
+          </>
+        }
+      />
 
       {!canEdit && (
         <div className="rounded-md border bg-muted/40 px-4 py-2.5 text-sm text-muted-foreground">
@@ -535,7 +532,7 @@ export function PriceChangeClient() {
       <Tabs
         value={view}
         onValueChange={(value) =>
-          setView(value === "import" ? "import" : "prices")
+          updateUrl({ tab: value === "import" ? "import" : "prices" })
         }
         className="min-w-0 space-y-6"
       >
@@ -557,32 +554,16 @@ export function PriceChangeClient() {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <form
                   onSubmit={searchSkus}
-                  className="relative min-w-0 flex-1 basis-full sm:max-w-sm sm:basis-auto"
+                  className="min-w-0 flex-1 basis-full sm:max-w-sm sm:basis-auto"
                 >
-                  <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-                  <Input
-                    type="search"
-                    data-testid="bulk-search"
-                    aria-label="Cari SKU atau nama produk"
+                  <AdminSearchInput
+                    testId="bulk-search"
+                    ariaLabel="Cari SKU atau nama produk"
                     placeholder="Cari SKU atau nama produk..."
                     value={query}
-                    onChange={(event) => setQuery(event.target.value)}
-                    className={cn("pl-9", query ? "pr-9" : "")}
+                    onChange={setQuery}
+                    onClear={() => updateUrl({ search: "", page: 1 })}
                   />
-                  {query && (
-                    <button
-                      type="button"
-                      aria-label="Hapus pencarian"
-                      onClick={() => {
-                        setQuery("");
-                        setSearch("");
-                        setPage(1);
-                      }}
-                      className="absolute right-2.5 top-2.5 rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      <X className="h-4 w-4" aria-hidden="true" />
-                    </button>
-                  )}
                 </form>
 
                 <div className="flex flex-wrap items-center gap-3">
@@ -590,10 +571,9 @@ export function PriceChangeClient() {
                     <span className="text-muted-foreground">Status</span>
                     <Select
                       value={markdownStatus}
-                      onValueChange={(value) => {
-                        setMarkdownStatus(value);
-                        setPage(1);
-                      }}
+                      onValueChange={(value) =>
+                        updateUrl({ status: value, page: 1 })
+                      }
                     >
                       <SelectTrigger
                         id="markdown-status"
@@ -642,10 +622,7 @@ export function PriceChangeClient() {
                     size="sm"
                     variant="outline"
                     className="h-7 bg-card text-foreground"
-                    onClick={() => {
-                      setMarkdownStatus("inactive");
-                      setPage(1);
-                    }}
+                    onClick={() => updateUrl({ status: "inactive", page: 1 })}
                   >
                     Lihat
                   </Button>
@@ -750,23 +727,12 @@ export function PriceChangeClient() {
               )}
 
               {candidates.error ? (
-                <div
-                  role="alert"
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive"
-                >
-                  <span>{candidates.error}</span>
-                  <Button size="sm" variant="outline" onClick={refresh}>
-                    Coba lagi
-                  </Button>
-                </div>
+                <AdminErrorBanner
+                  message={candidates.error}
+                  onRetry={refresh}
+                />
               ) : candidates.loading && rows.length === 0 ? (
-                <div
-                  role="status"
-                  className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground"
-                >
-                  <Loader2 className="h-5 w-5 animate-spin text-primary" aria-hidden="true" />
-                  <span>Memuat daftar harga SKU…</span>
-                </div>
+                <AdminLoadingState label="Memuat daftar harga SKU…" />
               ) : (
                 <>
                   <div
@@ -975,9 +941,11 @@ export function PriceChangeClient() {
                                     variant="outline"
                                     onClick={() => {
                                       setQuery("");
-                                      setSearch("");
-                                      setMarkdownStatus("all");
-                                      setPage(1);
+                                      updateUrl({
+                                        search: "",
+                                        status: "all",
+                                        page: 1,
+                                      });
                                     }}
                                   >
                                     Reset filter
@@ -990,10 +958,15 @@ export function PriceChangeClient() {
                       </TableBody>
                     </Table>
                   </div>
-                  <PageControls
-                    pagination={candidates.data?.pagination}
-                    busy={candidates.loading}
-                    onPage={setPage}
+                  <AdminPagination
+                    page={candidates.data?.pagination.page ?? page}
+                    totalPages={candidates.data?.pagination.totalPages ?? 1}
+                    total={candidates.data?.pagination.total}
+                    itemLabel="SKU"
+                    disabled={candidates.loading}
+                    prevTestId="bulk-prev-page"
+                    nextTestId="bulk-next-page"
+                    onPageChange={(nextPage) => updateUrl({ page: nextPage })}
                   />
                 </>
               )}

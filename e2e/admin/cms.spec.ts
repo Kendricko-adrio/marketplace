@@ -125,7 +125,7 @@ test.describe("admin CMS", () => {
     // Cleanup: delete the page (kebab menu → Hapus → confirm dialog).
     await page.goto("http://localhost:3001/admin/pages");
     const row = page.locator("tr", { hasText: PAGE_TITLE });
-    await row.getByRole("button", { name: "Open menu" }).click();
+    await row.getByRole("button", { name: "Buka menu aksi" }).click();
     await page.getByRole("menuitem", { name: "Hapus" }).click();
     await page.getByRole("button", { name: "Hapus", exact: true }).click();
     await expect(page.getByRole("cell", { name: PAGE_TITLE })).toHaveCount(0);

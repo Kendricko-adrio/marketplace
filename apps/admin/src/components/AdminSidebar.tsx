@@ -66,22 +66,73 @@ type SidebarLink = {
   module?: ModuleKey;
 };
 
-const SIDEBAR_LINKS: SidebarLink[] = [
-  { href: "/admin/products", label: "Produk", icon: Package, module: "products" },
-  { href: "/admin/products/harga", label: "Harga SKU", icon: BadgeDollarSign, module: "prices" },
-  { href: "/admin/orders", label: "Pesanan", icon: ShoppingBag, module: "orders" },
-  { href: "/admin/orders/reviews", label: "Review Jubelio", icon: ShieldQuestion, module: "orders" },
-  { href: "/admin/customers", label: "Customer", icon: UserRoundSearch, module: "customers" },
-  { href: "/admin/notifications", label: "Notifikasi", icon: Bell, module: "notifications" },
-  { href: "/admin/discounts", label: "Diskon", icon: Percent, module: "discounts" },
-  { href: "/admin/branches", label: "Cabang", icon: Store, module: "branches" },
-  { href: "/admin/analytics", label: "Analitik", icon: BarChart3, module: "analytics" },
-  { href: "/admin/homepage", label: "Homepage", icon: LayoutTemplate, module: "homepage" },
-  { href: "/admin/pages", label: "Halaman", icon: FileText, module: "pages" },
-  { href: "/admin/users", label: "Pengguna", icon: Users, module: "users" },
-  { href: "/admin/footer", label: "Footer", icon: PanelBottom, module: "footer" },
-  { href: "/admin/roles", label: "Hak Akses", icon: Shield, module: "roles" },
+type SidebarGroup = {
+  label: string;
+  links: SidebarLink[];
+};
+
+const SIDEBAR_GROUPS: SidebarGroup[] = [
+  {
+    label: "Operasional",
+    links: [
+      { href: "/admin/orders", label: "Pesanan", icon: ShoppingBag, module: "orders" },
+      { href: "/admin/orders/reviews", label: "Review Jubelio", icon: ShieldQuestion, module: "orders" },
+      { href: "/admin/notifications", label: "Notifikasi", icon: Bell, module: "notifications" },
+      { href: "/admin/customers", label: "Customer", icon: UserRoundSearch, module: "customers" },
+    ],
+  },
+  {
+    label: "Katalog & Promo",
+    links: [
+      { href: "/admin/products", label: "Produk", icon: Package, module: "products" },
+      { href: "/admin/products/harga", label: "Harga SKU", icon: BadgeDollarSign, module: "prices" },
+      { href: "/admin/discounts", label: "Diskon", icon: Percent, module: "discounts" },
+    ],
+  },
+  {
+    label: "Konten Storefront",
+    links: [
+      { href: "/admin/homepage", label: "Homepage", icon: LayoutTemplate, module: "homepage" },
+      { href: "/admin/pages", label: "Halaman", icon: FileText, module: "pages" },
+      { href: "/admin/footer", label: "Footer", icon: PanelBottom, module: "footer" },
+    ],
+  },
+  {
+    label: "Analitik & Sistem",
+    links: [
+      { href: "/admin/analytics", label: "Analitik", icon: BarChart3, module: "analytics" },
+      { href: "/admin/branches", label: "Cabang", icon: Store, module: "branches" },
+      { href: "/admin/users", label: "Pengguna", icon: Users, module: "users" },
+      { href: "/admin/roles", label: "Hak Akses", icon: Shield, module: "roles" },
+    ],
+  },
 ];
+
+function matchActiveLink(pathname: string, links: SidebarLink[]): SidebarLink | undefined {
+  return links
+    .filter((link) => pathname === link.href || (link.href !== "/admin" && pathname.startsWith(`${link.href}/`)))
+    .sort((a, b) => b.href.length - a.href.length)[0];
+}
+
+export function AdminTopBarContext() {
+  const pathname = usePathname();
+  const entries = SIDEBAR_GROUPS.flatMap((group) =>
+    group.links.map((link) => ({ ...link, groupLabel: group.label }))
+  );
+  const matched = entries
+    .filter(
+      (entry) =>
+        pathname === entry.href ||
+        (entry.href !== "/admin" && pathname.startsWith(`${entry.href}/`))
+    )
+    .sort((a, b) => b.href.length - a.href.length)[0];
+
+  return (
+    <p className="text-sm font-medium text-foreground truncate">
+      {matched ? `${matched.groupLabel} · ${matched.label}` : "Admin Dashboard"}
+    </p>
+  );
+}
 
 function AdminNavContent({ onNavigate }: { onNavigate?: () => void }) {
   const router = useRouter();
@@ -94,18 +145,23 @@ function AdminNavContent({ onNavigate }: { onNavigate?: () => void }) {
   // global modules (footer, roles) use their global view grant like every
   // other module. While the policy is loading, links render as a skeleton;
   // when the policy is unavailable/no-access, protected links disappear
-  // (stale navigation never survives a failed refresh).
-  const visibleLinks = SIDEBAR_LINKS.filter((link) => {
-    if (permissionsLoading) return true; // show skeleton until policy loads
-    if (!link.module) return false;
-    return hasPermission(link.module, "view");
-  });
+  // (stale navigation never survives a failed refresh). Groups with zero
+  // permitted links are hidden entirely.
+  const visibleGroups = SIDEBAR_GROUPS.map((group) => ({
+    label: group.label,
+    links: group.links.filter((link) => {
+      if (permissionsLoading) return true;
+      if (!link.module) return false;
+      return hasPermission(link.module, "view");
+    }),
+  })).filter((group) => group.links.length > 0);
 
   // Choose one most-specific visible route, with segment boundaries so
   // /orders/reviews does not also activate /orders (or match /reviews-extra).
-  const activeHref = visibleLinks
-    .filter((link) => pathname === link.href || (link.href !== "/admin" && pathname.startsWith(`${link.href}/`)))
-    .sort((a, b) => b.href.length - a.href.length)[0]?.href;
+  const activeHref = matchActiveLink(
+    pathname,
+    visibleGroups.flatMap((group) => group.links)
+  )?.href;
 
   const handleLogout = async () => {
     setLoggingOut(true);
@@ -156,41 +212,48 @@ function AdminNavContent({ onNavigate }: { onNavigate?: () => void }) {
   return (
     <>
       <div className="p-6 text-xl font-bold text-foreground border-b shrink-0">
-        Admin<span className="text-primary">Panel</span>
+        Admin<span className="text-secondary dark:text-accent">Panel</span>
       </div>
 
       {/* The nav is the only scrollable region of the sidebar: with many
           modules (or a short viewport) the list scrolls instead of pushing
           the brand header and the account footer out of view. */}
-      <nav aria-label="Navigasi admin" className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col gap-2">
-        {visibleLinks.map((link) => {
-          const Icon = link.icon;
-          const isActive = link.href === activeHref;
+      <nav aria-label="Navigasi admin" className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col gap-4">
+        {visibleGroups.map((group) => (
+          <div key={group.label} className="space-y-1">
+            <p className="px-3 pb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              {group.label}
+            </p>
+            {group.links.map((link) => {
+              const Icon = link.icon;
+              const isActive = link.href === activeHref;
 
-          return (
-            <Button
-              key={link.href}
-              asChild
-              variant="ghost"
-              className={cn(
-                "w-full justify-start gap-3",
-                isActive
-                  ? "bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground"
-                  : "hover:bg-accent hover:text-accent-foreground",
-                permissionsLoading && link.module && "opacity-60"
-              )}
-            >
-              <Link
-                href={link.href}
-                aria-current={isActive ? "page" : undefined}
-                onClick={onNavigate}
-              >
-                <Icon size={20} />
-                <span>{link.label}</span>
-              </Link>
-            </Button>
-          );
-        })}
+              return (
+                <Button
+                  key={link.href}
+                  asChild
+                  variant="ghost"
+                  className={cn(
+                    "w-full justify-start gap-3",
+                    isActive
+                      ? "bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground"
+                      : "hover:bg-muted hover:text-foreground",
+                    permissionsLoading && link.module && "opacity-60"
+                  )}
+                >
+                  <Link
+                    href={link.href}
+                    aria-current={isActive ? "page" : undefined}
+                    onClick={onNavigate}
+                  >
+                    <Icon size={20} />
+                    <span>{link.label}</span>
+                  </Link>
+                </Button>
+              );
+            })}
+          </div>
+        ))}
       </nav>
 
       <div className="p-4 border-t shrink-0">

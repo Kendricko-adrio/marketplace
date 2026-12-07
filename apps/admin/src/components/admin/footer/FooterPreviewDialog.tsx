@@ -41,7 +41,7 @@ export function FooterPreviewDialog({
         {/* Scrollable body: mock ADFSport page with footer pinned at bottom */}
         <div className="flex-1 overflow-y-auto bg-background">
           {/* Mock ADFSport top nav */}
-          <div className="border-b bg-white">
+          <div className="border-b bg-card">
             <div className="container mx-auto flex items-center justify-between px-4 h-16">
               <span className="text-lg font-bold text-primary">
                 {config.brandName || "ADFSport"}

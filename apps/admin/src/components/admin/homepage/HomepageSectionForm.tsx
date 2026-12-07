@@ -16,9 +16,12 @@ import { Label } from "@/components/ui/label";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { AdminFormActions } from "@/components/admin/patterns/AdminFormActions";
+import { AdminErrorBanner } from "@/components/admin/patterns/AdminStateFeedback";
 import {
   HomepageSectionRenderer,
   buildStoreFilterQuery,
@@ -308,10 +311,9 @@ export default function HomepageSectionForm({
 
   return (
     <form onSubmit={handleSubmit} className="space-y-6">
-      <div className="flex items-center justify-between gap-3">
-        <div className="text-sm text-muted-foreground">
-          Mode: <span className="font-medium text-foreground">{mode === "create" ? "Buat baru" : "Edit"}</span>
-        </div>
+      {error && <AdminErrorBanner message={error} />}
+
+      <div className="flex justify-end">
         <Button
           type="button"
           variant="outline"
@@ -349,7 +351,7 @@ export default function HomepageSectionForm({
                 id="subtitle"
                 value={subtitle}
                 onChange={(e) => setSubtitle(e.target.value)}
-                placeholder="Subtitle (opsional)"
+                placeholder="Subtitle section"
               />
             </div>
           </CardContent>
@@ -413,23 +415,20 @@ export default function HomepageSectionForm({
         </CardContent>
       </Card>
 
-      {error && (
-        <div className="bg-destructive/10 text-destructive text-sm p-3 rounded-md">
-          {error}
-        </div>
-      )}
-
-      <div className="flex gap-3">
+      <AdminFormActions cancelHref="/admin/homepage" cancelDisabled={submitting}>
         <Button type="submit" disabled={submitting} className="gap-2">
           {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
           {mode === "create" ? "Buat Section" : "Simpan Perubahan"}
         </Button>
-      </div>
+      </AdminFormActions>
 
       <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
         <DialogContent className="max-w-7xl w-[95vw] h-[85vh] p-0 overflow-hidden gap-0">
           <DialogHeader className="px-4 py-3 border-b">
             <DialogTitle>Preview Section</DialogTitle>
+            <DialogDescription className="sr-only">
+              Pratinjau tampilan section di ADFSport.
+            </DialogDescription>
           </DialogHeader>
           <div className="flex-1 overflow-y-auto bg-background">
             {type === "carousel_product" &&

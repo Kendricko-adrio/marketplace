@@ -1,11 +1,9 @@
 "use client";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
-import { ChevronLeft } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import BranchForm from "@/components/admin/BranchForm";
 import type { BranchFormData } from "@/components/admin/BranchForm";
+import { AdminPageHeader } from "@/components/admin/patterns/AdminPageHeader";
 import { useAuth } from "@/providers/auth-provider";
 
 export default function NewBranchPage() {
@@ -38,19 +36,12 @@ export default function NewBranchPage() {
 
   return (
     <div className="max-w-4xl space-y-6">
-      <div>
-        <Button asChild variant="ghost" size="sm" className="mb-2 -ml-2">
-          <Link href="/admin/branches">
-            <ChevronLeft className="h-4 w-4 mr-1" />
-            Kembali ke daftar cabang
-          </Link>
-        </Button>
-        <h2 className="text-2xl font-bold tracking-tight">Tambah Cabang</h2>
-        <p className="text-muted-foreground text-sm mt-1">
-          Lengkapi data cabang dan wilayah pengirimannya. Cabang berstatus
-          aktif langsung tampil di ADFSport setelah disimpan.
-        </p>
-      </div>
+      <AdminPageHeader
+        title="Tambah Cabang"
+        description="Lengkapi data cabang dan wilayah pengirimannya. Cabang berstatus aktif langsung tampil di ADFSport setelah disimpan."
+        backHref="/admin/branches"
+        backLabel="Kembali ke daftar cabang"
+      />
       <BranchForm mode="create" onSubmit={handleSubmit} />
     </div>
   );

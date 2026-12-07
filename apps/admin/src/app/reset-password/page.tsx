@@ -1,17 +1,17 @@
 "use client";
 import { useState, Suspense } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Loader2, CheckCircle2, AlertCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
-  CardTitle,
 } from "@/components/ui/card";
+import { PasswordInput } from "@/components/admin/patterns/PasswordInput";
 import {
   changePassword,
   resetPassword,
@@ -39,14 +39,16 @@ function ResetPasswordContent() {
       <div className="min-h-screen flex items-center justify-center bg-background px-4 py-16">
         <Card className="w-full max-w-md shadow-lg border-muted/40">
           <CardHeader>
-            <CardTitle className="text-center">Tautan Tidak Valid</CardTitle>
+            <h1 className="text-2xl font-bold tracking-tight text-center">
+              Tautan Tidak Valid
+            </h1>
             <CardDescription className="text-center text-muted-foreground">
               Tautan reset password tidak valid atau telah kedaluwarsa.
             </CardDescription>
           </CardHeader>
           <CardContent>
             <Button asChild className="w-full">
-              <a href="/login">Kembali ke Login</a>
+              <Link href="/login">Kembali ke Login</Link>
             </Button>
           </CardContent>
         </Card>
@@ -101,7 +103,8 @@ function ResetPasswordContent() {
         });
         if (result.error) {
           setError(
-            result.error.message || "Gagal mengganti password. Periksa password saat ini."
+            result.error.message ||
+              "Gagal mengganti password. Periksa password saat ini."
           );
           return;
         }
@@ -130,9 +133,9 @@ function ResetPasswordContent() {
     <div className="min-h-screen flex items-center justify-center bg-background px-4 py-16">
       <Card className="w-full max-w-md shadow-lg border-muted/40">
         <CardHeader className="space-y-1">
-          <CardTitle className="text-2xl font-bold text-center">
+          <h1 className="text-2xl font-bold tracking-tight text-center">
             {success ? "Password Diperbarui" : "Reset Password"}
-          </CardTitle>
+          </h1>
           <CardDescription className="text-center text-muted-foreground">
             {isForcedFlow
               ? "Anda wajib mengganti kata sandi sebelum dapat melanjutkan."
@@ -141,7 +144,10 @@ function ResetPasswordContent() {
         </CardHeader>
         <CardContent className="space-y-4">
           {error && (
-            <div className="bg-destructive/10 text-destructive text-sm p-3 rounded-md flex items-center gap-2">
+            <div
+              role="alert"
+              className="bg-destructive/10 text-destructive text-sm p-3 rounded-md flex items-center gap-2"
+            >
               <AlertCircle className="h-4 w-4 shrink-0" />
               {error}
             </div>
@@ -150,7 +156,7 @@ function ResetPasswordContent() {
           {success ? (
             <div className="space-y-4">
               <div className="flex flex-col items-center gap-2 py-4">
-                <CheckCircle2 className="h-12 w-12 text-green-500" />
+                <CheckCircle2 className="h-12 w-12 text-[color:var(--status-success-foreground)]" />
                 <p className="text-sm text-foreground text-center">
                   Password berhasil diperbarui. Anda akan dialihkan...
                 </p>
@@ -158,14 +164,14 @@ function ResetPasswordContent() {
             </div>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4">
+              <p className="text-xs text-muted-foreground">* Wajib diisi</p>
               {isForcedFlow && (
                 <div className="space-y-2">
-                  <Label htmlFor="current">
+                  <Label htmlFor="current" required>
                     Password Saat Ini
                   </Label>
-                  <Input
+                  <PasswordInput
                     id="current"
-                    type="password"
                     placeholder="••••••••"
                     value={currentPassword}
                     onChange={(e) => setCurrentPassword(e.target.value)}
@@ -175,12 +181,11 @@ function ResetPasswordContent() {
                 </div>
               )}
               <div className="space-y-2">
-                <Label htmlFor="new">
+                <Label htmlFor="new" required>
                   Password Baru
                 </Label>
-                <Input
+                <PasswordInput
                   id="new"
-                  type="password"
                   placeholder="••••••••"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
@@ -189,16 +194,16 @@ function ResetPasswordContent() {
                   minLength={8}
                 />
                 <p className="text-xs text-muted-foreground">
-                  Minimal 8 karakter, mengandung huruf besar, huruf kecil, dan angka.
+                  Minimal 8 karakter, mengandung huruf besar, huruf kecil, dan
+                  angka.
                 </p>
               </div>
               <div className="space-y-2">
-                <Label htmlFor="confirm">
+                <Label htmlFor="confirm" required>
                   Konfirmasi Password Baru
                 </Label>
-                <Input
+                <PasswordInput
                   id="confirm"
-                  type="password"
                   placeholder="••••••••"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
@@ -207,11 +212,7 @@ function ResetPasswordContent() {
                   minLength={8}
                 />
               </div>
-              <Button
-                type="submit"
-                className="w-full"
-                disabled={loading}
-              >
+              <Button type="submit" className="w-full" disabled={loading}>
                 {loading && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
                 {isForcedFlow ? "Ganti Password" : "Reset Password"}
               </Button>

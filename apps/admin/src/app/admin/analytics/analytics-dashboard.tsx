@@ -29,6 +29,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { AdminPageHeader } from "@/components/admin/patterns/AdminPageHeader";
+import { AdminEmptyState } from "@/components/admin/patterns/AdminStateFeedback";
 import RevenueTrendChart from "./revenue-trend-chart";
 import {
   formatRupiah,
@@ -101,21 +103,43 @@ export default function AnalyticsDashboard() {
     void load();
   }, [load]);
 
+  const header = (
+    <AdminPageHeader
+      title="Analitik"
+      description="Ringkasan pendapatan, pesanan, dan aktivitas terbaru."
+      actions={
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={state.status === "loading"}
+          onClick={() => void load()}
+        >
+          <RefreshCw className="mr-2 h-4 w-4" aria-hidden />
+          Muat ulang
+        </Button>
+      }
+    />
+  );
+
   if (state.status === "loading") {
     return (
-      <div data-testid="analytics-skeleton" className="space-y-6">
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          {Array.from({ length: 6 }).map((_, i) => (
-            <div key={i} className="rounded-lg border bg-card p-6">
-              <div className="h-4 w-28 animate-pulse rounded bg-muted" />
-              <div className="mt-4 h-8 w-36 animate-pulse rounded bg-muted" />
-              <div className="mt-3 h-3 w-24 animate-pulse rounded bg-muted" />
-            </div>
-          ))}
-        </div>
-        <div className="rounded-lg border bg-card p-6">
-          <div className="h-5 w-44 animate-pulse rounded bg-muted" />
-          <div className="mt-6 h-72 animate-pulse rounded bg-muted" />
+      <div className="space-y-6">
+        {header}
+        <div data-testid="analytics-skeleton" className="space-y-6">
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} className="rounded-lg border bg-card p-6">
+                <div className="h-4 w-28 animate-pulse rounded bg-muted" />
+                <div className="mt-4 h-8 w-36 animate-pulse rounded bg-muted" />
+                <div className="mt-3 h-3 w-24 animate-pulse rounded bg-muted" />
+              </div>
+            ))}
+          </div>
+          <div className="rounded-lg border bg-card p-6">
+            <div className="h-5 w-44 animate-pulse rounded bg-muted" />
+            <div className="mt-6 h-72 animate-pulse rounded bg-muted" />
+          </div>
         </div>
       </div>
     );
@@ -123,24 +147,27 @@ export default function AnalyticsDashboard() {
 
   if (state.status === "error") {
     return (
-      <Card data-testid="analytics-error" className="border-destructive/40">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-destructive">
-            <AlertTriangle className="h-5 w-5" />
-            Gagal memuat analitik
-          </CardTitle>
-          <CardDescription>
-            Data analitik tidak dapat diambil. Periksa koneksi Anda, lalu coba
-            lagi.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Button data-testid="analytics-retry" onClick={() => void load()}>
-            <RefreshCw className="mr-2 h-4 w-4" />
-            Coba Lagi
-          </Button>
-        </CardContent>
-      </Card>
+      <div className="space-y-6">
+        {header}
+        <Card data-testid="analytics-error" className="border-destructive/40">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-destructive">
+              <AlertTriangle className="h-5 w-5" />
+              Gagal memuat analitik
+            </CardTitle>
+            <CardDescription>
+              Data analitik tidak dapat diambil. Periksa koneksi Anda, lalu coba
+              lagi.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Button data-testid="analytics-retry" onClick={() => void load()}>
+              <RefreshCw className="mr-2 h-4 w-4" />
+              Coba lagi
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
     );
   }
 
@@ -192,6 +219,7 @@ export default function AnalyticsDashboard() {
 
   return (
     <div data-testid="analytics-dashboard" className="space-y-6">
+      {header}
       {/* KPI cards */}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         {kpis.map((kpi) => {
@@ -264,46 +292,54 @@ export default function AnalyticsDashboard() {
             <CardDescription>5 pesanan terakhir.</CardDescription>
           </CardHeader>
           <CardContent>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Pelanggan</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Waktu</TableHead>
-                  <TableHead className="text-right">Total</TableHead>
-                  <TableHead aria-label="Detail" />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {data.recentOrders.map((order) => (
-                  <TableRow key={order.id}>
-                    <TableCell className="font-medium">
-                      {order.customer}
-                    </TableCell>
-                    <TableCell>
-                      <StatusBadge tone={getStatusTone("order", order.status)}>
-                        {statusLabel(order.status)}
-                      </StatusBadge>
-                    </TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {formatDateTime(order.createdAt)}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {formatRupiah(order.total)}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Link
-                        href={`/admin/orders/${order.id}`}
-                        className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
-                      >
-                        Detail
-                        <ArrowUpRight className="h-3.5 w-3.5" />
-                      </Link>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+            {data.recentOrders.length === 0 ? (
+              <AdminEmptyState
+                isFiltered={false}
+                emptyMessage="Belum ada pesanan terbaru."
+                filteredMessage="Belum ada pesanan terbaru."
+              />
+            ) : (
+              <div className="overflow-x-auto rounded-md border">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Customer</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead>Waktu</TableHead>
+                      <TableHead className="text-right">Total</TableHead>
+                      <TableHead className="text-right">Aksi</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {data.recentOrders.map((order) => (
+                      <TableRow key={order.id}>
+                        <TableCell className="font-medium">
+                          {order.customer}
+                        </TableCell>
+                        <TableCell>
+                          <StatusBadge tone={getStatusTone("order", order.status)}>
+                            {statusLabel(order.status)}
+                          </StatusBadge>
+                        </TableCell>
+                        <TableCell className="text-muted-foreground">
+                          {formatDateTime(order.createdAt)}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {formatRupiah(order.total)}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Button asChild variant="outline" size="sm">
+                            <Link href={`/admin/orders/${order.id}`}>
+                              Detail
+                            </Link>
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
           </CardContent>
         </Card>
       </div>

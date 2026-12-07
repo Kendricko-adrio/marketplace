@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { AlertTriangle, ShieldQuestion, RefreshCw } from "lucide-react";
+import { getOrderStatusLabel, getPaymentStatusLabel } from "@/lib/admin-labels";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { StatusBadge } from "@/components/ui/status-badge";
@@ -129,10 +131,10 @@ export default function SalesReviewQueuePage() {
   }, [load]);
 
   return (
-    <div className="container mx-auto space-y-6 p-6">
+    <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-semibold flex items-center gap-2">
+          <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2">
             <ShieldQuestion className="h-6 w-6" /> Antrean Review Jubelio
           </h1>
           <p className="text-sm text-muted-foreground">
@@ -164,7 +166,9 @@ export default function SalesReviewQueuePage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {checkoutAttempts.length === 0 ? (
+          {loading ? (
+            <p className="text-sm text-muted-foreground">Memuat antrean review…</p>
+          ) : checkoutAttempts.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               Tidak ada checkout yang tertahan.
             </p>
@@ -214,7 +218,9 @@ export default function SalesReviewQueuePage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {operations.length === 0 && !loading ? (
+          {loading ? (
+            <p className="text-sm text-muted-foreground">Memuat antrean review…</p>
+          ) : operations.length === 0 ? (
             <p className="text-sm text-muted-foreground">Tidak ada antrean.</p>
           ) : (
             <div className="space-y-3">
@@ -232,19 +238,20 @@ export default function SalesReviewQueuePage() {
                   </div>
                   <div className="grid gap-1 md:grid-cols-2">
                     <div>
-                      Order:{" "}
-                      <a
+                      Pesanan:{" "}
+                      <Link
                         className="underline"
                         href={`/admin/orders/${op.orderId}`}
                       >
                         {op.orderId.slice(0, 8).toUpperCase()}
-                      </a>{" "}
+                      </Link>{" "}
                       — {op.customerName} ({op.customerEmail})
                       {op.branchName ? ` — ${op.branchName}` : ""}
                     </div>
                     <div>
                       Total: {formatRupiah(op.orderTotal)} · status pesanan{" "}
-                      {op.orderStatus} / pembayaran {op.orderPaymentStatus}
+                      {getOrderStatusLabel(op.orderStatus)} / pembayaran{" "}
+                      {getPaymentStatusLabel(op.orderPaymentStatus)}
                     </div>
                     <div>
                       ID remote: SO {op.salesOrderId ?? "—"} · Invoice{" "}
@@ -278,7 +285,9 @@ export default function SalesReviewQueuePage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {blockedOrders.length === 0 && !loading ? (
+          {loading ? (
+            <p className="text-sm text-muted-foreground">Memuat antrean review…</p>
+          ) : blockedOrders.length === 0 ? (
             <p className="text-sm text-muted-foreground">Tidak ada antrean.</p>
           ) : (
             <div className="space-y-3">
@@ -288,17 +297,17 @@ export default function SalesReviewQueuePage() {
                   className="rounded-lg border p-4 text-sm space-y-1"
                 >
                   <div className="flex items-center gap-2">
-                    <a
+                    <Link
                       className="font-medium underline"
                       href={`/admin/orders/${order.orderId}`}
                     >
                       {order.orderId.slice(0, 8).toUpperCase()}
-                    </a>
+                    </Link>
                     <StatusBadge tone={getStatusTone("payment", order.paymentStatus)}>
-                      paid
+                      {getPaymentStatusLabel(order.paymentStatus)}
                     </StatusBadge>
                     <StatusBadge tone={getStatusTone("order", order.status)}>
-                      {order.status}
+                      {getOrderStatusLabel(order.status)}
                     </StatusBadge>
                     {order.paymentMethod && (
                       <Badge variant="secondary">{order.paymentMethod}</Badge>

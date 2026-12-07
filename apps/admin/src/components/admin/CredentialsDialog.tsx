@@ -2,9 +2,10 @@
 
 import { useState } from "react";
 import { AlertTriangle, Check, Copy } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ReadOnlyInput } from "@/components/ui/read-only-input";
 import {
   Dialog,
   DialogContent,
@@ -53,7 +54,25 @@ export function CredentialsDialog({
       setCopiedField(field);
       setTimeout(() => setCopiedField(null), 1500);
     } catch {
-      // clipboard may be blocked in insecure contexts — ignore
+      toast.error("Gagal menyalin ke clipboard");
+    }
+  };
+
+  const copyAll = async () => {
+    const summary = [
+      `Nama: ${data.name}`,
+      `Username: ${data.username}`,
+      `Email: ${data.email}`,
+      `Kata Sandi: ${data.password}`,
+      ...(data.loginUrl ? [`URL Login: ${data.loginUrl}`] : []),
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(summary);
+      setCopiedField("all");
+      toast.success("Semua kredensial tersalin");
+      setTimeout(() => setCopiedField(null), 1500);
+    } catch {
+      toast.error("Gagal menyalin ke clipboard");
     }
   };
 
@@ -76,9 +95,9 @@ export function CredentialsDialog({
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
 
-        <div className="rounded-md border border-amber-300 bg-amber-50 p-3 flex gap-2">
-          <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
-          <p className="text-sm text-amber-800">
+        <div className="flex gap-2 rounded-md border border-[color:var(--status-progress-border)] bg-[color:var(--status-progress-background)] p-3 text-[color:var(--status-progress-foreground)]">
+          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
+          <p className="text-sm">
             <strong>Peringatan:</strong> Kata sandi hanya ditampilkan sekali
             ini. Setelah Anda menutup jendela ini, kata sandi tidak dapat
             dilihat lagi. Salin sekarang dan berikan kepada pengguna melalui
@@ -88,24 +107,28 @@ export function CredentialsDialog({
 
         <div className="space-y-3 py-2">
           <FieldRow
+            id="cred-name"
             label="Nama"
             value={data.name}
             onCopy={() => copy("name", data.name)}
             copied={copiedField === "name"}
           />
           <FieldRow
+            id="cred-username"
             label="Username"
             value={data.username}
             onCopy={() => copy("username", data.username)}
             copied={copiedField === "username"}
           />
           <FieldRow
+            id="cred-email"
             label="Email"
             value={data.email}
             onCopy={() => copy("email", data.email)}
             copied={copiedField === "email"}
           />
           <FieldRow
+            id="cred-password"
             label="Kata Sandi"
             value={data.password}
             onCopy={() => copy("password", data.password)}
@@ -114,6 +137,7 @@ export function CredentialsDialog({
           />
           {data.loginUrl && (
             <FieldRow
+              id="cred-login-url"
               label="URL Login"
               value={data.loginUrl}
               onCopy={() => copy("loginUrl", data.loginUrl ?? "")}
@@ -122,8 +146,16 @@ export function CredentialsDialog({
           )}
         </div>
 
-        <DialogFooter>
-          <Button onClick={handleClose} className="w-full">
+        <DialogFooter className="gap-2 sm:justify-between">
+          <Button type="button" variant="outline" onClick={copyAll}>
+            {copiedField === "all" ? (
+              <Check className="mr-2 h-4 w-4 text-[color:var(--status-success-foreground)]" />
+            ) : (
+              <Copy className="mr-2 h-4 w-4" />
+            )}
+            Salin semua
+          </Button>
+          <Button onClick={handleClose}>
             Saya sudah menyalin, tutup
           </Button>
         </DialogFooter>
@@ -133,12 +165,14 @@ export function CredentialsDialog({
 }
 
 function FieldRow({
+  id,
   label,
   value,
   onCopy,
   copied,
   mono,
 }: {
+  id: string;
   label: string;
   value: string;
   onCopy: () => void;
@@ -147,14 +181,18 @@ function FieldRow({
 }) {
   return (
     <div className="space-y-1">
-      <Label className="text-xs text-muted-foreground">{label}</Label>
-      <div className="flex gap-2">
-        <Input
-          readOnly
-          value={value}
-          className={mono ? "font-mono" : ""}
-          onFocus={(e) => e.currentTarget.select()}
-        />
+      <Label htmlFor={id} className="text-xs text-muted-foreground">
+        {label}
+      </Label>
+      <div className="flex items-start gap-2">
+        <div className="flex-1">
+          <ReadOnlyInput
+            id={id}
+            value={value}
+            className={mono ? "font-mono" : ""}
+            onFocus={(e) => e.currentTarget.select()}
+          />
+        </div>
         <Button
           type="button"
           variant="outline"
@@ -164,7 +202,7 @@ function FieldRow({
           aria-label={copied ? "Tersalin" : `Salin ${label}`}
         >
           {copied ? (
-            <Check className="h-4 w-4 text-green-600" />
+            <Check className="h-4 w-4 text-[color:var(--status-success-foreground)]" />
           ) : (
             <Copy className="h-4 w-4" />
           )}

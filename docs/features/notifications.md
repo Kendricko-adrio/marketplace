@@ -109,19 +109,19 @@ HQ is an implicit superuser.
 - Per-row delete is available inside the dropdown.
 - Mute state is persisted in `localStorage`.
 
-### 2. `/admin/notifications` page
+### 2. Halaman `/admin/notifications`
 
-- Full-page list with filter tabs: All / Unread / Read.
-- Shows branch column for HQ, hidden for branch admins.
-- **Opening the page marks all in-scope notifications as read**.
-- Actions per row:
-  - Mark as read
-  - Verify pickup (link to order detail with `?verify=1`)
-  - Delete
-- Bulk actions:
-  - Mark all as read
-  - Clear read notifications
-- Uses the same long-poll provider as the bell, so new notifications appear without a full refresh.
+- Daftar lengkap dengan filter status baca (`Semua` / `Belum Dibaca` / `Sudah Dibaca`) dan pagination.
+- Menampilkan kolom cabang untuk HQ; disembunyikan untuk branch admin.
+- **Membuka halaman tidak lagi menandai semua notifikasi sebagai dibaca secara otomatis** (keputusan A5 & G8 — `NotificationBell` di top bar tetap menandai semua dibaca saat dibuka). Notifikasi ditandai dibaca saat operator mengklik item/tautan pesanan, mengklik tombol tandai dibaca per baris (`markRead(id)` menyinkronkan `unreadCount`), atau mengklik **Tandai Semua Dibaca**.
+- Aksi per baris:
+  - Tandai dibaca
+  - Buka pesanan (`ExternalLink`) untuk delivery / Verifikasi pickup (`PackageCheck`, link ke detail pesanan dengan `?verify=1`) untuk pickup
+  - Hapus
+- Aksi massal:
+  - Tandai Semua Dibaca (nonaktif bila `unreadCount === 0`)
+  - Hapus Dibaca (dilindungi `ConfirmDialog` sebelum menghapus permanen + feedback toast)
+- Menggunakan `NotificationProvider` yang sama dengan lonceng top bar sehingga pembaruan real-time dan `unreadCount` tetap sinkron.
 
 ### 3. Sidebar
 

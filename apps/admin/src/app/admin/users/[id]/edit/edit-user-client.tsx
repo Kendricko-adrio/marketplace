@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ReadOnlyInput } from "@/components/ui/read-only-input";
 import {
   Select,
   SelectContent,
@@ -20,6 +21,8 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { AdminFormActions } from "@/components/admin/patterns/AdminFormActions";
+import { AdminErrorBanner } from "@/components/admin/patterns/AdminStateFeedback";
 import { ResetPasswordDialog } from "@/components/admin/ResetPasswordDialog";
 import { buildResetPasswordPayload } from "@/lib/reset-password-contract";
 
@@ -129,12 +132,10 @@ export function EditUserClient({
   };
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-8">
-      {error && (
-        <div className="bg-destructive/10 text-destructive text-sm p-3 rounded-md">
-          {error}
-        </div>
-      )}
+    <form onSubmit={handleSubmit} className="space-y-6">
+      {error && <AdminErrorBanner message={error} />}
+
+      <p className="text-xs text-muted-foreground">* Wajib diisi</p>
 
       <Card>
         <CardHeader>
@@ -147,7 +148,7 @@ export function EditUserClient({
         <CardContent className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-2">
-              <Label htmlFor="name">Nama Lengkap</Label>
+              <Label htmlFor="name" required>Nama Lengkap</Label>
               <Input
                 id="name"
                 value={name}
@@ -157,7 +158,7 @@ export function EditUserClient({
               />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="email">Email</Label>
+              <Label htmlFor="email" required>Email</Label>
               <Input
                 id="email"
                 type="email"
@@ -181,15 +182,12 @@ export function EditUserClient({
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="space-y-2">
-            <Label>Peran Saat Ini</Label>
-            <div className="rounded-md border p-3 text-sm">
-              {role.name}
-              {role.isSystem && (
-                <span className="ml-2 text-xs text-muted-foreground">
-                  (peran sistem)
-                </span>
-              )}
-            </div>
+            <Label htmlFor="current-role">Peran Saat Ini</Label>
+            <ReadOnlyInput
+              id="current-role"
+              value={`${role.name}${role.isSystem ? " (peran sistem)" : ""}`}
+              hint="Peran diatur melalui menu Hak Akses."
+            />
           </div>
 
           {isOwner ? (
@@ -198,13 +196,13 @@ export function EditUserClient({
             </p>
           ) : (
             <div className="space-y-2">
-              <Label htmlFor="branch">Cabang Utama (Home Branch)</Label>
+              <Label htmlFor="branch" required>Cabang Utama (Home Branch)</Label>
               <Select
                 value={branchId ?? undefined}
                 onValueChange={(v) => setBranchId(v)}
                 disabled={submitting}
               >
-                <SelectTrigger id="branch">
+                <SelectTrigger id="branch" aria-required="true">
                   <SelectValue placeholder="Pilih cabang..." />
                 </SelectTrigger>
                 <SelectContent>
@@ -225,11 +223,11 @@ export function EditUserClient({
         </CardContent>
       </Card>
 
-      <div className="flex items-center justify-end gap-2">
+      <AdminFormActions cancelHref="/admin/users" cancelDisabled={submitting}>
         <Button type="submit" disabled={submitting}>
           Simpan Perubahan
         </Button>
-      </div>
+      </AdminFormActions>
 
       <div className="border-t pt-6">
         <h3 className="text-lg font-semibold mb-2">Tindakan Lain</h3>

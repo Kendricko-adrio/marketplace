@@ -50,20 +50,20 @@ test("shows 10/10/3 rows, preserves global summary, and resets search to page 1 
     await mockDirectory(page);
     await page.goto("/admin/customers");
     await expect(rows(page)).toHaveCount(10);
-    await expect(page.getByText("Page 1 of 3")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Previous" })).toBeDisabled();
+    await expect(page.getByText("Halaman 1 dari 3")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Sebelumnya" })).toBeDisabled();
     const summary = page.getByText("Customer terdaftar", { exact: true }).locator("..");
     const globalSummary = await summary.textContent();
-    await page.getByRole("button", { name: "Next", exact: true }).click();
-    await expect(page.getByText("Page 2 of 3")).toBeVisible();
+    await page.getByRole("button", { name: "Berikutnya", exact: true }).click();
+    await expect(page.getByText("Halaman 2 dari 3")).toBeVisible();
     await expect(rows(page)).toHaveCount(10);
     await expect(rows(page).first()).toContainText("Customer 11");
-    await page.getByRole("button", { name: "Next", exact: true }).click();
-    await expect(page.getByText("Page 3 of 3")).toBeVisible();
+    await page.getByRole("button", { name: "Berikutnya", exact: true }).click();
+    await expect(page.getByText("Halaman 3 dari 3")).toBeVisible();
     await expect(rows(page)).toHaveCount(3);
-    await expect(page.getByRole("button", { name: "Next", exact: true })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Berikutnya", exact: true })).toBeDisabled();
     await page.getByRole("textbox", { name: "Cari customer berdasarkan nama, email, atau telepon" }).fill("CUSTOMER23@EXAMPLE.TEST");
-    await expect(page.getByText("Page 1 of 1")).toBeVisible();
+    await expect(page.getByText("Halaman 1 dari 1")).toBeVisible();
     await expect(rows(page)).toHaveCount(1);
     await expect(rows(page)).toContainText("Customer 23");
     await expect(summary).toHaveText(globalSummary);
@@ -86,7 +86,7 @@ test("distinguishes empty and no-match states and lets the user recover from a f
     failure = true;
     await page.getByRole("textbox", { name: /Cari customer/ }).fill("retry");
     await expect(page.getByRole("alert").filter({ hasText: "Gagal memuat customer." })).toHaveText(/Gagal memuat customer/);
-    await expect(page.getByRole("button", { name: "Next", exact: true })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Berikutnya", exact: true })).toBeDisabled();
     failure = false;
     await page.getByRole("button", { name: "Coba lagi" }).click();
     await expect(page.getByText("Tidak ada customer yang cocok dengan pencarian ini.")).toBeVisible();
@@ -114,7 +114,7 @@ test("shows loading, prevents repeated navigation, and ignores a delayed older r
     await input.fill("Customer 0");
     await requestStarted;
     await expect(page.getByRole("status")).toHaveText("Memuat customer...");
-    await expect(page.getByRole("button", { name: "Next", exact: true })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Berikutnya", exact: true })).toBeDisabled();
     await input.fill("081234999");
     await expect(rows(page)).toHaveCount(1);
     await expect(rows(page)).toContainText("Customer 23");
@@ -123,6 +123,8 @@ test("shows loading, prevents repeated navigation, and ignores a delayed older r
     await input.fill("  customer23@example.test  ");
     await expect(rows(page)).toContainText("Customer 23");
     await input.press("Tab");
+    await expect(page.getByRole("button", { name: "Hapus pencarian" })).toBeFocused();
+    await page.keyboard.press("Tab");
     await expect(page.getByRole("link", { name: "Lihat detail Customer 23" })).toBeFocused();
   } finally { release(); await page.close(); }
 });
@@ -197,7 +199,7 @@ test("opens an existing customer detail without changing the order-history flow"
     await page.getByRole("link", { name: `Lihat detail ${data[0].name}`, exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/admin/customers/${data[0].id}$`));
     await expect(page.getByRole("heading", { name: data[0].name, exact: true })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Order History" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Riwayat Pesanan" })).toBeVisible();
   } finally { await page.close(); }
 });
 
@@ -225,8 +227,8 @@ test("matches Branches table controls at desktop and keeps the wide table scroll
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     const table = page.getByRole("table").locator("..");
     expect(await table.evaluate((element) => element.scrollWidth > element.clientWidth && getComputedStyle(element).overflowX === "auto")).toBe(true);
-    await page.getByRole("button", { name: "Next", exact: true }).scrollIntoViewIfNeeded();
-    await expect(page.getByRole("button", { name: "Next", exact: true })).toBeInViewport();
+    await page.getByRole("button", { name: "Berikutnya", exact: true }).scrollIntoViewIfNeeded();
+    await expect(page.getByRole("button", { name: "Berikutnya", exact: true })).toBeInViewport();
     await page.screenshot({ path: "playwright/mcp/customers-table/customers-mobile.png", fullPage: true });
   } finally { await page.close(); }
 });

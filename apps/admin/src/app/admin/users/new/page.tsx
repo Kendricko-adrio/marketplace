@@ -1,15 +1,6 @@
 import { SYSTEM_OWNER_KEY, type Grant } from "@marketplace/db/src/rbac/catalog";
 import { withinCeiling } from "@marketplace/db/src/rbac/policy";
-import { ChevronLeft } from "lucide-react";
-import Link from "next/link";
-import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { AdminPageHeader } from "@/components/admin/patterns/AdminPageHeader";
 import { db } from "@/db";
 import { branches } from "@/db";
 import { eq } from "drizzle-orm";
@@ -66,35 +57,17 @@ export default async function NewUserPage() {
 
   return (
     <div className="space-y-6 max-w-3xl">
-      <div>
-        <Button asChild variant="ghost" size="sm" className="mb-2 -ml-2">
-          <Link href="/admin/users">
-            <ChevronLeft className="h-4 w-4 mr-1" />
-            Kembali ke daftar pengguna
-          </Link>
-        </Button>
-        <h2 className="text-2xl font-bold tracking-tight">Tambah Admin</h2>
-        <p className="text-muted-foreground text-sm mt-1">
-          Buat akun admin baru. Kredensial akan ditampilkan satu kali setelah
-          pembuatan.
-        </p>
-      </div>
+      <AdminPageHeader
+        title="Tambah Admin"
+        description="Buat akun admin baru. Kredensial akan ditampilkan satu kali setelah pembuatan dan pengguna wajib mengganti kata sandi pada login pertama."
+        backHref="/admin/users"
+        backLabel="Kembali ke daftar pengguna"
+      />
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Buat Pengguna Baru</CardTitle>
-          <CardDescription>
-            Setelah dibuat, pengguna wajib mengganti kata sandi pada login
-            pertama.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <NewUserClient
-            roles={assignableRoles}
-            branches={activeBranches}
-          />
-        </CardContent>
-      </Card>
+      <NewUserClient
+        roles={assignableRoles}
+        branches={activeBranches}
+      />
     </div>
   );
 }

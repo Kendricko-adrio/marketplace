@@ -62,7 +62,7 @@ export function PolicySafeState({ forced }: { forced?: boolean }) {
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           {unavailable ? (
-            <WifiOff className="h-5 w-5 text-amber-500" />
+            <WifiOff className="h-5 w-5 text-[color:var(--status-progress-foreground)]" />
           ) : (
             <ShieldOff className="h-5 w-5 text-muted-foreground" />
           )}

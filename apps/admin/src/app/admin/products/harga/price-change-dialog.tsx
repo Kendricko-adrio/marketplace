@@ -342,7 +342,7 @@ export function PriceChangeDialog(props: Props) {
                           : rupiah(row.targetUnitPrice)}
                       </TableCell>
                       <TableCell
-                        className={`whitespace-nowrap font-medium ${row.preview.direction === "increase" ? "text-amber-700" : ""}`}
+                        className={`whitespace-nowrap font-medium ${row.preview.direction === "increase" ? "text-[color:var(--status-progress-foreground)]" : ""}`}
                       >
                         {impactLabel(row.preview)}
                       </TableCell>

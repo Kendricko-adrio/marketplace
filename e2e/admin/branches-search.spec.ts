@@ -122,7 +122,7 @@ test.describe("admin branches — server-side search", () => {
     await expect(bodyRows(page)).toHaveCount(1);
 
     // A new search starts from page 1 again.
-    await expect(page.getByText("Page 1 of 1")).toBeVisible();
+    await expect(page.getByText("Halaman 1 dari 1")).toBeVisible();
   });
 
   test("matches by city and reports pagination over the whole match set", async ({
@@ -134,14 +134,14 @@ test.describe("admin branches — server-side search", () => {
     await page.getByLabel(SEARCH_LABEL).fill(SHARED_CITY);
 
     // All 12 fixtures share the city → two pages, still page 1.
-    await expect(page.getByText("Page 1 of 2")).toBeVisible();
+    await expect(page.getByText("Halaman 1 dari 2")).toBeVisible();
     await expect(bodyRows(page)).toHaveCount(10);
     await expect(
       page.getByText(`E2E Cabang Cari ${RUN} 0`, { exact: true })
     ).toBeVisible();
 
-    await page.getByRole("button", { name: "Next", exact: true }).click();
-    await expect(page.getByText("Page 2 of 2")).toBeVisible();
+    await page.getByRole("button", { name: "Berikutnya", exact: true }).click();
+    await expect(page.getByText("Halaman 2 dari 2")).toBeVisible();
 
     // The oldest fixture is reachable through the filtered pages — the case
     // that silently failed when the filter was client-side.

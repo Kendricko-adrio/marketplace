@@ -183,11 +183,14 @@ test("daftar order admin memisahkan payment, tahap delivery, dan review stok", a
 
     // Payment memakai domainnya sendiri, bukan tone tahap delivery.
     await expectStatusTone(
-      page.locator("[data-status-tone]").filter({ hasText: /^paid$/ }).first(),
+      page.locator("[data-status-tone]").filter({ hasText: /^Lunas$/ }).first(),
       "success"
     );
     await expectStatusTone(
-      page.locator("[data-status-tone]").filter({ hasText: /^pending$/ }).first(),
+      page
+        .locator("[data-status-tone]")
+        .filter({ hasText: /^Menunggu Pembayaran$/ })
+        .first(),
       "waiting"
     );
 
@@ -270,12 +273,12 @@ test("notifikasi admin memakai tone order yang sama dengan daftar dan detail", a
   try {
     await page.setViewportSize({ width: 1440, height: 1000 });
     const statuses = [
-      { status: "pending_payment", label: "Pending Payment", tone: "waiting" },
-      { status: "processing", label: "Processing", tone: "progress" },
-      { status: "ready_for_pickup", label: "Ready for Pickup", tone: "ready" },
-      { status: "completed", label: "Completed", tone: "success" },
-      { status: "cancelled", label: "Cancelled", tone: "cancelled" },
-      { status: "failed_payment", label: "Payment Failed", tone: "error" },
+      { status: "pending_payment", label: "Menunggu Pembayaran", tone: "waiting" },
+      { status: "processing", label: "Diproses", tone: "progress" },
+      { status: "ready_for_pickup", label: "Siap Diambil", tone: "ready" },
+      { status: "completed", label: "Selesai", tone: "success" },
+      { status: "cancelled", label: "Dibatalkan", tone: "cancelled" },
+      { status: "failed_payment", label: "Pembayaran Gagal", tone: "error" },
     ] as const;
 
     await page.route("**/api/admin/notifications?*", (route) =>
@@ -395,10 +398,10 @@ test("detail customer memisahkan onboarding dari email verification", async () =
     await page.goto(`/admin/customers/${janeId}`);
 
     // Onboarding pending …
-    await expectStatusTone(badge(page, "Onboarding pending"), "waiting");
+    await expectStatusTone(badge(page, "Menunggu onboarding"), "waiting");
     // … sementara email sudah verified: dua dimensi tidak saling diturunkan.
-    await expectStatusTone(badge(page, "Verified"), "success");
-    await expect(page.getByText("Email verified", { exact: true })).toBeVisible();
+    await expectStatusTone(badge(page, "Terverifikasi"), "success");
+    await expect(page.getByText("Verifikasi email", { exact: true })).toBeVisible();
   } finally {
     await page.close();
   }
@@ -409,7 +412,7 @@ test("detail customer dengan onboarding selesai memakai tone success", async () 
   try {
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.goto(`/admin/customers/${johnId}`);
-    await expectStatusTone(badge(page, "Onboarding completed"), "success");
+    await expectStatusTone(badge(page, "Onboarding selesai"), "success");
   } finally {
     await page.close();
   }

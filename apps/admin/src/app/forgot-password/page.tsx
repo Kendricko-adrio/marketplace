@@ -10,7 +10,6 @@ import {
   CardContent,
   CardDescription,
   CardHeader,
-  CardTitle,
 } from "@/components/ui/card";
 import { requestPasswordReset } from "@/lib/auth-client";
 
@@ -53,9 +52,9 @@ export default function ForgotPasswordPage() {
     <div className="min-h-screen flex items-center justify-center bg-background px-4 py-16">
       <Card className="w-full max-w-md shadow-lg border-muted/40">
         <CardHeader className="space-y-1">
-          <CardTitle className="text-2xl font-bold text-center">
+          <h1 className="text-2xl font-bold tracking-tight text-center">
             Lupa Password
-          </CardTitle>
+          </h1>
           <CardDescription className="text-center text-muted-foreground">
             {sent
               ? "Tautan reset telah dikirim."
@@ -64,7 +63,10 @@ export default function ForgotPasswordPage() {
         </CardHeader>
         <CardContent className="space-y-4">
           {error && (
-            <div className="bg-destructive/10 text-destructive text-sm p-3 rounded-md">
+            <div
+              role="alert"
+              className="bg-destructive/10 text-destructive text-sm p-3 rounded-md"
+            >
               {error}
             </div>
           )}
@@ -75,7 +77,7 @@ export default function ForgotPasswordPage() {
                 <div className="h-12 w-12 rounded-full bg-muted flex items-center justify-center">
                   <Mail className="h-6 w-6 text-muted-foreground" />
                 </div>
-                <CheckCircle2 className="h-5 w-5 text-green-500" />
+                <CheckCircle2 className="h-5 w-5 text-[color:var(--status-success-foreground)]" />
                 <p className="text-sm text-foreground text-center">
                   Jika email <strong>{email}</strong> terdaftar sebagai akun
                   admin, tautan reset password telah dikirim. Periksa kotak
@@ -91,8 +93,9 @@ export default function ForgotPasswordPage() {
             </div>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4">
+              <p className="text-xs text-muted-foreground">* Wajib diisi</p>
               <div className="space-y-2">
-                <Label htmlFor="email">
+                <Label htmlFor="email" required>
                   Email
                 </Label>
                 <Input

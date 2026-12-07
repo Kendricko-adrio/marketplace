@@ -3,19 +3,14 @@ import { useSearchParams } from "next/navigation";
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
 import HomepageSectionForm from "@/components/admin/homepage/HomepageSectionForm";
-import { Loader2 } from "lucide-react";
+import { AdminPageHeader } from "@/components/admin/patterns/AdminPageHeader";
+import { AdminLoadingState } from "@/components/admin/patterns/AdminStateFeedback";
 import { Suspense } from "react";
 import { useAuth } from "@/providers/auth-provider";
 
 export default function NewHomepageSectionPage() {
   return (
-    <Suspense
-      fallback={
-        <div className="flex justify-center py-20">
-          <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
-        </div>
-      }
-    >
+    <Suspense fallback={<AdminLoadingState label="Memuat form section..." />}>
       <NewSectionContent />
     </Suspense>
   );
@@ -59,7 +54,12 @@ function NewSectionContent() {
 
   return (
     <div className="max-w-5xl space-y-6">
-      <h2 className="text-2xl font-bold tracking-tight">Tambah Section Baru</h2>
+      <AdminPageHeader
+        title="Tambah Section Baru"
+        description="Atur konten dan visibilitas section homepage ADFSport."
+        backHref="/admin/homepage"
+        backLabel="Kembali ke daftar homepage"
+      />
       <HomepageSectionForm mode="create" type={type} onSubmit={handleSubmit} />
     </div>
   );

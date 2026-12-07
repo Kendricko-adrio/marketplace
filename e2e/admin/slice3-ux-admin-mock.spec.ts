@@ -184,8 +184,8 @@ test.describe("Slice 3 UX Admin — Mobile Drawer, List Contract, A11y & Boundar
       );
       await page.goto("/admin/discounts");
       await expect(page.locator("h1")).toHaveCount(1);
-      await expect(page.locator("h1")).toHaveText("Admin Dashboard");
-      await expect(page.getByRole("heading", { level: 2, name: "Diskon", exact: true })).toBeVisible();
+      await expect(page.locator("h1")).toHaveText("Diskon");
+      await expect(page.getByText("Katalog & Promo · Diskon", { exact: true })).toBeVisible();
       expect(await page.locator("a button").count()).toBe(0);
 
       await page.route("**/api/admin/customers?*", (route) =>

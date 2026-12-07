@@ -1,14 +1,17 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Loader2, AlertCircle, Plus, Trash2, GripVertical, Eye } from "lucide-react";
+import { Loader2, Plus, Trash2, Eye } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Separator } from "@/components/ui/separator";
+import { AdminFormActions } from "@/components/admin/patterns/AdminFormActions";
+import { AdminErrorBanner } from "@/components/admin/patterns/AdminStateFeedback";
 import {
   SocialIcon,
   SOCIAL_PLATFORMS,
@@ -89,6 +92,7 @@ export function FooterForm({ initialData }: FooterFormProps) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [columnToRemove, setColumnToRemove] = useState<number | null>(null);
   const [destinations, setDestinations] = useState<LinkableDestinations | null>(
     null
   );
@@ -136,6 +140,14 @@ export function FooterForm({ initialData }: FooterFormProps) {
       ...p,
       columns: p.columns.filter((_, i) => i !== idx),
     }));
+  }
+  function requestRemoveColumn(idx: number) {
+    const target = formData.columns[idx];
+    if (target && target.links.length > 0) {
+      setColumnToRemove(idx);
+      return;
+    }
+    removeColumn(idx);
   }
   function updateColumnTitle(idx: number, title: string) {
     setFormData((p) => {
@@ -256,12 +268,9 @@ export function FooterForm({ initialData }: FooterFormProps) {
 
   return (
     <form onSubmit={handleSubmit} className="space-y-6">
-      {error && (
-        <div className="bg-destructive/10 text-destructive text-sm p-3 rounded-md flex items-center gap-2">
-          <AlertCircle className="h-4 w-4" />
-          {error}
-        </div>
-      )}
+      {error && <AdminErrorBanner message={error} />}
+
+      <p className="text-xs text-muted-foreground">* Wajib diisi</p>
 
       {/* Top action bar: Preview button */}
       <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -288,7 +297,7 @@ export function FooterForm({ initialData }: FooterFormProps) {
               Brand
             </h3>
             <div className="space-y-2">
-              <Label htmlFor="brandName">Nama Brand</Label>
+              <Label htmlFor="brandName" required>Nama Brand</Label>
               <Input
                 id="brandName"
                 value={formData.brandName}
@@ -350,8 +359,8 @@ export function FooterForm({ initialData }: FooterFormProps) {
                     className="rounded-md border p-4 space-y-3 bg-muted/30"
                   >
                     <div className="flex items-center gap-2">
-                      <GripVertical className="h-4 w-4 text-muted-foreground shrink-0" />
                       <Input
+                        aria-label={`Judul kolom ${colIdx + 1}`}
                         value={col.title}
                         onChange={(e) => updateColumnTitle(colIdx, e.target.value)}
                         placeholder="Judul kolom (mis. Layanan)"
@@ -361,18 +370,19 @@ export function FooterForm({ initialData }: FooterFormProps) {
                         type="button"
                         variant="ghost"
                         size="sm"
-                        onClick={() => removeColumn(colIdx)}
+                        onClick={() => requestRemoveColumn(colIdx)}
                         className="text-destructive hover:text-destructive shrink-0"
-                        aria-label="Hapus kolom"
+                        aria-label={`Hapus kolom ${colIdx + 1}`}
                       >
                         <Trash2 className="h-4 w-4" />
                       </Button>
                     </div>
 
-                    <div className="pl-6 space-y-2">
+                    <div className="pl-2 sm:pl-6 space-y-2">
                       {col.links.map((link, linkIdx) => (
-                        <div key={linkIdx} className="flex items-center gap-2">
+                        <div key={linkIdx} className="flex flex-col sm:flex-row sm:items-center gap-2">
                           <Input
+                            aria-label={`Label link ${linkIdx + 1} kolom ${colIdx + 1}`}
                             value={link.label}
                             onChange={(e) =>
                               updateLink(colIdx, linkIdx, "label", e.target.value)
@@ -380,27 +390,30 @@ export function FooterForm({ initialData }: FooterFormProps) {
                             placeholder="Label link"
                             className="flex-1"
                           />
-                          <FooterLinkPicker
-                            value={link.href}
-                            destinations={destinations}
-                            onChange={(href, autoLabel) => {
-                              updateLink(colIdx, linkIdx, "href", href);
-                              if (autoLabel && !link.label.trim()) {
-                                updateLink(colIdx, linkIdx, "label", autoLabel);
-                              }
-                            }}
-                            className="flex-1"
-                          />
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => removeLink(colIdx, linkIdx)}
-                            className="text-destructive hover:text-destructive shrink-0"
-                            aria-label="Hapus link"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
+                          <div className="flex items-center gap-2 flex-1 min-w-0">
+                            <FooterLinkPicker
+                              ariaLabel={`Tujuan link ${linkIdx + 1} kolom ${colIdx + 1}`}
+                              value={link.href}
+                              destinations={destinations}
+                              onChange={(href, autoLabel) => {
+                                updateLink(colIdx, linkIdx, "href", href);
+                                if (autoLabel && !link.label.trim()) {
+                                  updateLink(colIdx, linkIdx, "label", autoLabel);
+                                }
+                              }}
+                              className="flex-1 min-w-0"
+                            />
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => removeLink(colIdx, linkIdx)}
+                              className="text-destructive hover:text-destructive shrink-0"
+                              aria-label={`Hapus link ${linkIdx + 1} kolom ${colIdx + 1}`}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                          </div>
                         </div>
                       ))}
                       {col.links.length < MAX_LINKS_PER_COLUMN ? (
@@ -441,24 +454,29 @@ export function FooterForm({ initialData }: FooterFormProps) {
               {formData.socialMedia.map((s) => (
                 <div
                   key={s.platform}
-                  className="flex items-center gap-3 rounded-md border p-3 bg-muted/30"
+                  className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 rounded-md border p-3 bg-muted/30"
                 >
-                  <SocialIcon platform={s.platform} size={20} />
-                  <span className="text-sm font-medium w-28 shrink-0">
-                    {SOCIAL_PLATFORM_LABELS[s.platform]}
-                  </span>
-                  <Input
-                    value={s.url}
-                    onChange={(e) => updateSocial(s.platform, "url", e.target.value)}
-                    placeholder="https://..."
-                    className="flex-1"
-                    disabled={!s.enabled}
-                  />
-                  <Switch
-                    checked={s.enabled}
-                    onCheckedChange={(v) => updateSocial(s.platform, "enabled", v)}
-                    aria-label={`Aktifkan ${SOCIAL_PLATFORM_LABELS[s.platform]}`}
-                  />
+                  <div className="flex items-center gap-2 sm:w-36 shrink-0">
+                    <SocialIcon platform={s.platform} size={20} />
+                    <span className="text-sm font-medium">
+                      {SOCIAL_PLATFORM_LABELS[s.platform]}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 flex-1 min-w-0">
+                    <Input
+                      aria-label={`URL ${SOCIAL_PLATFORM_LABELS[s.platform]}`}
+                      value={s.url}
+                      onChange={(e) => updateSocial(s.platform, "url", e.target.value)}
+                      placeholder="https://..."
+                      className="flex-1 min-w-0"
+                      disabled={!s.enabled}
+                    />
+                    <Switch
+                      checked={s.enabled}
+                      onCheckedChange={(v) => updateSocial(s.platform, "enabled", v)}
+                      aria-label={`Aktifkan ${SOCIAL_PLATFORM_LABELS[s.platform]}`}
+                    />
+                  </div>
                 </div>
               ))}
             </div>
@@ -471,7 +489,7 @@ export function FooterForm({ initialData }: FooterFormProps) {
             <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">
               Copyright
             </h3>
-            <Label htmlFor="copyrightText">Teks Copyright</Label>
+            <Label htmlFor="copyrightText" required>Teks Copyright</Label>
             <Input
               id="copyrightText"
               value={formData.copyrightText}
@@ -482,7 +500,7 @@ export function FooterForm({ initialData }: FooterFormProps) {
           </div>
       </div>
 
-      <div className="flex gap-2 justify-end border-t pt-4">
+      <AdminFormActions>
         <Button type="submit" disabled={submitting}>
           {submitting ? (
             <>
@@ -490,10 +508,32 @@ export function FooterForm({ initialData }: FooterFormProps) {
               Menyimpan...
             </>
           ) : (
-            "Simpan"
+            "Simpan Perubahan"
           )}
         </Button>
-      </div>
+      </AdminFormActions>
+
+      <ConfirmDialog
+        open={columnToRemove !== null}
+        onOpenChange={(open) => {
+          if (!open) setColumnToRemove(null);
+        }}
+        title="Hapus Kolom Link?"
+        description={
+          columnToRemove !== null
+            ? `Kolom "${formData.columns[columnToRemove]?.title || `Kolom ${columnToRemove + 1}`}" berisi ${formData.columns[columnToRemove]?.links.length ?? 0} link dan akan dihapus.`
+            : ""
+        }
+        confirmLabel="Hapus Kolom"
+        cancelLabel="Batal"
+        variant="destructive"
+        onConfirm={() => {
+          if (columnToRemove !== null) {
+            removeColumn(columnToRemove);
+            setColumnToRemove(null);
+          }
+        }}
+      />
 
       <FooterPreviewDialog
         config={previewConfig}

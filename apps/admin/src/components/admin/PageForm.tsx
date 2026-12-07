@@ -2,12 +2,14 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, AlertCircle } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { AdminFormActions } from "@/components/admin/patterns/AdminFormActions";
+import { AdminErrorBanner } from "@/components/admin/patterns/AdminStateFeedback";
 import { MarkdownEditor } from "@/components/admin/MarkdownEditor";
 
 export interface PageFormData {
@@ -115,16 +117,13 @@ export function PageForm({ mode, pageId, initialData }: PageFormProps) {
 
   return (
     <form onSubmit={handleSubmit} className="space-y-6">
-      {error && (
-        <div className="bg-destructive/10 text-destructive text-sm p-3 rounded-md flex items-center gap-2">
-          <AlertCircle className="h-4 w-4" />
-          {error}
-        </div>
-      )}
+      {error && <AdminErrorBanner message={error} />}
+
+      <p className="text-xs text-muted-foreground">* Wajib diisi</p>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="space-y-2">
-          <Label htmlFor="title">Judul</Label>
+          <Label htmlFor="title" required>Judul</Label>
           <Input
             id="title"
             value={formData.title}
@@ -134,7 +133,7 @@ export function PageForm({ mode, pageId, initialData }: PageFormProps) {
           />
         </div>
         <div className="space-y-2">
-          <Label htmlFor="slug">Slug (URL)</Label>
+          <Label htmlFor="slug" required>Slug (URL)</Label>
           <div className="flex items-center gap-1">
             <span className="text-sm text-muted-foreground whitespace-nowrap">
               /pages/
@@ -182,8 +181,12 @@ export function PageForm({ mode, pageId, initialData }: PageFormProps) {
       </div>
 
       <div className="space-y-2">
-        <Label htmlFor="content">Konten</Label>
+        <Label id="page-content-label" htmlFor="page-content">
+          Konten
+        </Label>
         <MarkdownEditor
+          id="page-content"
+          ariaLabelledBy="page-content-label"
           value={formData.content}
           onChange={(md) => updateField("content", md)}
         />
@@ -194,15 +197,7 @@ export function PageForm({ mode, pageId, initialData }: PageFormProps) {
         </p>
       </div>
 
-      <div className="flex gap-2 justify-end">
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => router.push("/admin/pages")}
-          disabled={submitting}
-        >
-          Batal
-        </Button>
+      <AdminFormActions cancelHref="/admin/pages" cancelDisabled={submitting}>
         <Button type="submit" disabled={submitting}>
           {submitting ? (
             <>
@@ -215,7 +210,7 @@ export function PageForm({ mode, pageId, initialData }: PageFormProps) {
             "Simpan Perubahan"
           )}
         </Button>
-      </div>
+      </AdminFormActions>
     </form>
   );
 }

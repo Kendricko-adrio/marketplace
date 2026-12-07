@@ -16,9 +16,10 @@ interface NotificationContextValue {
   unreadCount: number;
   isMuted: boolean;
   toggleMute: () => void;
-  markAllRead: () => Promise<void>;
-  deleteNotification: (id: string) => Promise<void>;
-  clearRead: () => Promise<void>;
+  markRead: (id: string) => Promise<boolean>;
+  markAllRead: () => Promise<boolean>;
+  deleteNotification: (id: string) => Promise<boolean>;
+  clearRead: () => Promise<boolean>;
 }
 
 const NotificationContext = createContext<NotificationContextValue>({
@@ -26,9 +27,10 @@ const NotificationContext = createContext<NotificationContextValue>({
   unreadCount: 0,
   isMuted: false,
   toggleMute: () => {},
-  markAllRead: async () => {},
-  deleteNotification: async () => {},
-  clearRead: async () => {},
+  markRead: async () => false,
+  markAllRead: async () => false,
+  deleteNotification: async () => false,
+  clearRead: async () => false,
 });
 
 const MUTE_STORAGE_KEY = "marketplace:notification:mute";
@@ -256,7 +258,33 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     };
   }, [isMuted, prependNotifications, pollEpoch]);
 
-  const markAllRead = useCallback(async () => {
+  const markRead = useCallback(async (id: string): Promise<boolean> => {
+    try {
+      const res = await fetch(`/api/admin/notifications/${id}`, {
+        method: "PATCH",
+      });
+      if (!res.ok) throw new Error("Failed to mark notification as read");
+      let alreadyRead = false;
+      setNotifications((prev) =>
+        prev.map((n) => {
+          if (n.id !== id) return n;
+          if (n.isRead) alreadyRead = true;
+          return n.isRead ? n : { ...n, isRead: true, readAt: new Date().toISOString() };
+        })
+      );
+      if (!alreadyRead) {
+        setUnreadCount((count) => Math.max(0, count - 1));
+      }
+      sinceRef.current = null;
+      setPollEpoch((e) => e + 1);
+      return true;
+    } catch (error) {
+      console.error("markRead error:", error);
+      return false;
+    }
+  }, []);
+
+  const markAllRead = useCallback(async (): Promise<boolean> => {
     try {
       const res = await fetch("/api/admin/notifications/mark-all-read", {
         method: "POST",
@@ -271,12 +299,14 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
       // overwrite the count we just zeroed with a stale value.
       sinceRef.current = null;
       setPollEpoch((e) => e + 1);
+      return true;
     } catch (error) {
       console.error("markAllRead error:", error);
+      return false;
     }
   }, []);
 
-  const deleteNotification = useCallback(async (id: string) => {
+  const deleteNotification = useCallback(async (id: string): Promise<boolean> => {
     try {
       const res = await fetch(`/api/admin/notifications/${id}`, {
         method: "DELETE",
@@ -289,20 +319,24 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
         }
         return prev.filter((n) => n.id !== id);
       });
+      return true;
     } catch (error) {
       console.error("deleteNotification error:", error);
+      return false;
     }
   }, []);
 
-  const clearRead = useCallback(async () => {
+  const clearRead = useCallback(async (): Promise<boolean> => {
     try {
       const res = await fetch("/api/admin/notifications/clear-all-read", {
         method: "DELETE",
       });
       if (!res.ok) throw new Error("Failed to clear read notifications");
       setNotifications((prev) => prev.filter((n) => !n.isRead));
+      return true;
     } catch (error) {
       console.error("clearRead error:", error);
+      return false;
     }
   }, []);
 
@@ -311,6 +345,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     unreadCount,
     isMuted,
     toggleMute,
+    markRead,
     markAllRead,
     deleteNotification,
     clearRead,

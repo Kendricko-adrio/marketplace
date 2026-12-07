@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
 import type { RegionLevel, ShipmentRegion } from "@marketplace/db/src/shipment-regions";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
@@ -16,8 +15,17 @@ import {
 import { Input } from "@/components/ui/input";
 import { ReadOnlyInput } from "@/components/ui/read-only-input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
+import { AdminFormActions } from "@/components/admin/patterns/AdminFormActions";
+import { AdminErrorBanner } from "@/components/admin/patterns/AdminStateFeedback";
 
 export type DayHours = { open: string; close: string } | null;
 
@@ -108,7 +116,6 @@ export default function BranchForm({
   regionConfigured,
   onSubmit,
 }: BranchFormProps) {
-  const router = useRouter();
   const [formData, setFormData] = useState<BranchFormData>(
     initialData ?? {
       name: "",
@@ -223,11 +230,9 @@ export default function BranchForm({
 
   return (
     <form onSubmit={handleSubmit} className="space-y-6">
-      {error && (
-        <div className="bg-destructive/10 text-destructive text-sm p-3 rounded-md">
-          {error}
-        </div>
-      )}
+      {error && <AdminErrorBanner message={error} />}
+
+      <p className="text-xs text-muted-foreground">* Wajib diisi</p>
 
       <Card>
         <CardHeader>
@@ -238,7 +243,7 @@ export default function BranchForm({
         </CardHeader>
         <CardContent className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-2 sm:col-span-2">
-            <Label htmlFor="name">Nama Cabang</Label>
+            <Label htmlFor="name" required>Nama Cabang</Label>
             <Input
               id="name"
               value={formData.name}
@@ -247,7 +252,7 @@ export default function BranchForm({
             />
           </div>
           <div className="space-y-2">
-            <Label htmlFor="code">Kode Cabang</Label>
+            <Label htmlFor="code" required>Kode Cabang</Label>
             <Input
               id="code"
               value={formData.code}
@@ -257,7 +262,7 @@ export default function BranchForm({
             />
           </div>
           <div className="space-y-2">
-            <Label htmlFor="city">Kota</Label>
+            <Label htmlFor="city" required>Kota</Label>
             <Input
               id="city"
               value={formData.city}
@@ -266,7 +271,7 @@ export default function BranchForm({
             />
           </div>
           <div className="space-y-2 sm:col-span-2">
-            <Label htmlFor="address">Alamat</Label>
+            <Label htmlFor="address" required>Alamat</Label>
             <Textarea
               id="address"
               rows={3}
@@ -298,7 +303,7 @@ export default function BranchForm({
             />
           </div>
           <div className="space-y-2 sm:col-span-2">
-            <Label htmlFor="googleMapsUrl">Link Google Maps (opsional)</Label>
+            <Label htmlFor="googleMapsUrl">Link Google Maps</Label>
             <Input
               id="googleMapsUrl"
               type="url"
@@ -339,25 +344,60 @@ export default function BranchForm({
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          {legacy && <p role="status" className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">Wilayah pengiriman cabang belum lengkap. Lengkapi pilihan sebelum menyimpan perubahan.</p>}
+          {legacy && <p role="status" className="rounded-md border border-[color:var(--status-progress-border)] bg-[color:var(--status-progress-background)] p-3 text-sm text-[color:var(--status-progress-foreground)]">Wilayah pengiriman cabang belum lengkap. Lengkapi pilihan sebelum menyimpan perubahan.</p>}
           <div className="grid gap-4 sm:grid-cols-2">
             {REGION_SELECTORS.map(({ field, label }, index) => {
               const lookup = lookups[index];
               const value = formData[field];
               const parentExists = index === 0 || !!formData[REGION_SELECTORS[index - 1].field];
               const missing = !!value && !lookup.loading && !lookup.error && !lookup.options.some((option) => option.id === value);
-              return <div key={field} className="space-y-2">
-                <Label htmlFor={field}>{label}</Label>
-                <select id={field} required value={value} disabled={submitting || !parentExists || lookup.loading || lookup.error}
-                  className="border-input bg-field w-full rounded-md border px-3 py-2 text-sm disabled:opacity-50"
-                  onChange={(event) => changeRegion(index, event.target.value)}>
-                  <option value="">{lookup.loading ? "Memuat wilayah…" : "Pilih wilayah"}</option>
-                  {value && !lookup.options.some((option) => option.id === value) && <option value={value}>Pilihan tersimpan perlu diverifikasi</option>}
-                  {lookup.options.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
-                </select>
-                {missing && <p role="alert" className="text-destructive text-sm">Wilayah tersimpan tidak tersedia. Pilih ulang wilayah ini.</p>}
-                {lookup.error && <div role="alert" className="text-destructive text-sm">Gagal memuat wilayah. <Button type="button" variant="outline" size="sm" onClick={lookup.retry}>Coba lagi — {label}</Button></div>}
-              </div>;
+              return (
+                <div key={field} className="space-y-2">
+                  <Label id={`${field}-label`} htmlFor={field} required>
+                    {label}
+                  </Label>
+                  <Select
+                    value={value}
+                    disabled={submitting || !parentExists || lookup.loading || lookup.error}
+                    onValueChange={(nextValue) => changeRegion(index, nextValue)}
+                  >
+                    <SelectTrigger
+                      id={field}
+                      aria-required="true"
+                      aria-labelledby={`${field}-label`}
+                    >
+                      <SelectValue
+                        placeholder={lookup.loading ? "Memuat wilayah…" : "Pilih wilayah"}
+                      />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {value && !lookup.options.some((option) => option.id === value) && (
+                        <SelectItem value={value}>
+                          Pilihan tersimpan perlu diverifikasi
+                        </SelectItem>
+                      )}
+                      {lookup.options.map((option) => (
+                        <SelectItem key={option.id} value={option.id}>
+                          {option.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {missing && (
+                    <p role="alert" className="text-destructive text-sm">
+                      Wilayah tersimpan tidak tersedia. Pilih ulang wilayah ini.
+                    </p>
+                  )}
+                  {lookup.error && (
+                    <div role="alert" className="text-destructive text-sm">
+                      Gagal memuat wilayah.{" "}
+                      <Button type="button" variant="outline" size="sm" onClick={lookup.retry}>
+                        Coba lagi — {label}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              );
             })}
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
@@ -420,15 +460,19 @@ export default function BranchForm({
               >
                 <div className="flex items-center gap-3 w-40">
                   <Switch
+                    id={`day-open-${key}`}
                     checked={isOpen}
                     onCheckedChange={(checked) => toggleDayOpen(key, checked)}
                   />
-                  <Label className="font-medium">{label}</Label>
+                  <Label htmlFor={`day-open-${key}`} className="font-medium cursor-pointer">
+                    {label}
+                  </Label>
                 </div>
                 {isOpen ? (
                   <div className="flex items-center gap-2 flex-1">
                     <Input
                       type="time"
+                      aria-label={`Jam buka ${label}`}
                       value={hours.open}
                       onChange={(e) =>
                         updateDayHours(key, "open", e.target.value)
@@ -438,6 +482,7 @@ export default function BranchForm({
                     <span className="text-muted-foreground">s/d</span>
                     <Input
                       type="time"
+                      aria-label={`Jam tutup ${label}`}
                       value={hours.close}
                       onChange={(e) =>
                         updateDayHours(key, "close", e.target.value)
@@ -454,20 +499,20 @@ export default function BranchForm({
         </CardContent>
       </Card>
 
-      <div className="flex items-center justify-end gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => router.push("/admin/branches")}
-          disabled={submitting}
-        >
-          Batal
-        </Button>
+      <AdminFormActions
+        cancelHref="/admin/branches"
+        cancelDisabled={submitting}
+        disabledReason={
+          !regionReady
+            ? "Lengkapi 4 wilayah pengiriman terlebih dahulu untuk menyimpan cabang."
+            : null
+        }
+      >
         <Button type="submit" disabled={submitting || !regionReady}>
           {submitting && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
           {mode === "create" ? "Buat Cabang" : "Simpan Perubahan"}
         </Button>
-      </div>
+      </AdminFormActions>
     </form>
   );
 }

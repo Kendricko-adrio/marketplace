@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, Loader2, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
+import { useAuth } from "@/providers/auth-provider";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { sanitizeProductHtml } from "@marketplace/ui";
@@ -80,23 +81,30 @@ interface ApiProduct {
 export default function ProductDetailPage() {
   const params = useParams();
   const productId = params.id as string;
+  const { hasPermission } = useAuth();
 
   const [product, setProduct] = useState<ApiProduct | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
 
   const fetchProduct = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       const res = await fetch(`/api/admin/products/${productId}`);
       const data = await res.json();
-      if (data.success) {
-        setProduct(data.data);
-      } else {
-        toast.error(data.error || "Produk tidak ditemukan");
+      if (!res.ok || !data.success) {
+        if (res.status === 404) {
+          setProduct(null);
+          return;
+        }
+        throw new Error(data.error || "Gagal memuat produk");
       }
-    } catch {
-      toast.error("Gagal memuat produk");
+      setProduct(data.data);
+    } catch (err) {
+      setProduct(null);
+      setError(err instanceof Error ? err.message : "Gagal memuat produk");
     } finally {
       setLoading(false);
     }
@@ -136,6 +144,33 @@ export default function ProductDetailPage() {
     );
   }
 
+  if (error) {
+    return (
+      <div className="space-y-4">
+        <Button asChild variant="ghost" className="gap-2">
+          <Link href="/admin/products">
+            <ArrowLeft className="h-4 w-4" aria-hidden /> Kembali
+          </Link>
+        </Button>
+        <h1 className="text-2xl font-bold tracking-tight">Detail Produk</h1>
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive"
+        >
+          <span>{error}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void fetchProduct()}
+          >
+            Coba lagi
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
   if (!product) {
     return (
       <div className="space-y-4">
@@ -144,6 +179,7 @@ export default function ProductDetailPage() {
             <ArrowLeft className="h-4 w-4" aria-hidden /> Kembali
           </Link>
         </Button>
+        <h1 className="text-2xl font-bold tracking-tight">Detail Produk</h1>
         <p className="text-muted-foreground">Produk tidak ditemukan.</p>
       </div>
     );
@@ -159,13 +195,16 @@ export default function ProductDetailPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between gap-4">
-        <Button asChild variant="ghost" className="gap-2">
-          <Link href="/admin/products">
-            <ArrowLeft className="h-4 w-4" aria-hidden /> Kembali
-          </Link>
-        </Button>
-        {product.jubelioItemGroupId && (
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <Button asChild variant="ghost" className="gap-2">
+            <Link href="/admin/products">
+              <ArrowLeft className="h-4 w-4" aria-hidden /> Kembali
+            </Link>
+          </Button>
+          <h1 className="text-2xl font-bold tracking-tight">{product.name}</h1>
+        </div>
+        {product.jubelioItemGroupId && hasPermission("products", "edit") && (
           <Button onClick={handleSync} disabled={syncing} className="gap-2">
             {syncing ? (
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -336,7 +375,7 @@ export default function ProductDetailPage() {
                                 <TableHead>Ukuran</TableHead>
                                 <TableHead>Warna</TableHead>
                                 <TableHead className="text-right">Stok</TableHead>
-                                <TableHead className="text-right">Reserved</TableHead>
+                                <TableHead className="text-right">Dipesan</TableHead>
                                 <TableHead className="text-right">Tersedia</TableHead>
                               </TableRow>
                             </TableHeader>

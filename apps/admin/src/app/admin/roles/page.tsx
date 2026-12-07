@@ -1,3 +1,5 @@
+import { Suspense } from "react";
+import { AdminLoadingState } from "@/components/admin/patterns/AdminStateFeedback";
 import { RolesListClient } from "./roles-list-client";
 
 // =========================================================
@@ -10,15 +12,8 @@ import { RolesListClient } from "./roles-list-client";
 
 export default function RolesPage() {
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-foreground">Hak Akses Role</h1>
-        <p className="text-muted-foreground">
-          Kelola Role dan hak aksesnya. Kombinasi izin mengikuti katalog
-          tetap; cakupan cabang ditentukan per aksi.
-        </p>
-      </div>
+    <Suspense fallback={<AdminLoadingState label="Memuat role..." />}>
       <RolesListClient />
-    </div>
+    </Suspense>
   );
 }

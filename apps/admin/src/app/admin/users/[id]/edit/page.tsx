@@ -1,17 +1,7 @@
 import { notFound } from "next/navigation";
-import Link from "next/link";
-import { ChevronLeft } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { AdminPageHeader } from "@/components/admin/patterns/AdminPageHeader";
 import { db } from "@/db";
 import { branches } from "@/db";
-import { eq } from "drizzle-orm";
 import { EditUserClient } from "./edit-user-client";
 import { pagePermissionOrRedirect } from "@/lib/rbac/page-guard";
 import { getUserDetail } from "@/lib/rbac/users-service";
@@ -46,51 +36,51 @@ export default async function EditUserPage({
 
   return (
     <div className="space-y-6 max-w-3xl">
-      <div>
-        <Button asChild variant="ghost" size="sm" className="mb-2 -ml-2">
-          <Link href="/admin/users">
-            <ChevronLeft className="h-4 w-4 mr-1" />
-            Kembali ke daftar pengguna
-          </Link>
-        </Button>
-        <h2 className="text-2xl font-bold tracking-tight">Edit Pengguna</h2>
-        <p className="text-muted-foreground text-sm mt-1">
-          Ubah informasi pengguna{" "}
-          <strong>{user.name}</strong> ({user.email}).
-        </p>
-      </div>
+      <AdminPageHeader
+        title="Edit Pengguna"
+        description={
+          <div className="space-y-1">
+            <p>
+              Ubah informasi pengguna <strong>{user.name}</strong> ({user.email}).
+            </p>
+            {(user.username || user.mustResetPassword) && (
+              <p className="text-xs">
+                {user.username && (
+                  <>
+                    Username: <code className="font-mono">{user.username}</code>
+                  </>
+                )}
+                {user.mustResetPassword && (
+                  <span
+                    className={
+                      user.username
+                        ? "ml-2 text-[color:var(--status-progress-foreground)]"
+                        : "text-[color:var(--status-progress-foreground)]"
+                    }
+                  >
+                    (pengguna belum mengganti kata sandi)
+                  </span>
+                )}
+              </p>
+            )}
+          </div>
+        }
+        backHref="/admin/users"
+        backLabel="Kembali ke daftar pengguna"
+      />
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Detail Pengguna</CardTitle>
-          <CardDescription>
-            {user.username && (
-              <>
-                Username: <code className="font-mono">{user.username}</code>
-              </>
-            )}
-            {user.mustResetPassword && (
-              <span className="ml-2 text-xs text-amber-600">
-                (pengguna belum mengganti kata sandi)
-              </span>
-            )}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <EditUserClient
-            userId={user.id}
-            role={user.role}
-            initialData={{
-              name: user.name,
-              email: user.email,
-              roleId: user.role.id,
-              branchId: user.branch?.id ?? null,
-              username: user.username,
-            }}
-            branches={activeBranches}
-          />
-        </CardContent>
-      </Card>
+      <EditUserClient
+        userId={user.id}
+        role={user.role}
+        initialData={{
+          name: user.name,
+          email: user.email,
+          roleId: user.role.id,
+          branchId: user.branch?.id ?? null,
+          username: user.username,
+        }}
+        branches={activeBranches}
+      />
     </div>
   );
 }

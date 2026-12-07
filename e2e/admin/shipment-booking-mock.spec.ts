@@ -363,7 +363,7 @@ test.describe("mock-only shipment packing + booking (ticket 05)", () => {
     await expect(fees.getByText(QUOTE_RATES_TEXT, { exact: true })).toBeVisible();
     await expect(fees.getByText(BOOKING_PRICE_TEXT, { exact: true })).toBeVisible();
     await expect(fees.getByText(BILLED_PRICE_TEXT, { exact: true })).toBeVisible();
-    await expect(page.getByLabel("Status pesanan")).toHaveText("Processing");
+    await expect(page.getByLabel("Status pesanan")).toHaveText("Diproses");
     await expect(page.getByText("Ready for Pickup", { exact: true })).toHaveCount(0);
 
     // Nothing created beyond the fixtures; the order count is unchanged.
@@ -387,7 +387,7 @@ test.describe("mock-only shipment packing + booking (ticket 05)", () => {
     await page.getByRole("dialog").getByRole("button", { name: "Pesan pengiriman", exact: true }).click();
     expect((await booked).status()).toBe(200);
     await expect(page.getByLabel("Pemenuhan delivery").getByText(new RegExp(AWB_TEXT))).toBeVisible();
-    await expect(page.getByLabel("Status pesanan")).toHaveText("Processing");
+    await expect(page.getByLabel("Status pesanan")).toHaveText("Diproses");
     expect(await shipmentCreatePosts(orderId)).toBe(1); await page.close();
   });
 
@@ -420,7 +420,7 @@ test.describe("mock-only shipment packing + booking (ticket 05)", () => {
     const count = await bookButton.count();
     if (count > 0) await expect(bookButton).toBeDisabled();
     // An inactive future Completed step is not the current order status.
-    await expect(page.getByLabel("Status pesanan")).toHaveText("Processing");
+    await expect(page.getByLabel("Status pesanan")).toHaveText("Diproses");
 
     await page.close();
   });

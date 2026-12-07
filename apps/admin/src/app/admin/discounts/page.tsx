@@ -1,3 +1,5 @@
+import { Suspense } from "react";
+import { AdminLoadingState } from "@/components/admin/patterns/AdminStateFeedback";
 import { DiscountsListClient } from "./discounts-list-client";
 
 // =========================================================
@@ -9,14 +11,8 @@ import { DiscountsListClient } from "./discounts-list-client";
 
 export default function DiscountsPage() {
   return (
-    <div className="min-w-0 space-y-6">
-      <div className="max-w-3xl space-y-1">
-        <h2 className="text-2xl font-bold text-foreground">Diskon</h2>
-        <p className="text-sm text-muted-foreground">
-          Kelola kupon publik dan kode promo.
-        </p>
-      </div>
+    <Suspense fallback={<AdminLoadingState label="Memuat diskon..." />}>
       <DiscountsListClient />
-    </div>
+    </Suspense>
   );
 }

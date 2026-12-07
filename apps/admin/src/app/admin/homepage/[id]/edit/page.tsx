@@ -1,10 +1,12 @@
 "use client";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import HomepageSectionForm from "@/components/admin/homepage/HomepageSectionForm";
-import { Loader2 } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import Link from "next/link";
+import { AdminPageHeader } from "@/components/admin/patterns/AdminPageHeader";
+import {
+  AdminErrorBanner,
+  AdminLoadingState,
+} from "@/components/admin/patterns/AdminStateFeedback";
 import { useAuth } from "@/providers/auth-provider";
 
 interface SectionData {
@@ -28,6 +30,25 @@ export default function EditHomepageSectionPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const fetchSection = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/admin/homepage/${sectionId}`);
+      const data = await res.json();
+      if (data.success) {
+        setSection(data.data);
+      } else {
+        setError(data.error || "Gagal memuat section");
+      }
+    } catch (err) {
+      console.error("Error fetching section:", err);
+      setError("Gagal memuat section");
+    } finally {
+      setLoading(false);
+    }
+  }, [sectionId]);
+
   useEffect(() => {
     if (permissionsLoading) return;
     if (!hasPermission("homepage", "edit")) {
@@ -35,24 +56,8 @@ export default function EditHomepageSectionPage() {
       return;
     }
 
-    const fetchSection = async () => {
-      try {
-        const res = await fetch(`/api/admin/homepage/${sectionId}`);
-        const data = await res.json();
-        if (data.success) {
-          setSection(data.data);
-        } else {
-          setError(data.error || "Gagal memuat section");
-        }
-      } catch (err) {
-        console.error("Error fetching section:", err);
-        setError("Gagal memuat section");
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchSection();
-  }, [sectionId, hasPermission, permissionsLoading, router]);
+    void fetchSection();
+  }, [fetchSection, hasPermission, permissionsLoading, router]);
 
   const handleSubmit = async (data: Record<string, unknown>) => {
     const res = await fetch(`/api/admin/homepage/${sectionId}`, {
@@ -73,20 +78,18 @@ export default function EditHomepageSectionPage() {
   }
 
   if (loading) {
-    return (
-      <div className="flex justify-center py-20">
-        <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
-      </div>
-    );
+    return <AdminLoadingState label="Memuat data section..." />;
   }
 
   if (error) {
     return (
-      <div className="space-y-4">
-        <p className="text-destructive">{error}</p>
-        <Button asChild>
-          <Link href="/admin/homepage">Kembali</Link>
-        </Button>
+      <div className="max-w-5xl space-y-6">
+        <AdminPageHeader
+          title="Edit Section"
+          backHref="/admin/homepage"
+          backLabel="Kembali ke daftar homepage"
+        />
+        <AdminErrorBanner message={error} onRetry={fetchSection} />
       </div>
     );
   }
@@ -95,7 +98,12 @@ export default function EditHomepageSectionPage() {
 
   return (
     <div className="max-w-5xl space-y-6">
-      <h2 className="text-2xl font-bold tracking-tight">Edit Section</h2>
+      <AdminPageHeader
+        title="Edit Section"
+        description="Ubah judul, konten, dan status section homepage."
+        backHref="/admin/homepage"
+        backLabel="Kembali ke daftar homepage"
+      />
       <HomepageSectionForm
         mode="edit"
         type={section.type}

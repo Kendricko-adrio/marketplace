@@ -8,9 +8,9 @@ dipertahankan saat menambah halaman atau komponen baru.
 
 ```
 <div class="flex min-h-dvh flex-col md:h-dvh md:overflow-hidden md:flex-row">
-  <AdminSidebar/>                                  ← statis, tinggi 100dvh (md+)
+  <AdminSidebar/>                                  ← statis, tinggi 100dvh (md+), 4 grup modul
   <div class="flex min-w-0 flex-1 flex-col md:min-h-0">
-    <header class="h-16 shrink-0 …">Admin Dashboard</header>
+    <header class="h-16 shrink-0 bg-card …"><AdminTopBarContext/></header>
     <main class="flex-1 … md:min-h-0 md:overflow-y-auto">{children}</main>
   </div>
 </div>
@@ -70,5 +70,11 @@ npx playwright test e2e/admin/shell-layout.spec.ts --project=admin
 ```
 
 Untuk memeriksa manual di browser: buka halaman admin mana pun, scroll dengan
-wheel di area konten — brand header, `Admin Dashboard`, dan kartu akun harus
+wheel di area konten — brand header, top bar kontekstual (`Operasional · Pesanan`), dan kartu akun harus
 tetap terlihat, dan scrollbar muncul di area konten (bukan di jendela).
+
+## 5. Konteks Top Bar & Struktur Heading
+
+- `<header>` top bar merender `AdminTopBarContext` (`<p>` non-heading berformat `"<Grup> · <Modul>"`, fallback `"Admin Dashboard"`), bukan `<h1>`.
+- Setiap halaman modul di bawah `/admin/*` memiliki tepat satu `<h1>` (`text-2xl font-bold tracking-tight`) sebagai judul halaman.
+- Sidebar mengelompokkan 14 modul menjadi 4 kategori (*Operasional*, *Katalog & Promo*, *Konten Storefront*, *Analitik & Sistem*) dan menyembunyikan grup yang seluruh menunya tidak diizinkan oleh policy RBAC.

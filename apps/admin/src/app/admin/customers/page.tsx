@@ -1,12 +1,22 @@
+import { Suspense } from "react";
 import { CheckCircle2, Clock3, ShoppingBag, UsersRound } from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { getStatusTone } from "@marketplace/ui/src/lib/status-presentation";
 import { getStatusToneClassName } from "@marketplace/ui/src/lib/status-styles";
+import { AdminPageHeader } from "@/components/admin/patterns/AdminPageHeader";
+import { AdminLoadingState } from "@/components/admin/patterns/AdminStateFeedback";
 import { getCustomerSummary } from "@/features/customers/customer-list-repository";
 import { CustomerTable } from "./customer-table";
 
 export default async function CustomersPage() {
-  const { registered, onboarded, pending, totalOrders } = await getCustomerSummary();
+  const { registered, onboarded, pending, totalOrders } =
+    await getCustomerSummary();
 
   const summary = [
     {
@@ -39,16 +49,11 @@ export default async function CustomersPage() {
 
   return (
     <div className="space-y-7">
-      <div>
-        <p className="mb-1 text-xs font-semibold uppercase tracking-[0.18em] text-primary">
-          Direktori customer
-        </p>
-        <h2 className="text-3xl font-bold tracking-tight">Customer</h2>
-        <p className="mt-2 text-sm text-muted-foreground">
-          Lihat seluruh customer terdaftar di ADFSport dan buka riwayat
-          pembelian mereka.
-        </p>
-      </div>
+      <AdminPageHeader
+        eyebrow="Direktori customer"
+        title="Customer"
+        description="Lihat seluruh customer terdaftar di ADFSport dan buka riwayat pembelian mereka."
+      />
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {summary.map(({ label, value, icon: Icon, tone, statusTone }) => (
@@ -77,7 +82,9 @@ export default async function CustomersPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <CustomerTable />
+          <Suspense fallback={<AdminLoadingState label="Memuat customer..." />}>
+            <CustomerTable />
+          </Suspense>
         </CardContent>
       </Card>
     </div>

@@ -44,6 +44,7 @@ interface FooterLinkPickerProps {
   onChange: (href: string, autoLabel?: string) => void;
   destinations: LinkableDestinations | null;
   className?: string;
+  ariaLabel?: string;
 }
 
 // Detect if a value looks like an external URL.
@@ -64,7 +65,9 @@ export function FooterLinkPicker({
   onChange,
   destinations,
   className,
+  ariaLabel,
 }: FooterLinkPickerProps) {
+  const externalInputId = React.useId();
   const [open, setOpen] = React.useState(false);
   const [category, setCategory] = React.useState<Category>(() =>
     inferCategory(value)
@@ -105,17 +108,18 @@ export function FooterLinkPicker({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button
-          type="button"
-          variant="outline"
-          role="combobox"
-          aria-expanded={open}
-          className={cn(
-            "h-10 justify-between font-normal w-full min-w-[180px]",
-            !value && "text-muted-foreground",
-            className
-          )}
-        >
+          <Button
+            type="button"
+            variant="outline"
+            role="combobox"
+            aria-expanded={open}
+            aria-label={ariaLabel}
+            className={cn(
+              "h-10 justify-between font-normal w-full",
+              !value && "text-muted-foreground",
+              className
+            )}
+          >
           <span className="flex items-center gap-2 truncate">
             <Link2 className="h-4 w-4 shrink-0 opacity-50" />
             <span className="truncate">{triggerLabel}</span>
@@ -124,7 +128,7 @@ export function FooterLinkPicker({
         </Button>
       </PopoverTrigger>
       <PopoverContent
-        className="w-[380px] p-0"
+        className="w-[min(380px,calc(100vw-2rem))] p-0"
         align="start"
       >
         {/* Category tabs */}
@@ -152,11 +156,15 @@ export function FooterLinkPicker({
           </div>
         ) : category === "external" ? (
           <div className="p-3 space-y-2">
-            <label className="text-xs text-muted-foreground flex items-center gap-1.5">
+            <label
+              htmlFor={externalInputId}
+              className="text-xs text-muted-foreground flex items-center gap-1.5"
+            >
               <Globe className="h-3.5 w-3.5" />
               URL eksternal (https://...)
             </label>
             <Input
+              id={externalInputId}
               autoFocus
               value={externalInput}
               onChange={(e) => setExternalInput(e.target.value)}

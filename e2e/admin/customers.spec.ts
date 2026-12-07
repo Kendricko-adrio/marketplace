@@ -62,7 +62,7 @@ test.describe("admin customers — HQ", () => {
     });
 
     await expect(page.getByRole("heading", { name: "John Doe" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Order History" })).toBeVisible();
-    await expect(page.getByText("Ready for Pickup").first()).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Riwayat Pesanan" })).toBeVisible();
+    await expect(page.getByText("Siap Diambil").first()).toBeVisible();
   });
 });

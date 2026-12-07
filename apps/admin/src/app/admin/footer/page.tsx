@@ -32,10 +32,10 @@ export default async function AdminFooterPage() {
   return (
     <div className="space-y-6 max-w-6xl">
       <div>
-        <h2 className="text-2xl font-bold tracking-tight">Footer</h2>
+        <h1 className="text-2xl font-bold tracking-tight">Footer</h1>
         <p className="text-muted-foreground text-sm mt-1">
-          Atur konten footer yang tampil di seluruh halaman ADFSport. Hanya HQ
-          yang dapat mengubah pengaturan ini.
+          Atur konten footer yang tampil di seluruh halaman ADFSport. Akses
+          mengikuti pengaturan Hak Akses Role.
         </p>
       </div>
 

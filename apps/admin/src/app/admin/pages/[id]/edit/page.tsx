@@ -1,7 +1,5 @@
 import { notFound } from "next/navigation";
-import Link from "next/link";
-import { ChevronLeft } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { AdminPageHeader } from "@/components/admin/patterns/AdminPageHeader";
 import {
   Card,
   CardContent,
@@ -47,19 +45,17 @@ export default async function EditPagePage({
 
   return (
     <div className="space-y-6 max-w-5xl">
-      <div>
-        <Button asChild variant="ghost" size="sm" className="mb-2 -ml-2">
-          <Link href="/admin/pages">
-            <ChevronLeft className="h-4 w-4 mr-1" />
-            Kembali ke daftar halaman
-          </Link>
-        </Button>
-        <h2 className="text-2xl font-bold tracking-tight">Edit Halaman</h2>
-        <p className="text-muted-foreground text-sm mt-1">
-          Ubah halaman <strong>{page.title}</strong> ({" "}
-          <code className="font-mono text-xs">/pages/{page.slug}</code>).
-        </p>
-      </div>
+      <AdminPageHeader
+        title="Edit Halaman"
+        description={
+          <>
+            Ubah halaman <strong>{page.title}</strong> (
+            <code className="font-mono text-xs">/pages/{page.slug}</code>).
+          </>
+        }
+        backHref="/admin/pages"
+        backLabel="Kembali ke daftar halaman"
+      />
 
       <Card>
         <CardHeader>

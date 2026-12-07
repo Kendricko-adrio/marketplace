@@ -90,6 +90,7 @@ const DOMAIN_CASES: Array<[StatusDomain, Array<[string, StatusTone]>]> = [
     "admin-user",
     [
       ["active", "success"],
+      ["inactive", "neutral"],
       ["reset_required", "progress"],
     ],
   ],

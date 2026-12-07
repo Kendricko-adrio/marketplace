@@ -97,12 +97,11 @@ Chromium mewarisi warna teks `select` ke seluruh item popup, sehingga
 memberi `text-placeholder` pada elemennya ikut memucatkan daftar pilihan yang
 sudah terisi. Gunakan `Select` dari `packages/ui` untuk prompt wilayah.
 - Status migrasi prompt wilayah: dialog **“Alamat baru” di checkout**
-(`DeliveryQuotePanel`) sudah memakai `Select` shared — tone placeholder, titik
-`bg-field`, dan status wajib lewat `aria-required` + `aria-labelledby` pada
-trigger. Yang **masih native**: `BranchForm` admin (`/admin/branches/[id]/edit`),
-karena opsi kosong “Pilih wilayah” di sana berfungsi sebagai **reset wilayah**
-yang belum punya padanan di `Select`; migrasinya menunggu keputusan produk
-(item reset eksplisit vs menghapus kemampuan reset).
+(`DeliveryQuotePanel`) dan **`BranchForm` admin** (`/admin/branches/new` &
+`/admin/branches/[id]/edit`) sudah memakai `Select` shared — tone
+placeholder, titik `bg-field`, dan status wajib lewat `aria-required` +
+`aria-labelledby` pada trigger (dengan cascade otomatis mereset level anak
+saat wilayah induk berubah).
 
 Kontrak ini dikunci E2E: `e2e/store/form-field-contrast-mock.spec.ts`
 (store + admin) dan assertion tone di `e2e/store/addresses-mock.spec.ts`
@@ -161,9 +160,13 @@ sebagai teks `aria-hidden`:
   aksesibel tetap bersih (`getByRole(..., { name })`).
 
 Diterapkan di dialog **Alamat baru** pada checkout
-(`DeliveryQuotePanel`) dan form alamat di `/account/addresses`; dikunci
-`e2e/store/delivery-quote-mock.spec.ts` dan
-`e2e/store/addresses-mock.spec.ts`.
+(`DeliveryQuotePanel`), form alamat di `/account/addresses`, serta seluruh
+form utama `apps/admin` (`BranchForm`, `UserForm`, `EditUserClient`,
+`PageForm`, `FooterForm`, `RoleEditorClient`, `DiscountSettingsSection`,
+`ResetPasswordDialog`, dan halaman auth); dikunci
+`e2e/store/delivery-quote-mock.spec.ts`,
+`e2e/store/addresses-mock.spec.ts`, dan
+`e2e/admin/phase3-forms-mobile-mock.spec.ts`.
 
 ## 7. Dark mode
 

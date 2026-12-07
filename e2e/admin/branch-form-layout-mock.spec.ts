@@ -162,7 +162,7 @@ async function expectReadableSection(page: Page, heading: string) {
   // assertion, not a class name.
   const colours = await card.evaluate((element) => {
     const field = element.querySelector<HTMLElement>(
-      "input:not([type=hidden]), textarea, select"
+      "input:not([type=hidden]), textarea, select:not([aria-hidden='true']), button[role='combobox']"
     );
     if (!field) return null;
     return {
@@ -253,7 +253,7 @@ test.describe("branch form layout", () => {
       }
 
       // The actions row offers Batal next to the primary save action.
-      await expect(page.getByRole("button", { name: "Batal" })).toBeVisible();
+      await expect(page.getByRole("link", { name: "Batal" })).toBeVisible();
       await expect(
         page.getByRole("button", { name: "Simpan Perubahan" })
       ).toBeVisible();
@@ -267,7 +267,7 @@ test.describe("branch form layout", () => {
     try {
       await page.goto(`/admin/branches/${branchId}/edit`);
       await page.getByLabel("Nama Cabang").fill("Nama Tidak Disimpan");
-      await page.getByRole("button", { name: "Batal" }).click();
+      await page.getByRole("link", { name: "Batal" }).click();
       await page.waitForURL("**/admin/branches");
 
       const persisted = (await (
@@ -300,7 +300,7 @@ test.describe("branch form layout", () => {
         await expectReadableSection(page, section.name);
       }
 
-      await page.getByRole("button", { name: "Batal" }).click();
+      await page.getByRole("link", { name: "Batal" }).click();
       await page.waitForURL("**/admin/branches");
     } finally {
       await page.close();

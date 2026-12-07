@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Loader2, Eye, EyeOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -68,26 +68,38 @@ function rewriteBannerImages(content: unknown): unknown {
 export default function HomepagePreviewPage() {
   const [sections, setSections] = useState<PreviewSection[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
 
-  useEffect(() => {
-    const fetchAll = async () => {
-      try {
-        // Single fetch: the preview-all endpoint returns ALL sections
-        // (active + inactive) with carousel products and store_banner
-        // branches fully hydrated. This avoids the storefront API which
-        // only returns active sections.
-        const res = await fetch("/api/admin/homepage/preview-all", { cache: "no-store" });
-        const data = await res.json();
-        if (data.success) setSections(data.data);
-      } catch (error) {
-        console.error("Error fetching sections:", error);
-      } finally {
-        setLoading(false);
+  const fetchAll = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      // Single fetch: the preview-all endpoint returns ALL sections
+      // (active + inactive) with carousel products and store_banner
+      // branches fully hydrated. This avoids the storefront API which
+      // only returns active sections.
+      const res = await fetch("/api/admin/homepage/preview-all", {
+        cache: "no-store",
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Gagal memuat preview homepage.");
       }
-    };
-    fetchAll();
+      setSections(data.data);
+    } catch (err) {
+      setSections([]);
+      setError(
+        err instanceof Error ? err.message : "Gagal memuat preview homepage."
+      );
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void fetchAll();
+  }, [fetchAll]);
 
   const visibleSections = showAll ? sections : sections.filter((s) => s.isActive);
 
@@ -117,7 +129,7 @@ export default function HomepagePreviewPage() {
   };
 
   return (
-    <div className="min-h-screen bg-background">
+    <div className="min-h-full bg-background">
       <div className="border-b bg-card sticky top-0 z-20">
         <div className="container mx-auto px-4 py-3 flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -126,7 +138,9 @@ export default function HomepagePreviewPage() {
                 <ArrowLeft className="h-4 w-4" /> Kembali ke Kelola
               </Link>
             </Button>
-            <span className="text-sm text-muted-foreground">Preview Homepage</span>
+            <h1 className="text-xl font-bold tracking-tight text-foreground">
+              Preview Homepage
+            </h1>
           </div>
           <Button
             variant="outline"
@@ -151,6 +165,23 @@ export default function HomepagePreviewPage() {
         <div className="flex justify-center py-20">
           <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
         </div>
+      ) : error ? (
+        <div className="container mx-auto px-4 py-6">
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive"
+          >
+            <span>{error}</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void fetchAll()}
+            >
+              Coba lagi
+            </Button>
+          </div>
+        </div>
       ) : visibleSections.length === 0 ? (
         <div className="text-center py-20 text-muted-foreground">
           Tidak ada section untuk ditampilkan
@@ -158,7 +189,7 @@ export default function HomepagePreviewPage() {
       ) : (
         <div>
           {showAll && !announcement?.isActive && announcement && (
-            <div className="bg-amber-100 text-amber-900 text-xs py-1 text-center">
+            <div className="border-b border-[color:var(--status-progress-border)] bg-[color:var(--status-progress-background)] py-1 text-center text-xs text-[color:var(--status-progress-foreground)]">
               Section berikut tidak aktif ( disembunyikan dari customer )
             </div>
           )}

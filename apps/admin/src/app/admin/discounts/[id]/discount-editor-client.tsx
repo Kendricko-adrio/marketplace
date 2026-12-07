@@ -27,6 +27,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useAuth } from "@/providers/auth-provider";
 import type { DiscountEditorDetail } from "@/features/discounts/discount-editor-contracts";
@@ -889,7 +896,7 @@ function UsagePanel(props: {
         </div>
 
         {usage.drift.detected ? (
-          <p className="rounded-md border border-amber-500/60 p-3 text-xs">
+          <p className="rounded-md border border-[color:var(--status-progress-border)] bg-[color:var(--status-progress-background)] p-3 text-xs text-[color:var(--status-progress-foreground)]">
             Pemakaian tidak sesuai catatan ({usage.drift.mismatched.join(", ")}). Perubahan
             kapasitas dan publish ditahan sampai diperiksa admin.
           </p>
@@ -904,20 +911,26 @@ function UsagePanel(props: {
                 ? "(cabang Anda)"
                 : "(semua cabang)"}
           </p>
-          <label className="flex items-center gap-2 text-xs text-muted-foreground">
-            Status
-            <select
-              aria-label="Filter status pemakaian"
-              className="h-9 rounded-md border bg-background px-2 text-sm"
-              value={props.status}
-              onChange={(event) => props.onStatusChange(event.target.value)}
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <span>Status</span>
+            <Select
+              value={props.status || "__all__"}
+              onValueChange={(value) => props.onStatusChange(value === "__all__" ? "" : value)}
             >
-              <option value="">Semua</option>
-              <option value="reserved">Ditahan</option>
-              <option value="consumed">Terpakai</option>
-              <option value="released">Dilepas</option>
-            </select>
-          </label>
+              <SelectTrigger
+                aria-label="Filter status pemakaian"
+                className="h-9 w-36 bg-field text-sm text-foreground"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__all__">Semua</SelectItem>
+                <SelectItem value="reserved">Ditahan</SelectItem>
+                <SelectItem value="consumed">Terpakai</SelectItem>
+                <SelectItem value="released">Dilepas</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
         </div>
 
         {usage.entries === null ? (

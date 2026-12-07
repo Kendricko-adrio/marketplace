@@ -46,7 +46,7 @@ export default function NotificationBell() {
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="icon" className="relative" aria-label="Notifications">
+        <Button variant="ghost" size="icon" className="relative" aria-label="Notifikasi">
           <Bell className="h-5 w-5" />
           {unreadCount > 0 && (
             <Badge

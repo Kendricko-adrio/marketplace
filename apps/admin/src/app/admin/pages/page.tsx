@@ -1,20 +1,11 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import {
-  MoreHorizontal,
-  FileText,
-  Plus,
-  Search,
-  Pencil,
-  Trash2,
-  AlertCircle,
-  Loader2,
-} from "lucide-react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import {
   Table,
   TableBody,
@@ -28,9 +19,9 @@ import { getStatusTone } from "@marketplace/ui/src/lib/status-presentation";
 import {
   Card,
   CardContent,
+  CardDescription,
   CardHeader,
   CardTitle,
-  CardDescription,
 } from "@/components/ui/card";
 import {
   DropdownMenu,
@@ -41,6 +32,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { AdminPageHeader } from "@/components/admin/patterns/AdminPageHeader";
+import { AdminSearchInput } from "@/components/admin/patterns/AdminSearchInput";
+import {
+  AdminEmptyState,
+  AdminErrorBanner,
+  AdminLoadingState,
+} from "@/components/admin/patterns/AdminStateFeedback";
 import { useAuth } from "@/providers/auth-provider";
 
 interface PageRow {
@@ -53,13 +51,51 @@ interface PageRow {
 }
 
 export default function AdminPagesPage() {
+  return (
+    <Suspense fallback={<AdminLoadingState label="Memuat halaman..." />}>
+      <PagesList />
+    </Suspense>
+  );
+}
+
+function PagesList() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const urlSearch = searchParams.get("search") ?? "";
+
   const { hasPermission } = useAuth();
   const [pages, setPages] = useState<PageRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
+  const [searchInput, setSearchInput] = useState(urlSearch);
   const [deleteTarget, setDeleteTarget] = useState<PageRow | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => {
+    setSearchInput(urlSearch);
+  }, [urlSearch]);
+
+  const updateSearchUrl = useCallback(
+    (value: string) => {
+      const next = new URLSearchParams(searchParams.toString());
+      if (value) next.set("search", value);
+      else next.delete("search");
+      const qs = next.toString();
+      router.replace(qs ? `/admin/pages?${qs}` : "/admin/pages", {
+        scroll: false,
+      });
+    },
+    [router, searchParams],
+  );
+
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (trimmed === urlSearch) return;
+    const handle = setTimeout(() => {
+      updateSearchUrl(trimmed);
+    }, 300);
+    return () => clearTimeout(handle);
+  }, [searchInput, urlSearch, updateSearchUrl]);
 
   const fetchPages = useCallback(async () => {
     setLoading(true);
@@ -77,7 +113,7 @@ export default function AdminPagesPage() {
   }, []);
 
   useEffect(() => {
-    fetchPages();
+    void fetchPages();
   }, [fetchPages]);
 
   const handleDelete = async () => {
@@ -88,10 +124,11 @@ export default function AdminPagesPage() {
         method: "DELETE",
       });
       const json = await res.json();
-      if (!res.ok || !json.success) throw new Error(json.error || "Gagal menghapus");
+      if (!res.ok || !json.success)
+        throw new Error(json.error || "Gagal menghapus");
       toast.success("Halaman berhasil dihapus");
       setDeleteTarget(null);
-      fetchPages();
+      void fetchPages();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Gagal menghapus";
       toast.error(msg);
@@ -102,34 +139,28 @@ export default function AdminPagesPage() {
 
   const filtered = pages.filter(
     (p) =>
-      p.title.toLowerCase().includes(search.toLowerCase()) ||
-      p.slug.toLowerCase().includes(search.toLowerCase())
+      p.title.toLowerCase().includes(urlSearch.toLowerCase()) ||
+      p.slug.toLowerCase().includes(urlSearch.toLowerCase()),
   );
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight">Halaman Statis</h2>
-          <p className="text-sm text-muted-foreground mt-1">
-            Kelola halaman statis (Tentang, Syarat, dll) dengan markdown. Hanya
-            HQ yang dapat mengelola.
-          </p>
-        </div>
-        {hasPermission("pages", "edit") && (
-          <Button asChild className="gap-2">
-            <Link href="/admin/pages/new">
-              <Plus className="h-4 w-4" /> Halaman Baru
-            </Link>
-          </Button>
-        )}
-      </div>
+      <AdminPageHeader
+        title="Halaman Statis"
+        description="Kelola halaman statis (Tentang, Syarat, dll) dengan markdown. Akses mengikuti pengaturan Hak Akses Role."
+        actions={
+          hasPermission("pages", "edit") ? (
+            <Button asChild className="gap-2">
+              <Link href="/admin/pages/new">
+                <Plus className="h-4 w-4" aria-hidden /> Halaman Baru
+              </Link>
+            </Button>
+          ) : null
+        }
+      />
 
       {error && (
-        <div className="bg-destructive/10 text-destructive text-sm p-3 rounded-md flex items-center gap-2">
-          <AlertCircle className="h-4 w-4" />
-          {error}
-        </div>
+        <AdminErrorBanner message={error} onRetry={() => void fetchPages()} />
       )}
 
       <Card>
@@ -139,51 +170,45 @@ export default function AdminPagesPage() {
             Total {pages.length} halaman. Konten ditulis dalam markdown.
           </CardDescription>
         </CardHeader>
-        <CardContent>
-          <div className="flex flex-col sm:flex-row gap-3 mb-6">
-            <div className="relative flex-1 max-w-sm">
-              <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-              <Input
-                placeholder="Cari judul atau slug..."
-                className="pl-8"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-            </div>
+        <CardContent className="space-y-4">
+          <div className="flex flex-col gap-3 sm:flex-row">
+            <AdminSearchInput
+              value={searchInput}
+              onChange={setSearchInput}
+              onClear={() => updateSearchUrl("")}
+              placeholder="Cari judul atau slug..."
+              ariaLabel="Cari halaman berdasarkan judul atau slug"
+              className="max-w-sm flex-1"
+            />
           </div>
 
-          <div className="rounded-md border">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="w-[300px]">Judul</TableHead>
-                  <TableHead>Slug</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Urutan</TableHead>
-                  <TableHead>Diperbarui</TableHead>
-                  <TableHead className="text-right">Aksi</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {loading ? (
+          {loading ? (
+            <AdminLoadingState label="Memuat halaman..." />
+          ) : filtered.length === 0 ? (
+            <AdminEmptyState
+              isFiltered={Boolean(urlSearch)}
+              emptyMessage="Belum ada halaman statis."
+              filteredMessage="Tidak ada halaman yang cocok dengan pencarian."
+            />
+          ) : (
+            <div className="overflow-x-auto rounded-md border">
+              <Table>
+                <TableHeader>
                   <TableRow>
-                    <TableCell colSpan={6} className="text-center py-8 text-muted-foreground">
-                      <Loader2 className="h-5 w-5 animate-spin inline-block" /> Memuat...
-                    </TableCell>
+                    <TableHead className="w-[300px]">Judul</TableHead>
+                    <TableHead>Slug</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead>Urutan</TableHead>
+                    <TableHead>Diperbarui</TableHead>
+                    <TableHead className="text-right">Aksi</TableHead>
                   </TableRow>
-                ) : filtered.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={6} className="text-center py-8 text-muted-foreground">
-                      <FileText className="h-10 w-10 mx-auto mb-3 opacity-40" />
-                      Tidak ada halaman ditemukan.
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  filtered.map((page) => (
+                </TableHeader>
+                <TableBody>
+                  {filtered.map((page) => (
                     <TableRow key={page.id}>
                       <TableCell className="font-medium">{page.title}</TableCell>
                       <TableCell>
-                        <code className="text-xs font-mono bg-muted px-1.5 py-0.5 rounded">
+                        <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
                           /pages/{page.slug}
                         </code>
                       </TableCell>
@@ -191,7 +216,7 @@ export default function AdminPagesPage() {
                         <StatusBadge
                           tone={getStatusTone(
                             "cms-page",
-                            page.isPublished ? "published" : "draft"
+                            page.isPublished ? "published" : "draft",
                           )}
                         >
                           {page.isPublished ? "Dipublikasi" : "Draft"}
@@ -204,43 +229,62 @@ export default function AdminPagesPage() {
                         {formatRelative(page.updatedAt)}
                       </TableCell>
                       <TableCell className="text-right">
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button variant="ghost" className="h-8 w-8 p-0">
-                              <span className="sr-only">Open menu</span>
-                              <MoreHorizontal className="h-4 w-4" />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
-                            <DropdownMenuLabel>Aksi</DropdownMenuLabel>
-                            {hasPermission("pages", "edit") && (
-                              <DropdownMenuItem asChild>
-                                <Link href={`/admin/pages/${page.id}/edit`}>
-                                  <Pencil className="mr-2 h-4 w-4" /> Edit
-                                </Link>
-                              </DropdownMenuItem>
-                            )}
-                            {hasPermission("pages", "delete") && hasPermission("pages", "edit") && (
-                              <DropdownMenuSeparator />
-                            )}
-                            {hasPermission("pages", "delete") && (
-                              <DropdownMenuItem
-                                className="text-destructive focus:text-destructive"
-                                disabled={deleting}
-                                onClick={() => setDeleteTarget(page)}
+                        {(hasPermission("pages", "edit") ||
+                          hasPermission("pages", "delete")) && (
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 p-0"
+                                aria-label={`Aksi untuk ${page.title}`}
                               >
-                                <Trash2 className="mr-2 h-4 w-4" /> Hapus
-                              </DropdownMenuItem>
-                            )}
-                          </DropdownMenuContent>
-                        </DropdownMenu>
+                                <MoreHorizontal
+                                  className="h-4 w-4"
+                                  aria-hidden
+                                />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                              <DropdownMenuLabel>Aksi</DropdownMenuLabel>
+                              {hasPermission("pages", "edit") && (
+                                <DropdownMenuItem asChild>
+                                  <Link href={`/admin/pages/${page.id}/edit`}>
+                                    <Pencil
+                                      className="mr-2 h-4 w-4"
+                                      aria-hidden
+                                    />{" "}
+                                    Edit
+                                  </Link>
+                                </DropdownMenuItem>
+                              )}
+                              {hasPermission("pages", "delete") &&
+                                hasPermission("pages", "edit") && (
+                                  <DropdownMenuSeparator />
+                                )}
+                              {hasPermission("pages", "delete") && (
+                                <DropdownMenuItem
+                                  className="text-destructive focus:text-destructive"
+                                  disabled={deleting}
+                                  onClick={() => setDeleteTarget(page)}
+                                >
+                                  <Trash2
+                                    className="mr-2 h-4 w-4"
+                                    aria-hidden
+                                  />{" "}
+                                  Hapus
+                                </DropdownMenuItem>
+                              )}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        )}
                       </TableCell>
                     </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </div>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
         </CardContent>
       </Card>
 

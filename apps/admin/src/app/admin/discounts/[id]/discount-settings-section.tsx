@@ -33,9 +33,10 @@ export function DiscountSettingsSection(props: {
       <fieldset className="min-w-0 space-y-4">
         <legend className="text-sm font-semibold">Identitas</legend>
         <div className="space-y-2">
-          <Label htmlFor="discount-name">Nama diskon*</Label>
+          <Label htmlFor="discount-name" required>Nama diskon</Label>
           <Input
             id="discount-name"
+            required
             value={form.name}
             disabled={disabled}
             maxLength={120}
@@ -55,7 +56,7 @@ export function DiscountSettingsSection(props: {
       <fieldset className="min-w-0 space-y-4 border-t pt-6">
         <legend className="text-sm font-semibold">Potongan</legend>
         <div className="space-y-2">
-          <Label htmlFor="discount-benefit-kind">Jenis potongan*</Label>
+          <Label htmlFor="discount-benefit-kind" required>Jenis potongan</Label>
           <Select
             value={form.benefitKind || undefined}
             disabled={disabled}
@@ -74,6 +75,7 @@ export function DiscountSettingsSection(props: {
           >
             <SelectTrigger
               id="discount-benefit-kind"
+              aria-required="true"
               aria-invalid={error("benefit") || error("benefit.kind") ? true : undefined}
             >
               <SelectValue placeholder="Pilih jenis potongan" />
@@ -158,9 +160,7 @@ export function DiscountSettingsSection(props: {
         <legend className="text-sm font-semibold">Jadwal</legend>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-2">
-            <Label htmlFor="discount-start">
-              Mulai (WIB)<span className="ml-1 font-normal text-muted-foreground">(opsional)</span>
-            </Label>
+            <Label htmlFor="discount-start">Mulai (WIB)</Label>
             <Input
               id="discount-start"
               type="datetime-local"
@@ -172,9 +172,7 @@ export function DiscountSettingsSection(props: {
             <p className="text-xs text-muted-foreground">Kosong = berlaku setelah publish.</p>
           </div>
           <div className="space-y-2">
-            <Label htmlFor="discount-end">
-              Berakhir (WIB)<span className="ml-1 font-normal text-muted-foreground">(opsional)</span>
-            </Label>
+            <Label htmlFor="discount-end">Berakhir (WIB)</Label>
             <Input
               id="discount-end"
               type="datetime-local"
@@ -195,9 +193,7 @@ export function DiscountSettingsSection(props: {
         <legend className="text-sm font-semibold">Batas penggunaan*</legend>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-2">
-            <Label htmlFor="discount-quota">
-              Kuota pemakaian<span className="ml-1 font-normal text-muted-foreground">(opsional)</span>
-            </Label>
+            <Label htmlFor="discount-quota">Kuota pemakaian</Label>
             <Input
               id="discount-quota"
               inputMode="numeric"
@@ -233,9 +229,10 @@ export function DiscountSettingsSection(props: {
       <fieldset className="min-w-0 space-y-4 border-t pt-6">
         <legend className="text-sm font-semibold">Batas akun</legend>
         <div className="max-w-xs space-y-2">
-          <Label htmlFor="discount-per-client">Batas pemakaian per customer*</Label>
+          <Label htmlFor="discount-per-client" required>Batas pemakaian per customer</Label>
           <Input
             id="discount-per-client"
+            required
             inputMode="numeric"
             autoComplete="off"
             value={form.perClient}

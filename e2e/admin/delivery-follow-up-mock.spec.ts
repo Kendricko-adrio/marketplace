@@ -385,7 +385,7 @@ test.describe("mock-only follow-up queue + manual resolutions (ticket 07)", () =
     await editorPage.goto(`/admin/orders/${orderIds[0]}`);
     await editorPage.getByText("Penanganan khusus", { exact: true }).click();
     await editorPage.getByRole("button", { name: "Laporkan kendala barang", exact: true }).click();
-    const reasonOption = editorPage.getByRole("option", { name: /Barang rusak/i });
+    const reasonOption = editorPage.getByRole("radio", { name: /Barang rusak/i });
     if (await reasonOption.isVisible().catch(() => false)) {
       await reasonOption.click();
       await editorPage.getByRole("dialog").getByRole("button", { name: "Laporkan kendala", exact: true }).click();
@@ -487,7 +487,7 @@ test.describe("mock-only follow-up queue + manual resolutions (ticket 07)", () =
     await expect(reasonInput).toBeVisible();
     await reasonInput.fill('Barang kembali; penyelesaian disepakati staf dan customer di luar aplikasi.');
     await finishPage.getByRole('button', { name: 'Konfirmasi selesai manual', exact: true }).click();
-    await expect(finishPage.getByLabel('Status pesanan')).toHaveText('Completed');
+    await expect(finishPage.getByLabel('Status pesanan')).toHaveText('Selesai');
     const finished = (
       await pool!.query(
         `SELECT status, payment_status, pickup_code, delivery_manual_reason,

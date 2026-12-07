@@ -187,13 +187,13 @@ test.describe("notifikasi admin — kolom dan aksi Jenis Order", () => {
     await page.goto("/admin/notifications");
 
     await expect(
-      page.getByRole("columnheader", { name: "Jenis Order" })
+      page.getByRole("columnheader", { name: "Jenis Pesanan" })
     ).toBeVisible();
 
     const pickupRow = page
       .getByRole("row")
       .filter({ hasText: "Order Paid — Ready for Pickup" });
-    await expect(pickupRow.getByText("Pickup", { exact: true })).toBeVisible();
+    await expect(pickupRow.getByText("Ambil di Toko", { exact: true })).toBeVisible();
     const verifyLink = pickupRow.getByRole("link", { name: "Verifikasi pickup" });
     await expect(verifyLink).toHaveAttribute(
       "href",
@@ -204,9 +204,9 @@ test.describe("notifikasi admin — kolom dan aksi Jenis Order", () => {
       .getByRole("row")
       .filter({ hasText: "Order dibayar — siap diproses" });
     await expect(
-      deliveryRow.getByText("Delivery", { exact: true })
+      deliveryRow.getByText("Pengiriman", { exact: true })
     ).toBeVisible();
-    const openLink = deliveryRow.getByRole("link", { name: "Buka order" });
+    const openLink = deliveryRow.getByRole("link", { name: "Buka pesanan" });
     await expect(openLink).toHaveAttribute(
       "href",
       `/admin/orders/${DELIVERY_ORDER}`
@@ -230,7 +230,7 @@ test.describe("notifikasi admin — kolom dan aksi Jenis Order", () => {
     ] as const) {
       await page.setViewportSize({ width, height });
       await expect(
-        page.getByRole("columnheader", { name: "Jenis Order" })
+        page.getByRole("columnheader", { name: "Jenis Pesanan" })
       ).toBeVisible();
       await expect(
         page.getByRole("row").filter({ hasText: "Order dibayar — siap diproses" })
@@ -310,7 +310,7 @@ test.describe("notifikasi admin — kolom dan aksi Jenis Order", () => {
       .getByRole("row")
       .filter({ hasText: "Order dibayar — siap diproses" })
       .first();
-    await expect(liveRow.getByText("Delivery", { exact: true })).toBeVisible({
+    await expect(liveRow.getByText("Pengiriman", { exact: true })).toBeVisible({
       timeout: 20_000,
     });
     await pool.query(`DELETE FROM notification WHERE id = $1`, [liveNotifId]);

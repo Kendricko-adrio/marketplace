@@ -182,14 +182,14 @@ test.describe("admin orders", () => {
     expect(manualReviewOrderId).toBeTruthy();
     await page.goto(`/admin/orders/${manualReviewOrderId}`);
 
-    await expect(page.getByText("Jubelio stock lifecycle")).toBeVisible();
+    await expect(page.getByText("Siklus stok Jubelio")).toBeVisible();
     await expect(page.getByText("manual review")).toBeVisible();
     await expect(
       page.getByText("Seeded release requires operator reconciliation")
     ).toBeVisible();
 
-    await page.getByRole("button", { name: "Recheck safely" }).click();
-    await expect(page.getByText("Safe Jubelio reconciliation queued")).toBeVisible({
+    await page.getByRole("button", { name: "Periksa ulang aman" }).click();
+    await expect(page.getByText("Rekonsiliasi aman Jubelio dimasukkan ke antrean")).toBeVisible({
       timeout: 15_000,
     });
     await expect(page.getByText("reconciling")).toBeVisible({ timeout: 15_000 });
@@ -214,30 +214,30 @@ test.describe("admin orders", () => {
     await page.goto(`/admin/orders/${READY_ORDER_ID}`);
 
     // The admin asks the customer for the code — the dialog is the entry point.
-    await page.getByRole("button", { name: "Customer Pick Up" }).click();
+    await page.getByRole("button", { name: "Verifikasi Pickup" }).click();
     await expect(
-      page.getByRole("heading", { name: "Customer Pick Up" })
+      page.getByRole("heading", { name: "Verifikasi Pickup" })
     ).toBeVisible();
-    await expect(page.getByLabel("Pickup Code")).toBeVisible();
+    await expect(page.getByLabel("Kode Pickup")).toBeVisible();
   });
 
   test("verify-pickup rejects a wrong code and completes with the right one", async ({
     page,
   }) => {
     await page.goto(`/admin/orders/${READY_ORDER_ID}`);
-    await page.getByRole("button", { name: "Customer Pick Up" }).click();
+    await page.getByRole("button", { name: "Verifikasi Pickup" }).click();
 
     // Wrong code → error, order stays ready_for_pickup.
-    await page.getByLabel("Pickup Code").fill("AAAAAA");
-    await page.getByRole("button", { name: "Verify & Complete" }).click();
+    await page.getByLabel("Kode Pickup").fill("AAAAAA");
+    await page.getByRole("button", { name: "Verifikasi & Selesaikan" }).click();
     await expect(
       page.getByText(/invalid|salah|mismatch|tidak cocok/i).first()
     ).toBeVisible();
 
     // Correct code → success toast.
-    await page.getByLabel("Pickup Code").fill(PICKUP_CODE);
-    await page.getByRole("button", { name: "Verify & Complete" }).click();
-    await expect(page.getByText("Order completed successfully")).toBeVisible();
+    await page.getByLabel("Kode Pickup").fill(PICKUP_CODE);
+    await page.getByRole("button", { name: "Verifikasi & Selesaikan" }).click();
+    await expect(page.getByText("Pesanan berhasil diselesaikan")).toBeVisible();
   });
 
   test("successful verification writes a VERIFY_PICKUP_CODE audit-log entry", async () => {

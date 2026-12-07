@@ -28,21 +28,7 @@ import {
   getCustomerInitials,
 } from "@/lib/customer-display";
 import { getCustomerDetail } from "@/lib/customers";
-
-const STATUS_LABELS: Record<string, string> = {
-  pending_payment: "Pending Payment",
-  processing: "Processing",
-  ready_for_pickup: "Ready for Pickup",
-  completed: "Completed",
-  cancelled: "Cancelled",
-  failed_payment: "Payment Failed",
-};
-
-const GENDER_LABELS: Record<string, string> = {
-  male: "Male",
-  female: "Female",
-  other: "Other",
-};
+import { getGenderLabel, getOrderStatusLabel } from "@/lib/admin-labels";
 
 function formatRupiah(value: string | number) {
   return new Intl.NumberFormat("id-ID", {
@@ -71,17 +57,15 @@ export default async function CustomerDetailPage({
 
   const profileFields = [
     { label: "Email", value: customer.email, icon: Mail },
-    { label: "Phone", value: customer.phone || "—", icon: Phone },
+    { label: "Telepon", value: customer.phone || "—", icon: Phone },
     {
-      label: "Birth date",
+      label: "Tanggal lahir",
       value: formatCustomerDate(customer.birthDate, "date"),
       icon: CalendarDays,
     },
     {
       label: "Gender",
-      value: customer.gender
-        ? GENDER_LABELS[customer.gender] ?? customer.gender
-        : "—",
+      value: getGenderLabel(customer.gender),
       icon: UserRound,
     },
   ];
@@ -90,7 +74,7 @@ export default async function CustomerDetailPage({
     <div className="mx-auto max-w-6xl space-y-7">
       <Button asChild variant="ghost" size="sm" className="-ml-3 gap-2">
         <Link href="/admin/customers">
-          <ArrowLeft className="h-4 w-4" /> Back to customers
+          <ArrowLeft className="h-4 w-4" /> Kembali ke daftar customer
         </Link>
       </Button>
 
@@ -104,7 +88,7 @@ export default async function CustomerDetailPage({
           <div>
             <div className="mb-1 flex flex-wrap items-center gap-2">
               <p className="text-xs font-semibold uppercase tracking-[0.16em] text-primary">
-                Customer profile
+                Profil customer
               </p>
               <StatusBadge
                 tone={getStatusTone(
@@ -113,32 +97,32 @@ export default async function CustomerDetailPage({
                 )}
               >
                 {customer.onboardingCompleted
-                  ? "Onboarding completed"
-                  : "Onboarding pending"}
+                  ? "Onboarding selesai"
+                  : "Menunggu onboarding"}
               </StatusBadge>
             </div>
-            <h2 className="text-3xl font-bold tracking-tight">
+            <h1 className="text-2xl font-bold tracking-tight">
               {customer.name}
-            </h2>
+            </h1>
             <p className="mt-1 text-sm text-muted-foreground">
-              Customer since {formatCustomerDate(customer.createdAt, "date")}
+              Customer sejak {formatCustomerDate(customer.createdAt, "date")}
             </p>
           </div>
         </div>
         <div className="grid grid-cols-3 gap-5 border-t pt-4 text-center sm:border-l sm:border-t-0 sm:pl-6 sm:pt-0">
           <div>
             <p className="text-xl font-bold tabular-nums">{orders.length}</p>
-            <p className="text-xs text-muted-foreground">Orders</p>
+            <p className="text-xs text-muted-foreground">Pesanan</p>
           </div>
           <div>
             <p className="text-xl font-bold tabular-nums">{completedOrders}</p>
-            <p className="text-xs text-muted-foreground">Completed</p>
+            <p className="text-xs text-muted-foreground">Selesai</p>
           </div>
           <div>
             <p className="text-sm font-bold tabular-nums">
               {formatRupiah(totalSpent)}
             </p>
-            <p className="text-xs text-muted-foreground">Paid value</p>
+            <p className="text-xs text-muted-foreground">Nilai lunas</p>
           </div>
         </div>
       </div>
@@ -146,9 +130,9 @@ export default async function CustomerDetailPage({
       <div className="grid gap-6 lg:grid-cols-[0.85fr_1.5fr]">
         <Card className="h-fit">
           <CardHeader className="border-b">
-            <h3 className="text-lg font-semibold">Profile Information</h3>
+            <h3 className="text-lg font-semibold">Informasi Profil</h3>
             <p className="text-sm text-muted-foreground">
-              Registration and onboarding details.
+              Detail pendaftaran dan onboarding.
             </p>
           </CardHeader>
           <CardContent className="space-y-5 p-6">
@@ -169,18 +153,18 @@ export default async function CustomerDetailPage({
             ))}
             <div className="border-t pt-5">
               <div className="flex items-center justify-between gap-3 text-sm">
-                <span className="text-muted-foreground">Email verified</span>
+                <span className="text-muted-foreground">Verifikasi email</span>
                 <StatusBadge
                   tone={getStatusTone(
                     "email-verification",
                     customer.emailVerified ? "verified" : "unverified"
                   )}
                 >
-                  {customer.emailVerified ? "Verified" : "Not verified"}
+                  {customer.emailVerified ? "Terverifikasi" : "Belum terverifikasi"}
                 </StatusBadge>
               </div>
               <div className="mt-3 flex items-center justify-between text-sm">
-                <span className="text-muted-foreground">Last updated</span>
+                <span className="text-muted-foreground">Terakhir diperbarui</span>
                 <span className="font-medium">
                   {formatCustomerDate(customer.updatedAt)}
                 </span>
@@ -196,10 +180,9 @@ export default async function CustomerDetailPage({
                 <ReceiptText className="h-5 w-5" />
               </div>
               <div>
-                <h3 className="text-lg font-semibold">Order History</h3>
+                <h3 className="text-lg font-semibold">Riwayat Pesanan</h3>
                 <p className="text-sm text-muted-foreground">
-                  {orders.length} order{orders.length === 1 ? "" : "s"} placed
-                  by this customer.
+                  {orders.length} pesanan oleh customer ini.
                 </p>
               </div>
             </div>
@@ -209,9 +192,9 @@ export default async function CustomerDetailPage({
               <div className="flex min-h-64 flex-col items-center justify-center gap-3 px-6 text-center text-muted-foreground">
                 <ShoppingBag className="h-10 w-10" />
                 <div>
-                  <p className="font-medium text-foreground">No orders yet</p>
+                  <p className="font-medium text-foreground">Belum ada pesanan</p>
                   <p className="text-sm">
-                    This customer has not placed an order.
+                    Customer ini belum pernah membuat pesanan.
                   </p>
                 </div>
               </div>
@@ -219,10 +202,10 @@ export default async function CustomerDetailPage({
               <Table>
                 <TableHeader>
                   <TableRow className="bg-muted/40 hover:bg-muted/40">
-                    <TableHead>Order</TableHead>
-                    <TableHead>Date</TableHead>
-                    <TableHead>Branch</TableHead>
-                    <TableHead className="text-center">Items</TableHead>
+                    <TableHead>Pesanan</TableHead>
+                    <TableHead>Tanggal</TableHead>
+                    <TableHead>Cabang</TableHead>
+                    <TableHead className="text-center">Item</TableHead>
                     <TableHead className="text-right">Total</TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead className="w-14" />
@@ -248,14 +231,14 @@ export default async function CustomerDetailPage({
                       </TableCell>
                       <TableCell>
                         <StatusBadge tone={getStatusTone("order", order.status)}>
-                          {STATUS_LABELS[order.status] ?? order.status}
+                          {getOrderStatusLabel(order.status)}
                         </StatusBadge>
                       </TableCell>
                       <TableCell>
                         <Button asChild variant="ghost" size="icon">
                           <Link
                             href={`/admin/orders/${order.id}`}
-                            aria-label={`Open order ${order.id}`}
+                            aria-label={`Buka pesanan ${order.id}`}
                           >
                             <ArrowUpRight className="h-4 w-4" />
                           </Link>

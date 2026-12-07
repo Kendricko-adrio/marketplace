@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { safeAdminRedirect } from "@/lib/safe-redirect";
 import Link from "next/link";
+import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -11,8 +12,8 @@ import {
   CardContent,
   CardDescription,
   CardHeader,
-  CardTitle,
 } from "@/components/ui/card";
+import { PasswordInput } from "@/components/admin/patterns/PasswordInput";
 import { signIn } from "@/lib/auth-client";
 import { isEmail } from "@/lib/login-utils";
 
@@ -122,23 +123,27 @@ export default function AdminLoginForm() {
     <div className="min-h-screen flex items-center justify-center bg-background px-4 py-16">
       <Card className="w-full max-w-md shadow-lg border-muted/40">
         <CardHeader className="space-y-1">
-          <CardTitle className="text-2xl font-bold text-center">
+          <h1 className="text-2xl font-bold tracking-tight text-center">
             Admin Login
-          </CardTitle>
+          </h1>
           <CardDescription className="text-center text-muted-foreground">
             Masuk sebagai admin dengan email atau username.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           {error && (
-            <div className="bg-destructive/10 text-destructive text-sm p-3 rounded-md">
+            <div
+              role="alert"
+              className="bg-destructive/10 text-destructive text-sm p-3 rounded-md"
+            >
               {error}
             </div>
           )}
 
           <form onSubmit={handleLogin} className="space-y-4">
+            <p className="text-xs text-muted-foreground">* Wajib diisi</p>
             <div className="space-y-2">
-              <Label htmlFor="identifier">Email atau Username</Label>
+              <Label htmlFor="identifier" required>Email atau Username</Label>
               <Input
                 id="identifier"
                 type="text"
@@ -150,10 +155,9 @@ export default function AdminLoginForm() {
               />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="password">Password</Label>
-              <Input
+              <Label htmlFor="password" required>Password</Label>
+              <PasswordInput
                 id="password"
-                type="password"
                 placeholder="••••••••"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -162,6 +166,7 @@ export default function AdminLoginForm() {
               />
             </div>
             <Button type="submit" className="w-full" disabled={loading}>
+              {loading && <Loader2 className="h-4 w-4 mr-2 animate-spin" aria-hidden="true" />}
               {loading ? "Memproses..." : "Masuk"}
             </Button>
           </form>

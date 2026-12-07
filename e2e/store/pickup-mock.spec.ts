@@ -639,12 +639,12 @@ test.describe("mock-only pickup lifecycle (ticket 01)", () => {
     // The still-best-effort channel mirror cannot block pickup: the mock
     // refuses the Siap Proses edit while the committed verify path works.
     await adminPage.goto(`${ADMIN_BASE_URL}/admin/orders/${orderId}`);
-    await expect(adminPage.getByRole("button", { name: "Customer Pick Up" })).toBeVisible({ timeout: 15_000 });
-    await adminPage.getByRole("button", { name: "Customer Pick Up" }).click();
-    await expect(adminPage.getByRole("heading", { name: "Customer Pick Up" })).toBeVisible();
-    await adminPage.getByLabel("Pickup Code").fill(pickupCode);
-    await adminPage.getByRole("button", { name: "Verify & Complete" }).click();
-    await expect(adminPage.getByText("Order completed successfully")).toBeVisible();
+    await expect(adminPage.getByRole("button", { name: "Verifikasi Pickup" })).toBeVisible({ timeout: 15_000 });
+    await adminPage.getByRole("button", { name: "Verifikasi Pickup" }).click();
+    await expect(adminPage.getByRole("heading", { name: "Verifikasi Pickup" })).toBeVisible();
+    await adminPage.getByLabel("Kode Pickup").fill(pickupCode);
+    await adminPage.getByRole("button", { name: "Verifikasi & Selesaikan" }).click();
+    await expect(adminPage.getByText("Pesanan berhasil diselesaikan")).toBeVisible();
 
     const completed = await queryRows<{ status: string }>(
       "SELECT status FROM orders WHERE id = $1",

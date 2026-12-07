@@ -98,6 +98,7 @@ const DOMAIN_TONES: Record<StatusDomain, Readonly<Record<string, StatusTone>>> =
   },
   "admin-user": {
     active: "success",
+    inactive: "neutral",
     reset_required: "progress",
   },
   // Status Role hanya arsip; tipe/Role Name adalah kategori, bukan status.

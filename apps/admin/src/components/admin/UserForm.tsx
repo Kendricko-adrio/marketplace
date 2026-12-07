@@ -22,6 +22,9 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { AdminFormActions } from "@/components/admin/patterns/AdminFormActions";
+import { AdminErrorBanner } from "@/components/admin/patterns/AdminStateFeedback";
+import { PasswordInput } from "@/components/admin/patterns/PasswordInput";
 
 export interface BranchOption {
   id: string;
@@ -145,12 +148,10 @@ export default function UserForm({
   const displayError = localError || error;
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-8">
-      {displayError && (
-        <div className="bg-destructive/10 text-destructive text-sm p-3 rounded-md">
-          {displayError}
-        </div>
-      )}
+    <form onSubmit={handleSubmit} className="space-y-6">
+      {displayError && <AdminErrorBanner message={displayError} />}
+
+      <p className="text-xs text-muted-foreground">* Wajib diisi</p>
 
       <Card>
         <CardHeader>
@@ -162,7 +163,7 @@ export default function UserForm({
         <CardContent className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-2">
-              <Label htmlFor="name">Nama Lengkap</Label>
+              <Label htmlFor="name" required>Nama Lengkap</Label>
               <Input
                 id="name"
                 value={formData.name}
@@ -173,7 +174,7 @@ export default function UserForm({
               />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="email">Email</Label>
+              <Label htmlFor="email" required>Email</Label>
               <Input
                 id="email"
                 type="email"
@@ -198,13 +199,13 @@ export default function UserForm({
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="space-y-2">
-            <Label htmlFor="role">Peran</Label>
+            <Label htmlFor="role" required>Peran</Label>
             <Select
               value={formData.roleId || undefined}
               onValueChange={(v) => updateField("roleId", v)}
               disabled={submitting}
             >
-              <SelectTrigger id="role">
+              <SelectTrigger id="role" aria-required="true">
                 <SelectValue placeholder="Pilih peran..." />
               </SelectTrigger>
               <SelectContent>
@@ -225,13 +226,13 @@ export default function UserForm({
 
           {!isOwnerRole && (
             <div className="space-y-2">
-              <Label htmlFor="branch">Cabang Utama (Home Branch)</Label>
+              <Label htmlFor="branch" required>Cabang Utama (Home Branch)</Label>
               <Select
                 value={formData.branchId ?? undefined}
                 onValueChange={(v) => updateField("branchId", v)}
                 disabled={submitting}
               >
-                <SelectTrigger id="branch">
+                <SelectTrigger id="branch" aria-required="true">
                   <SelectValue placeholder="Pilih cabang..." />
                 </SelectTrigger>
                 <SelectContent>
@@ -307,7 +308,7 @@ export default function UserForm({
                     Atur Manual
                   </Label>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    HQ mengetik kata sandi sendiri (min. 8 karakter).
+                    Ketik kata sandi sendiri (min. 8 karakter).
                   </p>
                 </div>
               </div>
@@ -316,24 +317,27 @@ export default function UserForm({
             {formData.passwordMode === "manual" && (
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-2">
-                  <Label htmlFor="password">Kata Sandi</Label>
-                  <Input
+                  <Label htmlFor="password" required>Kata Sandi</Label>
+                  <PasswordInput
                     id="password"
-                    type="password"
                     value={formData.password}
                     onChange={(e) => updateField("password", e.target.value)}
+                    placeholder="••••••••"
                     required={formData.passwordMode === "manual"}
                     disabled={submitting}
                     minLength={8}
                   />
+                  <p className="text-xs text-muted-foreground">
+                    Minimal 8 karakter, mengandung huruf besar, huruf kecil, dan angka.
+                  </p>
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="confirmPassword">Konfirmasi Kata Sandi</Label>
-                  <Input
+                  <Label htmlFor="confirmPassword" required>Konfirmasi Kata Sandi</Label>
+                  <PasswordInput
                     id="confirmPassword"
-                    type="password"
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="••••••••"
                     required={formData.passwordMode === "manual"}
                     disabled={submitting}
                   />
@@ -344,12 +348,12 @@ export default function UserForm({
         </Card>
       )}
 
-      <div className="flex items-center justify-end gap-2">
+      <AdminFormActions cancelHref="/admin/users" cancelDisabled={submitting}>
         <Button type="submit" disabled={submitting}>
           {submitting && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
           {mode === "create" ? "Buat Pengguna" : "Simpan Perubahan"}
         </Button>
-      </div>
+      </AdminFormActions>
     </form>
   );
 }

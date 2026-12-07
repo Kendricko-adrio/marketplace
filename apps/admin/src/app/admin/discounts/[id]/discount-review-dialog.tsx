@@ -211,7 +211,7 @@ export function DiscountReviewDialog(props: {
                     : `Status setelah publish: ${review.stateAfter}.`}
               </li>
               {review.warnings.map((warning) => (
-                <li key={warning} className="text-amber-700 dark:text-amber-400">
+                <li key={warning} className="text-[color:var(--status-progress-foreground)]">
                   {warning}
                 </li>
               ))}

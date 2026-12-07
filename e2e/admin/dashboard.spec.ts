@@ -5,6 +5,6 @@ test("authenticated admin can open the dashboard", async ({ page }) => {
   await page.goto("/admin/products");
   await expect(page).toHaveURL(/\/admin\/products/);
   await expect(
-    page.getByRole("heading", { name: "Admin Dashboard" })
+    page.getByRole("heading", { name: "Produk", exact: true })
   ).toBeVisible();
 });

@@ -1,3 +1,5 @@
+import { ORDER_STATUS_LABELS, getOrderStatusLabel } from "@/lib/admin-labels";
+
 // =========================================================
 // Shared display formatting for the analytics dashboard (Indonesian UI).
 // Client-side only rendering — the dashboard fetches after mount, so these
@@ -52,15 +54,8 @@ export function formatTrendDate(dateKey: string): string {
 }
 
 /** Order status → Indonesian display label. */
-export const STATUS_LABELS: Record<string, string> = {
-  pending_payment: "Menunggu Pembayaran",
-  processing: "Diproses",
-  ready_for_pickup: "Siap Diambil",
-  completed: "Selesai",
-  cancelled: "Dibatalkan",
-  failed_payment: "Pembayaran Gagal",
-};
+export const STATUS_LABELS: Readonly<Record<string, string>> = ORDER_STATUS_LABELS;
 
 export function statusLabel(status: string): string {
-  return STATUS_LABELS[status] ?? status;
+  return getOrderStatusLabel(status);
 }

@@ -54,7 +54,7 @@ setup("admin: sign in admintoko", async ({ page }) => {
   // Admin login lands on /admin/<first-viewable module> (products for admin).
   await page.waitForURL("**/admin/**");
   await expect(
-    page.getByRole("heading", { name: "Admin Dashboard" })
+    page.getByRole("heading", { name: "Produk", exact: true })
   ).toBeVisible();
 
   await saveState(page, AUTH.admin);

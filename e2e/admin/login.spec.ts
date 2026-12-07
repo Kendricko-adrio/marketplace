@@ -17,7 +17,7 @@ test.describe("admin login flow", () => {
     // admintoko's first viewable module is /admin/products (seeded permissions).
     await page.waitForURL("**/admin/**");
     await expect(
-      page.getByRole("heading", { name: "Admin Dashboard" })
+      page.getByRole("heading", { name: "Produk", exact: true })
     ).toBeVisible();
   });
 

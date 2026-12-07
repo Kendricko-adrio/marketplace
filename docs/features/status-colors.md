@@ -85,7 +85,7 @@ untuk offer, `cancel` (hasil checkout) ≠ `cancelled` (lifecycle order).
 | `onboarding` | completed→success, pending→waiting |
 | `email-verification` | verified→success, unverified→waiting |
 | `email-verification-flow` | verifying→progress, success→success, error→error |
-| `admin-user` | active→success, reset_required→progress |
+| `admin-user` | active→success, inactive→neutral, reset_required→progress |
 | `role` | archived→neutral |
 | `offer` | draft→neutral, enabled→success, paused→progress, archived→neutral |
 | `discount-code` | active→success, inactive→neutral, archived→neutral |

@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { formatPaymentMethodLabel } from "@/lib/payment-method-label";
+import { shouldDisplayPpnLine } from "@/lib/order-pricing";
 import type { OrderDetail, PaymentCheckState } from "./order-detail-types";
 import { formatDateTime, formatRupiah } from "./order-detail-format";
 
@@ -134,12 +135,14 @@ export function OrderPaymentSummary({
             </StatusBadge>
           </div>
         )}
-        <div className="flex justify-between gap-4">
-          <span className="text-muted-foreground">
-            PPN ({parseFloat(order.ppnRate)}%)
-          </span>
-          <span>{formatRupiah(order.ppnAmount)}</span>
-        </div>
+        {shouldDisplayPpnLine(order.ppnRate, order.ppnAmount) && (
+          <div className="flex justify-between gap-4">
+            <span className="text-muted-foreground">
+              PPN ({parseFloat(order.ppnRate)}%)
+            </span>
+            <span>{formatRupiah(order.ppnAmount)}</span>
+          </div>
+        )}
         <div className="flex justify-between gap-4">
           <span className="text-muted-foreground">Ongkos Kirim</span>
           <span>{formatRupiah(order.shippingCost)}</span>

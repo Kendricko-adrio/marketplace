@@ -26,7 +26,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useCart } from "@/providers/cart-provider";
-import { calculateOrderPricing } from "@/lib/order-pricing";
+import { calculateOrderPricing, shouldDisplayPpnLine } from "@/lib/order-pricing";
 
 interface CartItem {
   id: string;
@@ -210,7 +210,7 @@ export default function CartPage() {
   const selectedPricing = useMemo(
     () => calculateOrderPricing({
       subtotal: selectedSubtotal,
-      ppnRatePercent: cart?.ppnRatePercent ?? 11,
+      ppnRatePercent: cart?.ppnRatePercent ?? 0,
     }),
     [selectedSubtotal, cart?.ppnRatePercent]
   );
@@ -675,12 +675,14 @@ export default function CartPage() {
                         Rp {selectedSubtotal.toLocaleString("id-ID")}
                       </span>
                     </div>
-                    <div className="flex justify-between">
-                      <span>PPN ({selectedPricing.ppnRatePercent}%)</span>
-                      <span className="text-foreground">
-                        Rp {Number(selectedPricing.ppnAmount).toLocaleString("id-ID")}
-                      </span>
-                    </div>
+                    {shouldDisplayPpnLine(selectedPricing.ppnRatePercent, selectedPricing.ppnAmount) && (
+                      <div className="flex justify-between">
+                        <span>PPN ({selectedPricing.ppnRatePercent}%)</span>
+                        <span className="text-foreground">
+                          Rp {Number(selectedPricing.ppnAmount).toLocaleString("id-ID")}
+                        </span>
+                      </div>
+                    )}
                   </div>
                   <hr className="border-t border-dashed border-muted-foreground/30 my-4" />
                   <div className="flex justify-between mb-8">

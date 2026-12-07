@@ -54,7 +54,7 @@ import {
   formatDateLabel,
 } from "@/lib/pickup-validation";
 import type { OperatingHours } from "@/db";
-import { calculateOrderPricing } from "@/lib/order-pricing";
+import { calculateOrderPricing, shouldDisplayPpnLine } from "@/lib/order-pricing";
 
 // ===== Types =====
 interface CartItem {
@@ -687,7 +687,7 @@ export default function CheckoutPage() {
           ? deliveryService.shippingCost
           : 0,
       fulfillmentMethod,
-      ppnRatePercent: cart?.ppnRatePercent ?? 11,
+      ppnRatePercent: cart?.ppnRatePercent ?? 0,
     }),
     [subtotal, fulfillmentMethod, deliveryService, cart?.ppnRatePercent]
   );
@@ -2285,10 +2285,12 @@ export default function CheckoutPage() {
                       </span>
                     </div>
                   )}
-                  <div className="flex flex-wrap justify-between gap-x-3 text-sm">
-                    <span className="text-muted-foreground">PPN ({pricing.ppnRatePercent}%)</span>
-                    <span>Rp {Number(pricing.ppnAmount).toLocaleString("id-ID")}</span>
-                  </div>
+                  {shouldDisplayPpnLine(pricing.ppnRatePercent, pricing.ppnAmount) && (
+                    <div className="flex flex-wrap justify-between gap-x-3 text-sm">
+                      <span className="text-muted-foreground">PPN ({pricing.ppnRatePercent}%)</span>
+                      <span>Rp {Number(pricing.ppnAmount).toLocaleString("id-ID")}</span>
+                    </div>
+                  )}
                   <div className="flex flex-wrap justify-between gap-x-3 text-sm">
                     <span className="text-muted-foreground">Ongkos Kirim</span>
                     {fulfillmentMethod === "delivery" && deliveryService ? (

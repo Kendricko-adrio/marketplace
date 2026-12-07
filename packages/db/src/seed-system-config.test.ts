@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   discountContractSystemConfigSeedRows,
   discountImportSystemConfigSeedRows,
+  jubelioSalesTaxSystemConfigSeedRows,
   shipmentSystemConfigSeedRows,
 } from "./seed-system-config";
 
@@ -52,5 +53,13 @@ describe("discount import system config seed", () => {
     );
     expect(row?.value).toBe("26214400");
     expect(row?.type).toBe("number");
+  });
+});
+
+describe("jubelio sales tax system config seed", () => {
+  it("seeds jubelio.salesTaxId = 1 (No Tax 0%) for local/demo databases", () => {
+    expect(jubelioSalesTaxSystemConfigSeedRows).toMatchObject([
+      { key: "jubelio.salesTaxId", value: "1", type: "number" },
+    ]);
   });
 });

@@ -64,7 +64,7 @@ function systemConfigLoadErrorLog(): SystemConfigDependencyError {
  *   reservation.ttlMinutes (number, default 15) — minutes a customer has to pay
  *   on the Midtrans Snap page before the order expires and its stock reservation
  *   is released.
- *   tax.ppnRatePercent (number, default 11) — PPN applied after discounts and
+ *   tax.ppnRatePercent (number, default 0) — PPN applied after discounts and
  *   rounded upward to a whole Rupiah.
  */
 

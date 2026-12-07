@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_PPN_RATE_PERCENT,
   calculateLineItemSubtotal,
   calculateOrderPricing,
   resolvePpnRate,
+  shouldDisplayPpnLine,
 } from "./order-pricing";
 
 describe("calculateLineItemSubtotal", () => {
@@ -64,14 +66,44 @@ describe("calculateOrderPricing", () => {
 });
 
 describe("resolvePpnRate", () => {
+  it("uses 0 as DEFAULT_PPN_RATE_PERCENT", () => {
+    expect(DEFAULT_PPN_RATE_PERCENT).toBe("0");
+  });
+
   it.each(["invalid", "-1", "100.01", Number.NaN, Number.POSITIVE_INFINITY])(
-    "falls back to 11 for invalid or out-of-range value %s",
-    (value) => expect(resolvePpnRate(value)).toBe("11")
+    "falls back to 0 for invalid or out-of-range value %s",
+    (value) => expect(resolvePpnRate(value)).toBe("0")
   );
 
   it("accepts rates from zero through one hundred", () => {
     expect(resolvePpnRate("0")).toBe("0");
     expect(resolvePpnRate("12.5")).toBe("12.5");
     expect(resolvePpnRate("100")).toBe("100");
+  });
+});
+
+describe("shouldDisplayPpnLine", () => {
+  it.each([
+    ["0", "0.00"],
+    [0, 0],
+    ["0.000000", "0"],
+    [null, undefined],
+    ["", ""],
+    ["invalid", "invalid"],
+    ["-1", "-100"],
+    [Number.NaN, Number.NaN],
+  ])("returns false when both rate (%s) and amount (%s) are zero or non-positive", (rate, amount) => {
+    expect(shouldDisplayPpnLine(rate, amount)).toBe(false);
+  });
+
+  it.each([
+    ["11", "11000.00"],
+    [11, 0],
+    ["0", "11000.00"],
+    [null, 500],
+    ["0.5", "0.00"],
+    ["11.000000", "0.00"],
+  ])("returns true when rate (%s) or amount (%s) is positive", (rate, amount) => {
+    expect(shouldDisplayPpnLine(rate, amount)).toBe(true);
   });
 });

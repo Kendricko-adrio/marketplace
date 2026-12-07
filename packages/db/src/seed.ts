@@ -2369,7 +2369,7 @@ Untuk pertanyaan terkait privasi, hubungi email **privacy@adfsport.id** dengan s
       ...jubelioSalesTaxSystemConfigSeedRows,
       {
         key: "tax.ppnRatePercent",
-        value: "11",
+        value: "0",
         type: "number",
         description:
           "Customer PPN percentage. Applied after discounts and rounded upward to a whole Rupiah. Restart the store application after changing this value.",

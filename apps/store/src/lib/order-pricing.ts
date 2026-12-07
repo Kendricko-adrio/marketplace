@@ -1,4 +1,4 @@
-export const DEFAULT_PPN_RATE_PERCENT = "11";
+export const DEFAULT_PPN_RATE_PERCENT = "0";
 const RATE_SCALE_DIGITS = 6;
 const RATE_SCALE = BigInt(10) ** BigInt(RATE_SCALE_DIGITS);
 const CENTS_PER_RUPIAH = BigInt(100);
@@ -67,6 +67,15 @@ export function resolvePpnRate(value: unknown): string {
   const scaled = parseFixed(value, RATE_SCALE_DIGITS);
   if (scaled === null || scaled > BigInt(100) * RATE_SCALE) return DEFAULT_PPN_RATE_PERCENT;
   return formatRate(scaled);
+}
+
+export function shouldDisplayPpnLine(
+  ppnRate: string | number | null | undefined,
+  ppnAmount: string | number | null | undefined
+): boolean {
+  const rate = typeof ppnRate === "number" ? ppnRate : Number.parseFloat(String(ppnRate ?? "0"));
+  const amount = typeof ppnAmount === "number" ? ppnAmount : Number.parseFloat(String(ppnAmount ?? "0"));
+  return (Number.isFinite(rate) && rate > 0) || (Number.isFinite(amount) && amount > 0);
 }
 
 export function calculateOrderPricing(input: OrderPricingInput): OrderPricing {

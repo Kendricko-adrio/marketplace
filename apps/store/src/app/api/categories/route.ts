@@ -1,7 +1,5 @@
 import { NextResponse } from "next/server";
-import { db } from "@/db";
-import { categories } from "@/db";
-import { eq, asc } from "drizzle-orm";
+import { listStorefrontCategories } from "@/features/products/list-storefront-categories";
 import { createModuleLogger, withRequestContext } from "@/lib/logger";
 
 /**
@@ -11,16 +9,12 @@ import { createModuleLogger, withRequestContext } from "@/lib/logger";
 const log = createModuleLogger("categories-route");
 
 /**
- * HTTP adapter: baca kategori aktif, lalu map ke status/body yang sudah ada.
- * Query sengaja tetap di sini — perubahan ini logging-only.
+ * HTTP adapter: baca kategori aktif yang memiliki produk sellable, lalu map
+ * ke status/body existing.
  */
 async function getCategories(): Promise<Response> {
   try {
-    const allCategories = await db
-      .select()
-      .from(categories)
-      .where(eq(categories.isActive, true))
-      .orderBy(asc(categories.name));
+    const allCategories = await listStorefrontCategories();
 
     // Data bisnis (jumlah kategori) hanya ada di message, bukan field log.
     log.info(`Kategori aktif dimuat: ${allCategories.length}`);

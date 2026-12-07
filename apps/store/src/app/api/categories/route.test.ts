@@ -18,26 +18,14 @@ const { state, DB_FAILURE } = vi.hoisted(() => ({
   DB_FAILURE: "koneksi database uji gagal",
 }));
 
-vi.mock("@/db", async () => {
-  const { categories } = await import("@marketplace/db/src/schema/products");
-  return {
-    categories,
-    db: {
-      select: () => ({
-        from: () => ({
-          where: () => ({
-            orderBy: async () => {
-              if (state.fail) {
-                throw new Error(DB_FAILURE);
-              }
-              return state.rows;
-            },
-          }),
-        }),
-      }),
-    },
-  };
-});
+vi.mock("@/features/products/list-storefront-categories", () => ({
+  listStorefrontCategories: async () => {
+    if (state.fail) {
+      throw new Error(DB_FAILURE);
+    }
+    return state.rows;
+  },
+}));
 
 import { GET } from "./route";
 

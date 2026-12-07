@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { sanitizeProductHtml } from "@marketplace/ui";
 import { useCart } from "@/providers/cart-provider";
 import { computeDiscountPercent } from "@/lib/pricing";
+import { sortSizes } from "@/lib/size-sort";
 import type {
   ProductDetailDto,
   ProductVariantDto,
@@ -46,14 +47,14 @@ export default function ProductDetailClient({
         .filter((c): c is string => !!c)
     ),
   ];
-  const availableSizes = [
+  const availableSizes = sortSizes([
     ...new Set(
       sellableVariants
         .filter((v) => v.color === selectedColor)
         .map((v) => v.size)
         .filter((s): s is string => !!s)
     ),
-  ];
+  ]);
   const availableBranches =
     selectedVariant?.branchStock.filter((b) => b.available > 0) ?? [];
   const selectedBranchStock = availableBranches.find(

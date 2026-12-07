@@ -1,7 +1,5 @@
 import { NextResponse } from "next/server";
-import { db } from "@/db";
-import { brands } from "@/db";
-import { asc } from "drizzle-orm";
+import { listStorefrontBrands } from "@/features/products/list-storefront-brands";
 import { createModuleLogger, withRequestContext } from "@/lib/logger";
 
 /**
@@ -23,10 +21,9 @@ class BrandsListLogError extends Error {
 
 async function listBrands(): Promise<Response> {
   try {
-    const allBrands = await db
-      .select({ id: brands.id, name: brands.name, slug: brands.slug })
-      .from(brands)
-      .orderBy(asc(brands.name));
+    const allBrands = await listStorefrontBrands();
+
+    log.info(`Brand storefront dimuat: ${allBrands.length}`);
 
     return NextResponse.json({
       success: true,

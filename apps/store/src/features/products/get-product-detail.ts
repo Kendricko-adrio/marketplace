@@ -16,6 +16,7 @@ import {
 import { sellableUnits } from "@/lib/stock";
 import { sellableVariantSql } from "@/lib/storefront-stock";
 import { readVariantProjections } from "@/lib/variant-price-projection";
+import { sortSizes } from "@/lib/size-sort";
 
 export interface ProductBranchStockDto {
   branchId: string;
@@ -259,11 +260,11 @@ export async function getProductDetailByIdOrSlug(
       variants.map((v) => v.color).filter((c): c is string => Boolean(c))
     ),
   ];
-  const sizes = [
+  const sizes = sortSizes([
     ...new Set(
       variants.map((v) => v.size).filter((s): s is string => Boolean(s))
     ),
-  ];
+  ]);
 
   return {
     ...productData,

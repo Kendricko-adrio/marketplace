@@ -37,14 +37,16 @@ describe("jubelio_sales_operation schema conventions", () => {
     // silently destroying the operation history.
     expect(orderKey?.onDelete).toBe("restrict");
     const attemptKeys = config.foreignKeys.filter((key) => getTableName(key.reference().foreignTable) === "checkout_attempt");
-    expect(attemptKeys).toHaveLength(2);
+    expect(attemptKeys).toHaveLength(1);
     for (const key of attemptKeys) expect(key.onDelete).toBe("restrict");
     expect(jubelioSalesOperations.orderId.notNull).toBe(false);
+    expect(jubelioSalesOperations.reservedOrderId.notNull).toBe(false);
     expect(checkNames).toContain("jubelio_sales_operation_owner_required");
   });
 
   it("allows exactly one create and one cancel operation per order", () => {
     expect(uniqueIndexNames).toContain("jubelio_sales_operation_order_type_unique");
+    expect(uniqueIndexNames).toContain("jubelio_sales_operation_attempt_type_unique");
   });
 
   it("keeps the provider-facing request reference unique", () => {

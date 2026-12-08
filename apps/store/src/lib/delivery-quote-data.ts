@@ -94,7 +94,8 @@ export async function loadDeliveryPpnRatePercent(): Promise<string> {
  */
 export async function loadOwnedQuoteCartItems(
   clientId: string,
-  itemIds: string[]
+  itemIds: string[],
+  expectedBranchId?: string
 ): Promise<{ items: ShipmentQuoteItem[]; branchId: string }> {
   const cleanIds = Array.from(
     new Set(itemIds.map((id) => id.trim()).filter((id) => id.length > 0))
@@ -138,7 +139,14 @@ export async function loadOwnedQuoteCartItems(
   if (rows.some((row) => !row.branchId) || branchIds.size !== 1) {
     throw new DeliveryQuoteDataError(
       "INVALID_INPUT",
-      "Checkout delivery hanya untuk satu cabang. Pisahkan keranjang lintas cabang."
+      "Quote ongkir hanya berlaku untuk barang dari satu cabang."
+    );
+  }
+  const resolvedBranchId = [...branchIds][0];
+  if (expectedBranchId && resolvedBranchId !== expectedBranchId) {
+    throw new DeliveryQuoteDataError(
+      "INVALID_INPUT",
+      "Barang yang dipilih bukan berasal dari cabang yang diminta."
     );
   }
 

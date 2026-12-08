@@ -136,9 +136,9 @@ beforeAll(async () => {
 afterAll(async () => {
   if (!pool) return;
   try {
-    await pool.query(`delete from discount_redemption_event where redemption_id in (select id from discount_redemption where order_id like $1)`, [`${PREFIX}%`]);
+    await pool.query(`delete from discount_redemption_event where redemption_id in (select id from discount_redemption where order_id like $1 or order_group_id like $1)`, [`${PREFIX}%`]);
     await pool.query(`delete from order_discount_allocation where order_id like $1`, [`${PREFIX}%`]);
-    await pool.query(`delete from discount_redemption where order_id like $1`, [`${PREFIX}%`]);
+    await pool.query(`delete from discount_redemption where order_id like $1 or order_group_id like $1`, [`${PREFIX}%`]);
     await pool.query(`delete from discount_client_usage where offer_id like $1`, [`${PREFIX}%`]);
   } catch {
     // Best-effort cleanup of the disposable database.
@@ -150,9 +150,10 @@ afterAll(async () => {
   await pool.query(`delete from discount_offer where id like $1`, [`${PREFIX}%`]).catch(() => {});
   await pool.query(`delete from order_item where order_id like $1`, [`${PREFIX}%`]).catch(() => {});
   await pool.query(`delete from orders where id like $1`, [`${PREFIX}%`]).catch(() => {});
+  await pool.query(`delete from order_group where id like $1`, [`${PREFIX}%`]).catch(() => {});
   await pool.query(`delete from product_variant where id=$1`, [variantId]).catch(() => {});
   await pool.query(`delete from product where id=$1`, [productId]).catch(() => {});
-  await pool.query(`delete from branch where id=$1`, [branchId]).catch(() => {});
+  await pool.query(`delete from branch where id like $1`, [`${PREFIX}%`]).catch(() => {});
   await pool.query(`delete from client where id in ($1,$2)`, [clientA, clientB]).catch(() => {});
   await pool.end();
 });
@@ -371,19 +372,68 @@ describe("Allocation shape and ownership", () => {
     );
   });
 
-  it("rejects an allocation that references a Redemption of another order", async () => {
-    const orderId = await createOrder(clientA);
-    const otherOrderId = await createOrder(clientA);
-    const otherRedemptionId = `${otherOrderId}-redemption`;
-    await insertRedemption({ id: otherRedemptionId, orderId: otherOrderId });
+  it("allows multi-branch allocations from 2 child orders in one order_group to reference the same group Redemption, and enforces unique shipping allocation per (redemption_id, order_id)", async () => {
+    const groupId = `${PREFIX}-group-multi`;
+    await pool!.query(
+      `insert into order_group (id, user_id, contact_phone, contact_email, subtotal, total)
+       values ($1,$2,'081234567890','multi@example.test','300000','300000')`,
+      [groupId, clientA]
+    );
+    const branchB = `${PREFIX}-branch-b`;
+    await pool!.query(
+      `insert into branch (id, name, code, city, address) values ($1,$2,$3,'Test','Test')`,
+      [branchB, "Redemption Fixture B", `${PREFIX}-b`]
+    );
+    const orderA = await createOrder(clientA);
+    const orderB = await createOrder(clientA);
+    await pool!.query(
+      `update orders set order_group_id = $1 where id = $2`,
+      [groupId, orderA]
+    );
+    await pool!.query(
+      `update orders set order_group_id = $1, branch_id = $2 where id = $3`,
+      [groupId, branchB, orderB]
+    );
+    const groupRedemptionId = `${groupId}-redemption`;
+    await pool!.query(
+      `insert into discount_redemption
+         (id, order_group_id, client_id, offer_id, revision_id, benefit_id, activation_kind,
+          status, benefit_amount, deadline, policy_version, terms_snapshot, result_snapshot)
+       values ($1,$2,$3,$4,$5,$6,'public','reserved','25000',now() + interval '15 minutes',1,'{}','{}')`,
+      [groupRedemptionId, groupId, clientA, offerId, revisionId, benefitId]
+    );
+
+    // Both child orders can allocate offer_goods against the single order_group redemption.
+    await pool!.query(
+      `insert into order_discount_allocation
+         (id, order_id, order_item_id, component, redemption_id, benefit_id, amount)
+       values ($1,$2,$3,'offer_goods',$4,$5,'12500'), ($6,$7,$8,'offer_goods',$4,$5,'12500')`,
+      [
+        `${orderA}-alloc-goods`, orderA, `${orderA}-item`, groupRedemptionId, benefitId,
+        `${orderB}-alloc-goods`, orderB, `${orderB}-item`,
+      ]
+    );
+
+    // Both child orders can each have one offer_shipping allocation against the same redemption.
+    await pool!.query(
+      `insert into order_discount_allocation
+         (id, order_id, order_item_id, component, redemption_id, benefit_id, amount)
+       values ($1,$2,null,'offer_shipping',$3,$4,'5000'), ($5,$6,null,'offer_shipping',$3,$4,'5000')`,
+      [
+        `${orderA}-alloc-ship`, orderA, groupRedemptionId, benefitId,
+        `${orderB}-alloc-ship`, orderB,
+      ]
+    );
+
+    // Duplicate offer_shipping allocation for the same (redemption_id, order_id) is rejected.
     await expectSqlState(
       pool!.query(
         `insert into order_discount_allocation
            (id, order_id, order_item_id, component, redemption_id, benefit_id, amount)
-         values ($1,$2,$3,'offer_goods',$4,$5,'1000')`,
-        [`${orderId}-alloc-cross`, orderId, `${orderId}-item`, otherRedemptionId, benefitId]
+         values ($1,$2,null,'offer_shipping',$3,$4,'1000')`,
+        [`${orderA}-alloc-ship-dup`, orderA, groupRedemptionId, benefitId]
       ),
-      "23503"
+      "23505"
     );
   });
 });

@@ -186,6 +186,7 @@ export const jubelioSalesOperations = pgTable(
     id: text("id").primaryKey(),
     orderId: text("order_id")
       .references(() => orders.id, { onDelete: "restrict" }),
+    reservedOrderId: text("reserved_order_id"),
     checkoutAttemptId: text("checkout_attempt_id")
       .references(() => checkoutAttempts.id, { onDelete: "restrict" }),
     type: text("type").notNull(), // create | cancel | invoice | payment
@@ -230,9 +231,14 @@ export const jubelioSalesOperations = pgTable(
       t.type
     ),
     uniqueIndex("jubelio_sales_operation_reference_unique").on(t.reference),
-    uniqueIndex("jubelio_sales_operation_attempt_type_unique").on(t.checkoutAttemptId, t.type),
-    foreignKey({ name: "jubelio_sales_operation_attempt_order_fk", columns: [t.checkoutAttemptId, t.orderId],
-      foreignColumns: [checkoutAttempts.id, checkoutAttempts.orderId] }).onDelete("restrict").onUpdate("restrict"),
+    uniqueIndex("jubelio_sales_operation_attempt_type_unique").on(
+      t.checkoutAttemptId,
+      t.reservedOrderId,
+      t.type
+    ),
+    uniqueIndex("jubelio_sales_operation_attempt_type_legacy_unique")
+      .on(t.checkoutAttemptId, t.type)
+      .where(sql`${t.reservedOrderId} IS NULL`),
     check("jubelio_sales_operation_owner_required", sql`${t.orderId} IS NOT NULL OR ${t.checkoutAttemptId} IS NOT NULL`),
     check("jubelio_sales_operation_unpromoted_type_valid", sql`${t.orderId} IS NOT NULL OR ${t.type} IN ('create','cancel')`),
     index("idx_jubelio_sales_operation_status").on(t.status),

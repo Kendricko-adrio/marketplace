@@ -1,11 +1,21 @@
-import { db } from "@/db";
-import type { JubelioSalesGateway } from "@/lib/jubelio-sales-client";
-import { dispatchJubelioSalesCancel, dispatchJubelioSalesCreate } from "@/lib/jubelio-sales-lifecycle";
-import { getJubelioSalesOperation } from "@/lib/jubelio-sales-operations";
+import { db, jubelioSalesOperations } from "@/db";
+import { and, eq } from "drizzle-orm";
+import { JubelioSalesGatewayError, type JubelioSalesGateway } from "@/lib/jubelio-sales-client";
+import { getDefaultJubelioSalesGateway, dispatchJubelioSalesCancel, dispatchJubelioSalesCreate } from "@/lib/jubelio-sales-lifecycle";
+import {
+  claimJubelioSalesOperationForDispatch,
+  getJubelioSalesOperation,
+  markJubelioSalesOperationConfirmed,
+  markJubelioSalesOperationManualReview,
+  markJubelioSalesOperationRejectedAfterClaim,
+  persistJubelioSalesOrderId,
+} from "@/lib/jubelio-sales-operations";
+import { getSharedJubelioRequestScheduler } from "@/lib/jubelio-request-scheduler";
 import { createCheckoutPayment } from "@/lib/midtrans";
 import { buildPaymentItemDetails } from "@/lib/payment-item-details";
 import { createModuleLogger } from "@/lib/logger";
 import {
+  accountConfirmedAttemptBranchCreateHold,
   claimCheckoutPayment,
   accountConfirmedAttemptCancelHold,
   finalizeRejectedCheckoutAttempt,
@@ -21,7 +31,7 @@ import {
 } from "./checkout-attempt-repository";
 import { CheckoutAttemptReservationError } from "./checkout-attempt";
 import type {
-  CheckoutAttemptResult, CheckoutAttemptSnapshot, CheckoutPaymentOutcome, ReserveCheckoutAttemptInput,
+  CheckoutAttemptResult, CheckoutAttemptSnapshot, CheckoutAttemptSnapshotV2, CheckoutPaymentOutcome, ReserveCheckoutAttemptInput,
 } from "./checkout-attempt";
 
 /**
@@ -45,9 +55,266 @@ interface AttemptWork {
   attemptId: string;
   clientId: string;
   requestKey: string;
-  snapshot: CheckoutAttemptSnapshot;
+  snapshot: CheckoutAttemptSnapshot | CheckoutAttemptSnapshotV2;
   paymentStartedAt: Date;
   expiresAt: Date;
+}
+
+type BranchSoCreateOutcome =
+  | { status: "confirmed"; reservedOrderId: string; salesOrderId: number }
+  | { status: "rejected"; reservedOrderId: string }
+  | { status: "in_flight"; reservedOrderId: string }
+  | { status: "manual_review"; reservedOrderId: string };
+
+async function compensateConfirmedBranchSalesOrders(
+  attemptId: string,
+  confirmedBranches: ReadonlyArray<{ reservedOrderId: string; salesOrderId: number; reference: string }>,
+  dependencies: PlaceCheckoutDependencies,
+  database: WriteDatabase,
+): Promise<boolean> {
+  if (confirmedBranches.length === 0) return true;
+  const gateway = dependencies.salesGateway ?? getDefaultJubelioSalesGateway();
+  const scheduler = getSharedJubelioRequestScheduler({
+    key: "jubelio-sales-checkout",
+    maxConcurrent: 10,
+    maxRequestsPerMinute: 450,
+  });
+  const opsDb = database as unknown as typeof db;
+  const existingOps = (await opsDb.select().from(jubelioSalesOperations)
+    .where(and(eq(jubelioSalesOperations.checkoutAttemptId, attemptId), eq(jubelioSalesOperations.type, "cancel"))))
+    .filter((op) => op.type === "cancel");
+
+  const results = await Promise.all(
+    confirmedBranches.map(async (branch) => {
+      let cancelOp: { id: string; status: string } | undefined = existingOps.find(
+        (op) => op.reservedOrderId === branch.reservedOrderId
+      );
+      if (cancelOp?.status === "confirmed") return true;
+      if (!cancelOp) {
+        const opId = crypto.randomUUID();
+        const now = new Date();
+        await opsDb.insert(jubelioSalesOperations).values({
+          id: opId,
+          checkoutAttemptId: attemptId,
+          reservedOrderId: branch.reservedOrderId,
+          type: "cancel",
+          status: "intent",
+          reference: `${branch.reference}:cancel`,
+          salesOrderId: branch.salesOrderId,
+          payload: { type: "cancel", cancel: { salesOrderId: branch.salesOrderId } },
+          createdAt: now,
+          updatedAt: now,
+        });
+        cancelOp = { id: opId, status: "intent" };
+      }
+      if (cancelOp!.status !== "intent") return false;
+      const claimed = await claimJubelioSalesOperationForDispatch(opsDb as never, cancelOp!.id);
+      if (!claimed.claimed) return false;
+      try {
+        await scheduler.schedule(() =>
+          gateway.cancelSalesOrder({ salesOrderId: branch.salesOrderId, operationId: cancelOp!.id })
+        );
+        await markJubelioSalesOperationConfirmed(opsDb as never, cancelOp!.id, {
+          salesOrderId: branch.salesOrderId,
+        });
+        return true;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Cancel SO failed";
+        await markJubelioSalesOperationManualReview(opsDb as never, cancelOp!.id, { message });
+        return false;
+      }
+    })
+  );
+  return results.every(Boolean);
+}
+
+async function continueMultiBranchPlacement(
+  work: AttemptWork & { snapshot: CheckoutAttemptSnapshotV2 },
+  dependencies: PlaceCheckoutDependencies,
+  database: WriteDatabase,
+  replayed: boolean,
+  read: () => Promise<CheckoutAttemptResult>,
+  settled: (ms?: number) => Promise<CheckoutAttemptResult>,
+): Promise<PlaceCheckoutResult> {
+  const opsDb = database as unknown as typeof db;
+  const gateway = dependencies.salesGateway ?? getDefaultJubelioSalesGateway();
+  const scheduler = getSharedJubelioRequestScheduler({
+    key: "jubelio-sales-checkout",
+    maxConcurrent: 10,
+    maxRequestsPerMinute: 450,
+  });
+
+  const existingCreates = (await opsDb.select().from(jubelioSalesOperations).where(
+    and(eq(jubelioSalesOperations.checkoutAttemptId, work.attemptId), eq(jubelioSalesOperations.type, "create"))
+  )).filter((op) => op.type === "create");
+
+  const outcomes: BranchSoCreateOutcome[] = await Promise.all(
+    work.snapshot.branches.map(async (bSnap): Promise<BranchSoCreateOutcome> => {
+      const op = existingCreates.find((row) => row.reservedOrderId === bSnap.reservedBranchOrderId);
+      if (!op) {
+        return { status: "manual_review", reservedOrderId: bSnap.reservedBranchOrderId };
+      }
+      if (op.status === "confirmed" && op.salesOrderId != null) {
+        if (!op.holdAccountedAt) {
+          await accountConfirmedAttemptBranchCreateHold(work.attemptId, bSnap.reservedBranchOrderId, database);
+        }
+        return { status: "confirmed", reservedOrderId: bSnap.reservedBranchOrderId, salesOrderId: op.salesOrderId };
+      }
+      if (op.status === "rejected") {
+        return { status: "rejected", reservedOrderId: bSnap.reservedBranchOrderId };
+      }
+      if (op.status === "dispatched_unknown" && op.dispatchedAt && Date.now() - op.dispatchedAt.getTime() < 60_000) {
+        return { status: "in_flight", reservedOrderId: bSnap.reservedBranchOrderId };
+      }
+      if (op.status === "manual_review" || op.status === "dispatched_unknown") {
+        return { status: "manual_review", reservedOrderId: bSnap.reservedBranchOrderId };
+      }
+      const claimed = await claimJubelioSalesOperationForDispatch(opsDb as never, op.id);
+      if (!claimed.claimed) {
+        return { status: "in_flight", reservedOrderId: bSnap.reservedBranchOrderId };
+      }
+      try {
+        const result = await scheduler.schedule(() =>
+          gateway.createSalesOrder({
+            ...bSnap.createRequest,
+            operationId: op.id,
+            onSalesOrderId: async (salesOrderId) => {
+              const ok = await persistJubelioSalesOrderId(opsDb as never, op.id, salesOrderId);
+              if (!ok) throw new Error("Failed to persist SO id");
+            },
+          })
+        );
+        await markJubelioSalesOperationConfirmed(opsDb as never, op.id, {
+          salesOrderId: result.salesOrderId,
+        });
+        await accountConfirmedAttemptBranchCreateHold(work.attemptId, bSnap.reservedBranchOrderId, database);
+        return { status: "confirmed", reservedOrderId: bSnap.reservedBranchOrderId, salesOrderId: result.salesOrderId };
+      } catch (error) {
+        const isDefinitiveRejection =
+          error instanceof JubelioSalesGatewayError && !error.options.ambiguous;
+        const message = error instanceof Error ? error.message : "Sales order dispatch failed";
+        if (isDefinitiveRejection) {
+          await markJubelioSalesOperationRejectedAfterClaim(opsDb as never, op.id, { message });
+          return { status: "rejected", reservedOrderId: bSnap.reservedBranchOrderId };
+        }
+        await markJubelioSalesOperationManualReview(opsDb as never, op.id, { message });
+        return { status: "manual_review", reservedOrderId: bSnap.reservedBranchOrderId };
+      }
+    })
+  );
+
+  if (outcomes.some((o) => o.status === "in_flight")) {
+    return { ...(await settled()), replayed };
+  }
+  if (outcomes.some((o) => o.status === "manual_review")) {
+    await markCheckoutAttemptForManualReview({ attemptId: work.attemptId }, database);
+    return { ...(await read()), replayed };
+  }
+  if (outcomes.some((o) => o.status === "rejected")) {
+    const confirmedToCancel = outcomes
+      .filter((o): o is Extract<BranchSoCreateOutcome, { status: "confirmed" }> => o.status === "confirmed")
+      .map((o) => {
+        const bSnap = work.snapshot.branches.find((b) => b.reservedBranchOrderId === o.reservedOrderId)!;
+        return {
+          reservedOrderId: o.reservedOrderId,
+          salesOrderId: o.salesOrderId,
+          reference: bSnap.createRequest.note,
+        };
+      });
+    const allCancelled = await compensateConfirmedBranchSalesOrders(
+      work.attemptId,
+      confirmedToCancel,
+      dependencies,
+      database,
+    );
+    if (allCancelled) {
+      await finalizeRejectedCheckoutAttempt({ attemptId: work.attemptId, reason: "SALES_ORDER_REJECTED" }, database);
+    } else {
+      await markCheckoutAttemptForManualReview({ attemptId: work.attemptId }, database);
+    }
+    return { ...(await read()), replayed };
+  }
+
+  const progress = await readCheckoutAttemptProgress({ clientId: work.clientId, requestKey: work.requestKey }, database as never);
+  if (progress?.paymentState === "ready") {
+    try { await promoteCheckoutAttempt({ attemptId: work.attemptId }, database); }
+    catch { log.warn(`Checkout attempt ${work.attemptId}: promotion still pending recovery`); }
+    return { ...(await read()), replayed };
+  }
+  if (progress?.paymentState === "dispatched_unknown") return { ...(await settled()), replayed };
+
+  const snap = work.snapshot;
+  const itemDetails = buildPaymentItemDetails({
+    items: snap.branches.flatMap((bSnap) =>
+      bSnap.items.map((item) => ({
+        id: item.variantId,
+        branchId: bSnap.branchId,
+        name: item.productName,
+        price: item.price,
+        quantity: item.quantity,
+      }))
+    ),
+    discount: snap.group.discount,
+    shippingCost: snap.group.shippingCost,
+    serviceFee: snap.group.serviceFee,
+    ppnRatePercent: snap.group.ppnRate,
+    ppnAmount: snap.group.ppnAmount,
+    total: snap.group.total,
+  });
+
+  const claim = await claimCheckoutPayment({ attemptId: work.attemptId }, database);
+  if (!claim.claimed) {
+    log.warn(`Checkout attempt ${work.attemptId}: payment dispatch not claimed (${claim.reason})`);
+    return { ...(await settled()), replayed };
+  }
+  const expiryMinutes = Math.max(1, Math.ceil((claim.expiresAt.getTime() - claim.paymentStartedAt.getTime()) / 60_000));
+  const initialize = dependencies.initializePayment ?? createCheckoutPayment;
+  const payment = await initialize({
+    orderId: claim.reference,
+    grossAmount: Number(snap.group.total),
+    customerDetails: {
+      first_name: snap.branches[0]?.createRequest.customerName ?? "Customer",
+      email: snap.group.contactEmail,
+      phone: snap.group.contactPhone,
+    },
+    itemDetails,
+    expiryMinutes,
+    paymentStartedAt: claim.paymentStartedAt,
+  });
+  await recordCheckoutPaymentEvidence({ attemptId: work.attemptId, outcome: payment }, database);
+  if (payment.kind !== "ready") {
+    if (payment.kind === "definitive_rejection") {
+      const confirmedToCancel = outcomes
+        .filter((o): o is Extract<BranchSoCreateOutcome, { status: "confirmed" }> => o.status === "confirmed")
+        .map((o) => {
+          const bSnap = snap.branches.find((b) => b.reservedBranchOrderId === o.reservedOrderId)!;
+          return {
+            reservedOrderId: o.reservedOrderId,
+            salesOrderId: o.salesOrderId,
+            reference: bSnap.createRequest.note,
+          };
+        });
+      const allCancelled = await compensateConfirmedBranchSalesOrders(
+        work.attemptId,
+        confirmedToCancel,
+        dependencies,
+        database,
+      );
+      if (allCancelled) {
+        await accountConfirmedAttemptCancelHold(work.attemptId, database);
+      } else {
+        await markCheckoutAttemptForManualReview({ attemptId: work.attemptId }, database);
+      }
+    }
+    return { ...(await read()), replayed };
+  }
+
+  try {
+    await promoteCheckoutAttempt({ attemptId: work.attemptId }, database);
+  } catch {
+    log.error(`Checkout attempt ${work.attemptId}: promotion interrupted; retained for recovery`);
+  }
+  return { ...(await read()), replayed };
 }
 
 /** Shared pipeline after the reservation exists (new placement, replay, recovery). */
@@ -86,6 +353,17 @@ async function continuePlacement(
     log.warn(`Checkout attempt ${work.attemptId}: legacy address save-intent blocks placement`);
     await markCheckoutAttemptForManualReview({ attemptId: work.attemptId }, database);
     return { ...(await read()), replayed };
+  }
+
+  if (work.snapshot.version === 2) {
+    return continueMultiBranchPlacement(
+      { ...work, snapshot: work.snapshot },
+      dependencies,
+      database,
+      replayed,
+      read,
+      settled,
+    );
   }
 
   // ===== SO create: never a second POST once a claim exists =====

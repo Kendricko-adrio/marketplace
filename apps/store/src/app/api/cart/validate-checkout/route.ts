@@ -11,7 +11,10 @@ import { eq, and, inArray } from "drizzle-orm";
 import { requireOnboardedApiSession } from "@/lib/route-access";
 import { z } from "zod";
 import { verifyAndAdjustCheckoutStock } from "@/features/checkout/verify-checkout-stock-service";
-import { checkoutStockAdjustmentMessage } from "@/lib/checkout-stock-adjustment";
+import {
+  checkoutStockAdjustmentMessage,
+  type CheckoutStockAdjustment,
+} from "@/lib/checkout-stock-adjustment";
 import { createModuleLogger, withRequestContext } from "@/lib/logger";
 
 /**
@@ -112,31 +115,35 @@ async function validateCheckout(request: NextRequest): Promise<Response> {
       );
     }
 
-    // ===== Enforce single-branch checkout (cart page already does this) =====
-    const branchIds = new Set(
-      selectedItems.map((i) => i.branchId).filter((b): b is string => !!b)
-    );
-    if (branchIds.size === 0) {
+    // ===== Group selected items by branch (multi-branch supported) =====
+    if (selectedItems.some((i) => !i.branchId)) {
       return NextResponse.json(
         { success: false, error: "Selected items have no branch assigned" },
         { status: 400 }
       );
     }
-    if (branchIds.size > 1) {
+
+    const itemsByBranch = new Map<string, typeof selectedItems>();
+    for (const item of selectedItems) {
+      const branchId = item.branchId!;
+      const group = itemsByBranch.get(branchId);
+      if (group) {
+        group.push(item);
+      } else {
+        itemsByBranch.set(branchId, [item]);
+      }
+    }
+
+    const branchList = Array.from(itemsByBranch.keys());
+    if (branchList.length === 0) {
       return NextResponse.json(
-        {
-          success: false,
-          error:
-            "Tidak bisa checkout barang di branch yang berbeda. Pilih barang dari satu cabang saja.",
-        },
+        { success: false, error: "Selected items have no branch assigned" },
         { status: 400 }
       );
     }
 
-    const branchId = Array.from(branchIds)[0];
-
-    // ===== Check the branch status =====
-    const branch = await db
+    // ===== Check all selected branches' status =====
+    const branchRows = await db
       .select({
         id: branches.id,
         name: branches.name,
@@ -144,83 +151,169 @@ async function validateCheckout(request: NextRequest): Promise<Response> {
         jubelioLocationId: branches.jubelioLocationId,
       })
       .from(branches)
-      .where(eq(branches.id, branchId))
-      .limit(1);
+      .where(inArray(branches.id, branchList));
 
-    // Branch removed (hard delete cascades its cart items, but guard anyway) or
-    // branch disabled (soft, status !== "aktif") — either way, cannot checkout.
-    const branchInactive = branch.length === 0 || branch[0].status !== "aktif";
+    const branchMap = new Map(branchRows.map((b) => [b.id, b]));
+    const inactiveBranchIds: string[] = [];
+    for (const branchId of branchList) {
+      const branch = branchMap.get(branchId);
+      if (!branch || branch.status !== "aktif") {
+        inactiveBranchIds.push(branchId);
+      }
+    }
 
-    if (branchInactive) {
-      // Remove ALL of this branch's items from the customer's cart (this
-      // customer only — cart items are scoped to the user's cart).
-      log.warn(
-        `branch inactive — removing its items from cart (branch ${branchId}, name ${branch[0]?.name ?? "-"})`
-      );
+    if (inactiveBranchIds.length > 0) {
+      // Remove ALL items of inactive branches from the customer's cart.
       const itemsToRemove = await db
-        .select({ id: cartItems.id })
+        .select({ id: cartItems.id, branchId: cartItems.branchId })
         .from(cartItems)
         .where(
-          and(eq(cartItems.cartId, cart.id), eq(cartItems.branchId, branchId))
+          and(
+            eq(cartItems.cartId, cart.id),
+            inArray(cartItems.branchId, inactiveBranchIds)
+          )
         );
+
+      const removedCountByBranch = new Map<string, number>();
+      for (const item of itemsToRemove) {
+        if (!item.branchId) continue;
+        removedCountByBranch.set(
+          item.branchId,
+          (removedCountByBranch.get(item.branchId) ?? 0) + 1
+        );
+      }
 
       await db
         .delete(cartItems)
         .where(
-          and(eq(cartItems.cartId, cart.id), eq(cartItems.branchId, branchId))
+          and(
+            eq(cartItems.cartId, cart.id),
+            inArray(cartItems.branchId, inactiveBranchIds)
+          )
         );
 
-      // Bump cart.updatedAt so the cart badge/provider reflects the change.
       await db
         .update(carts)
         .set({ updatedAt: new Date() })
         .where(eq(carts.id, cart.id));
 
+      const inactiveBranches = inactiveBranchIds.map((branchId) => ({
+        branchId,
+        branchName: branchMap.get(branchId)?.name ?? null,
+        removedItemCount: removedCountByBranch.get(branchId) ?? 0,
+      }));
+      const totalRemoved = inactiveBranches.reduce(
+        (sum, b) => sum + b.removedItemCount,
+        0
+      );
+
+      log.warn(
+        `inactive branches removed from cart (${inactiveBranches
+          .map((b) => `${b.branchId}:${b.branchName ?? "-"}`)
+          .join(", ")})`
+      );
+
       return NextResponse.json({
         success: false,
         code: "BRANCH_INACTIVE",
-        branchName: branch[0]?.name ?? null,
-        removedItemCount: itemsToRemove.length,
+        branchName: inactiveBranches[0]?.branchName ?? null,
+        removedItemCount: totalRemoved,
+        inactiveBranches,
       });
     }
 
+    const unmappedBranchId = branchList.find(
+      (branchId) => branchMap.get(branchId)?.jubelioLocationId == null
+    );
     const unmappedItem = selectedItems.find((item) => item.jubelioItemId == null);
-    if (branch[0].jubelioLocationId == null || unmappedItem) {
-      log.warn(`checkout validation rejected — missing Jubelio mapping (branch ${branchId})`);
-      return NextResponse.json({
-        success: false,
-        error: "Barang atau cabang belum terhubung ke stok Jubelio. Silakan hubungi toko.",
-      }, { status: 409 });
+    if (unmappedBranchId || unmappedItem) {
+      log.warn(
+        `checkout validation rejected — missing Jubelio mapping (branch ${
+          unmappedBranchId ?? unmappedItem?.branchId ?? "-"
+        })`
+      );
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            "Barang atau cabang belum terhubung ke stok Jubelio. Silakan hubungi toko.",
+        },
+        { status: 409 }
+      );
     }
 
     // Snapshot katalog hanya advisory; jangan mengubah quantity tanpa live read.
     // Place-order mengulang verifikasi dan memperoleh hold secara independen.
-    const stockCheck = await verifyAndAdjustCheckoutStock(db, cart.id, selectedItems.map((item) => ({
-      cartItemId: item.id,
-      branchId,
-      variantId: item.variantId,
-      itemId: item.jubelioItemId!,
-      locationId: branch[0].jubelioLocationId!,
-      quantity: item.quantity,
-      productName: item.productName,
-    })));
-    if (!stockCheck.ok) {
-      if (stockCheck.reason === "unavailable") {
-        log.error(`checkout validation rejected — Jubelio stock unavailable (branch ${branchId}, detail ${stockCheck.detail ?? "-"})`);
-        return NextResponse.json({
+    const branchChecks = await Promise.all(
+      branchList.map(async (branchId) => {
+        const branch = branchMap.get(branchId)!;
+        const groupItems = itemsByBranch.get(branchId)!;
+        const stockCheck = await verifyAndAdjustCheckoutStock(
+          db,
+          cart.id,
+          groupItems.map((item) => ({
+            cartItemId: item.id,
+            branchId,
+            variantId: item.variantId,
+            itemId: item.jubelioItemId!,
+            locationId: branch.jubelioLocationId!,
+            quantity: item.quantity,
+            productName: item.productName,
+          }))
+        );
+        return { branchId, branchName: branch.name, stockCheck };
+      })
+    );
+
+    const unavailableCheck = branchChecks.find(
+      (entry) => !entry.stockCheck.ok && entry.stockCheck.reason === "unavailable"
+    );
+    if (unavailableCheck && !unavailableCheck.stockCheck.ok && unavailableCheck.stockCheck.reason === "unavailable") {
+      log.error(
+        `checkout validation rejected — Jubelio stock unavailable (branch ${unavailableCheck.branchId}, detail ${unavailableCheck.stockCheck.detail ?? "-"})`
+      );
+      return NextResponse.json(
+        {
           success: false,
-          error: "Stok Jubelio belum dapat diverifikasi. Silakan coba beberapa saat lagi.",
-        }, { status: 503 });
-      }
-      return NextResponse.json({
-        success: false,
-        code: "CHECKOUT_STOCK_ADJUSTED",
-        adjustments: stockCheck.adjustments,
-        error: checkoutStockAdjustmentMessage(stockCheck.adjustments),
-      }, { status: 409 });
+          error:
+            "Stok Jubelio belum dapat diverifikasi. Silakan coba beberapa saat lagi.",
+        },
+        { status: 503 }
+      );
     }
+
+    const allAdjustments: Array<
+      CheckoutStockAdjustment & { branchId: string; branchName: string }
+    > = [];
+    for (const entry of branchChecks) {
+      if (!entry.stockCheck.ok && entry.stockCheck.reason === "insufficient") {
+        for (const adjustment of entry.stockCheck.adjustments) {
+          allAdjustments.push({
+            ...adjustment,
+            branchId: entry.branchId,
+            branchName: entry.branchName,
+          });
+        }
+      }
+    }
+
+    if (allAdjustments.length > 0) {
+      log.warn(
+        `checkout validation adjusted stock: user ${session.user.id}, items ${allAdjustments.length}`
+      );
+      return NextResponse.json(
+        {
+          success: false,
+          code: "CHECKOUT_STOCK_ADJUSTED",
+          adjustments: allAdjustments,
+          error: checkoutStockAdjustmentMessage(allAdjustments),
+        },
+        { status: 409 }
+      );
+    }
+
     log.info(
-      `checkout validation passed: user ${session.user.id}, branch ${branchId}`
+      `checkout validation passed: user ${session.user.id}, branches ${branchList.join(",")}`
     );
     return NextResponse.json({ success: true });
   } catch {

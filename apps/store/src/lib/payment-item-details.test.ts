@@ -71,4 +71,48 @@ describe("buildPaymentItemDetails", () => {
       total: "100000",
     })).toThrow("Payment item details must equal order total");
   });
+
+  it("produces unique item_details ids across branches when the same variant id appears in 2 branches and preserves orderGroup.total", () => {
+    const details = buildPaymentItemDetails({
+      items: [
+        { id: "sku-1", branchId: "branch-a", name: "Sepatu Lari", price: "200000", quantity: 1 },
+        { id: "sku-1", branchId: "branch-b", name: "Sepatu Lari", price: "200000", quantity: 2 },
+      ],
+      discount: "50000",
+      shippingCost: "25000",
+      serviceFee: "0",
+      ppnRatePercent: "11",
+      ppnAmount: "63250",
+      total: "638250",
+    });
+
+    const productLines = details.filter((d) => d.name === "Sepatu Lari");
+    expect(productLines).toHaveLength(2);
+    expect(new Set(productLines.map((d) => d.id)).size).toBe(2);
+    expect(details.reduce((sum, item) => sum + item.price * item.quantity, 0)).toBe(638250);
+  });
+
+  it("caps composite branchId:id length at 50 characters while remaining unique for UUIDs", () => {
+    const branchA = "11111111-1111-4111-8111-111111111111";
+    const branchB = "22222222-2222-4222-8222-222222222222";
+    const variantId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+    const details = buildPaymentItemDetails({
+      items: [
+        { id: variantId, branchId: branchA, name: "Item A", price: "100000", quantity: 1 },
+        { id: variantId, branchId: branchB, name: "Item B", price: "100000", quantity: 1 },
+      ],
+      discount: "0",
+      shippingCost: "0",
+      serviceFee: "0",
+      ppnRatePercent: "0",
+      ppnAmount: "0",
+      total: "200000",
+    });
+
+    expect(details).toHaveLength(2);
+    expect(details[0].id.length).toBeLessThanOrEqual(50);
+    expect(details[1].id.length).toBeLessThanOrEqual(50);
+    expect(details[0].id).not.toBe(details[1].id);
+  });
 });

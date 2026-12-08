@@ -129,51 +129,85 @@ order_group (BARU — tipis: transaksi gabungan & pembayaran Midtrans)
 
 ---
 
-## 5. Potensi Edge Cases Kritis (Jika Memilih Opsi A)
+## 5. Deep-Dive Integrasi Jubelio (3 Cabang = 3 Transaksi Jubelio)
+
+### 5.1. Mengapa di Jubelio WAJIB 3 Transaksi Terpisah (1 SO → 1 Invoice → 1 Payment per Cabang)
+
+Hasil verifikasi kontrak OpenAPI Jubelio (`docs/jubelio-api/dist.yaml`) dan implementasi gateway (`apps/store/src/lib/jubelio-sales-client.ts`, `apps/store/src/lib/jubelio-sales-settlement.ts`) membuktikan bahwa pembelian dari 3 cabang **memang harus menjadi 3 transaksi Sales Order terpisah di Jubelio**:
+
+1. **`location_id` wajib di level header Sales Order (`docs/jubelio-api/dist.yaml:24904,24967`):** `saveSalesOrderRequest` mewajibkan 1 `location_id` di header SO. Alur WMS/packlist Jubelio (`ready-to-pick`, `finish-pick`, `create-invoice`, `mark-as-complete`) mengoperasikan 1 SO pada 1 gudang asal.
+2. **Ongkir & pengiriman terikat 1 origin per SO (`dist.yaml:24991`, `packages/db/src/schema/orders.ts:693-768`):** `shipping_cost` dan `original_shipment_cost` berada di header SO, dan Jubelio Shipment (`delivery_shipment`) memiliki tepat 1 `origin` (1 cabang) dan 1 `ref_no = orderId`. Tiga cabang berarti tiga paket, tiga ongkir, dan tiga AWB independen.
+3. **Channel Status Mirror (`channel_status`) berada di level header SO (`dist.yaml:24987`, `docs/features/jubelio-sales-orders.md:130-245`):** Jika Cabang A sudah `Selesai` sementara Cabang B masih `Siap Proses`, 1 SO tunggal tidak bisa merepresentasikan status fulfillment yang berbeda per cabang.
+4. **Cancel SO bersifat per `salesorder_id`:** Pembatalan pre-invoice (`POST /sales/orders/cancel/`) membatalkan keseluruhan SO — memisahkan per cabang menjaga isolasi operasional.
+5. **Invoice (`POST /sales/packlists/create-invoice`) adalah 1:1 terhadap SO (`dist.yaml:26987-26995`):** Request hanya menerima `{ salesorder_id }`, sehingga 3 SO pasti menghasilkan 3 Sales Invoice di Jubelio.
+6. **Payment (`POST /sales/payments/`): tetap 3 Payment (1:1:1), bukan 1 Payment gabungan:**
+   - Meskipun secara schema OpenAPI `saveSalesPaymentRequest` (`dist.yaml:27161-27229`) memiliki array `items: [{ invoice_id, payment_amount }]`, seluruh pipeline settlement, verifikasi GET, dan idempotency di codebase (`jubelio-sales-settlement.ts`, `jubelio-sales-lifecycle.ts`, `jubelio_sales_operation`) dibangun dengan kontrak **1 SO → 1 Invoice → 1 Payment (`1:1:1`) per `orderId`**.
+   - Mempertahankan **3 Payment Jubelio (1 per child `orders`)** berarti:
+     - **0 perubahan kontrak** pada `jubelio-sales-client.ts`, `jubelio-sales-settlement.ts`, `jubelio-sales-expected.ts`, dan `jubelio-channel-mirror.ts`.
+     - **Isolasi kegagalan:** bila settlement Cabang C timeout/ambiguous, Cabang A dan B **tetap bisa settle & lanjut fulfillment** tanpa tersandera menunggu 1 payment gabungan.
+     - **Balance 100% di pembukuan:** `Payment(A) + Payment(B) + Payment(C) = Invoice(A) + Invoice(B) + Invoice(C) = expectedProviderPayable(A+B+C) = Midtrans gross_amount`.
+
+### 5.2. Alur Siklus Hidup 3 Transaksi Jubelio dengan Wrapper `order_group`
+
+| Tahap | Di Midtrans / `order_group` | Di Jubelio (3 Cabang: A, B, C) | Catatan Teknis & Schema |
+|---|---|---|---|
+| **1. Place Order (Pre-Payment)** | 1 `checkout_attempt` membuat 1 sesi Midtrans Snap (`order_id = orderGroup.id`, `gross_amount = Total A+B+C`) **hanya setelah** ketiga SO terkonfirmasi. | 3× `POST /sales/orders/` + 3× `GET /sales/orders/{id}` (melalui `JubelioRequestScheduler`: default `maxConcurrent = 10`, `maxRequestsPerMinute = 450` di `jubelio-sales-client.ts:1424-1433`). | **Temuan schema penting:** `jubelio_sales_operation` saat ini punya `uniqueIndex(checkoutAttemptId, type)` (`packages/db/src/schema/jubelio-sales.ts:233`) yang membatasi 1 attempt = 1 SO. Perlu diperluas (mis. per `reservedOrderId` / child attempt) agar 1 attempt bisa memegang $N$ operasi `create`/`cancel`. |
+| **2. Partial Failure saat Create SO** | **Jangan buat sesi Midtrans.** Attempt masuk `compensating` → `rejected` (atau `manual_review`). | Jika SO A & B `confirmed` lalu SO C `rejected` (stok habis): jalankan compensating `POST /sales/orders/cancel/` untuk SO A & B → verifikasi GET `is_canceled` → lepas `pending_remote_stock`. Jika SO C `dispatched_unknown` (timeout): masuk `manual_review` (jangan re-POST buta). | Recovery ditangani cron `recoverCheckoutAttempts` di `sweep-reservations`. |
+| **3. Midtrans `settlement` (Paid)** | 1 webhook/sweep menandai `order_group` + 3 child `orders` menjadi `paid` + `processing` (dan `discount_redemption` → `consumed`) secara atomik dalam 1 transaksi DB. | Jalankan `settleJubelioSalesOrder(child.id)` untuk A, B, C (masing-masing Path 1: `create-invoice` → GET verify → `POST /sales/payments/` → GET verify → `ready_for_pickup` / `processing` + mirror `Siap Proses`). | 3 cabang = 12 HTTP call (~2–4 detik paralel lewat scheduler). Bila 1 cabang gagal/timeout di tengah jalan, cabang lain tetap lanjut; cabang bermasalah otomatis di-reconcile oleh `reconcileSettlements` di `sweep-reservations`. |
+| **4. Midtrans `expire` (Gagal Bayar)** | 1 webhook/sweep menandai `order_group` gagal bayar. | Jalankan `failOrderWithEvidence` untuk masing-masing child `orders` (3× `POST /sales/orders/cancel/` → GET verify → lepas hold lokal). | Tetap pakai jalur `fail-order-service.ts` existing per `orderId` (idempoten & aman terhadap partial recovery). |
+| **5. Rekonsiliasi Finance** | 1 transaksi masuk di Midtrans (`orderGroup.midtransTransactionId`, nominal `A+B+C`). | 3 Sales Payment di akun kas/Midtrans yang sama di Jubelio (total `A+B+C`). | `note` payment saat ini `SO_PAYMENT:<orderId>:<uuid>` (`jubelio-sales-lifecycle.ts:1431-1439`). Korelasi 1 Midtrans ↔ 3 Jubelio Payment tercatat di DB lokal (`order_group.id` → `orders.jubelioPaymentId`), dan opsional bisa mencantumkan referensi `orderGroup.id` di `note` atau halaman detail Admin Pusat untuk memudahkan tim finance. |
+
+---
+
+## 6. Potensi Edge Cases Kritis (Opsi A)
 
 1. **Partial Failure saat Create Sales Order Jubelio (Kompensasi Saga):**
-   - Di alur v2 (`place-order-service.ts`), SO Jubelio dibuat *sebelum* Midtrans Snap.
-   - Jika checkout melibatkan cabang A, B, C lalu SO A & B `confirmed` tetapi SO C `rejected` (stok habis) atau `dispatched_unknown` (timeout): sistem **wajib membatalkan SO A & B** (compensating cancel) dan **tidak** membuat sesi Midtrans. Jika cancel gagal/ambigu, masuk `manual_review`.
-   - `checkout_attempt` perlu diperluas agar dapat menampung daftar child drafts & status SO per cabang (mis. snapshot v2 atau tabel `checkout_attempt_branch`).
+   - Lihat §5.2 tahap 2. `checkout_attempt` perlu diperluas agar dapat menampung daftar child drafts & status SO per cabang, dan unique index `jubelio_sales_operation_attempt_type_unique` perlu mendukung banyak cabang per attempt.
 2. **Partial Failure saat Settlement Jubelio setelah Midtrans Paid:**
-   - Customer sudah membayar lunas 1× di Midtrans. Saat `settleJubelioSalesOrder` berjalan untuk A, B, C, jika cabang C gagal/timeout, **cabang A & B tetap harus lanjut** ke `ready_for_pickup` / `processing`; hanya cabang C yang diberi `fulfillmentBlockedReason` untuk retry sweep cron / review admin.
+   - Lihat §5.2 tahap 3. Cabang yang sukses tetap lanjut fulfillment; hanya cabang gagal yang ditahan (`fulfillmentBlockedReason`) untuk retry sweep cron / review admin.
 3. **Promo / Kupon Lintas Cabang & Subsidi Ongkir:**
    - `discount_redemption` saat ini unique per `orderId` dengan FK ke `orders(id, userId)`. Untuk multi-cabang, redemption perlu bisa dimiliki oleh `order_group` (dan `checkout_attempt`), sementara `order_discount_allocation` tetap menunjuk `(orderId, orderItemId)` di masing-masing child `orders`.
    - Khusus kupon **subsidi ongkir** (`kind = 'shipping'`): perlu aturan jelas apakah cap subsidi berlaku atas *total ongkir gabungan* (dibagi proporsional ke tiap cabang) atau hanya berlaku untuk 1 cabang.
-   - Pembulatan Rupiah utuh (integer IDR): pastikan `SUM(childOrders.total) === orderGroup.grandTotal === Midtrans gross_amount` (zero drift).
+   - Pembulatan Rupiah utuh (integer IDR): pastikan `SUM(childOrders.total) === orderGroup.grandTotal === Midtrans gross_amount` (zero drift) agar verifikasi `expectedProviderPayable` di Jubelio juga pas hingga Rp1.
 4. **Campuran Fulfillment Method (Pickup + Delivery) dalam 1 Checkout:**
    - Jika diizinkan (Cabang A *Pickup*, Cabang B *Delivery*), UI checkout harus menampung jadwal pickup per cabang sekaligus alamat & kurir pengiriman. Jika dibatasi (semua *Delivery* atau semua *Pickup*), alur UI dan validasi jauh lebih sederhana.
 5. **Notifikasi & Email Duplikat pada Event Pembayaran:**
    - Jika 1 sesi Midtrans `expire` untuk 3 cabang sekaligus, jangan mengirim 3 email `payment_failed` terpisah ke customer. Event level pembayaran (`payment_failed`) perlu dikonsolidasi per `order_group`, sedangkan event fulfillment (`pickup_ready`, `delivery_in_transit`, `delivery_delivered`) tetap per cabang (`orders.id`).
 6. **Latency & Batas Cabang per Checkout:**
-   - Setiap cabang menambah 1 round-trip live stock check, 1 quote Jubelio Shipment, dan 1 `POST /sales/orders/`. Eksekusi paralel (dengan scheduler Jubelio existing) dan/atau batas wajar jumlah cabang per checkout perlu dipertimbangkan.
+   - Setiap cabang menambah 1 round-trip live stock check, 1 quote Jubelio Shipment, dan 2 request create+verify SO Jubelio. Dengan scheduler default (`maxConcurrent = 10`, `maxRequestsPerMinute = 450`), 3–5 cabang masih sangat wajar, namun pembatasan maksimum cabang per checkout (mis. opsional atau tetap terbuka) perlu dipertimbangkan.
 
 ---
 
-## 6. Klasifikasi Open Items (Transisi Research → Alignment)
+## 7. Keputusan Hasil Sesi `/grill-with-docs` (2026-12-07)
 
-### A. Fakta belum diketahui
-- **Tidak ada** blocker fakta codebase untuk keputusan arsitektur tingkat tinggi saat ini. *(Catatan: jika nantinya memilih Opsi A dan masuk tahap spec, perlu verifikasi detail batas payload/item count Midtrans Snap serta kuota rate-limit paralel Jubelio Sales Order API.)*
+Seluruh frontier keputusan telah diselesaikan dalam 2 putaran (belum merupakan approval spec atau izin implementasi):
 
-### B. Keputusan user diperlukan
-1. **Arah fitur (Keputusan Utama):**
-   - **Opsi A (Direkomendasikan bila multi-cabang wajib):** Multi-branch split checkout dengan pola **Wrapper `order_group` di atas `orders`** (1× bayar Midtrans, minim perubahan ke Admin/Jubelio/Shipment/Analytics).
-   - **Opsi C (Paling ringan):** Tetap 1 cabang per transaksi, tetapi perbaiki UX keranjang (tombol *"Checkout Cabang Ini"* per grup cabang).
-2. *(Jika memilih Opsi A)* **Kombinasi metode fulfillment dalam 1 checkout multi-cabang:**
-   - Apakah boleh campur (*Pickup* di Cabang A + *Delivery* di Cabang B), atau harus seragam (semua *Delivery* / semua *Pickup*), atau multi-cabang khusus *Delivery* saja?
-3. *(Jika memilih Opsi A)* **Aturan kupon subsidi ongkir pada multi-cabang:**
-   - Apakah cap subsidi ongkir berlaku untuk *total ongkir gabungan* (dialokasikan proporsional ke tiap cabang), atau hanya berlaku jika 1 cabang / dihitung per cabang?
-4. *(Jika memilih Opsi A)* **Cakupan pembatalan & refund di Fase 5:**
-   - Konfirmasi apakah pembatalan order berbayar & refund tetap **manual eksternal** (tidak membangun automated Midtrans partial refund di Fase 5) agar menghindari overengineering.
+| # | Topik | Keputusan Disepakati |
+|---|---|---|
+| D1 | **Arsitektur Parent-Child** | Wrapper **Order Group** (`order_group`) di atas tabel `orders` (**Branch Order**). Semua checkout baru (1 cabang maupun multi-cabang) masuk lewat 1 jalur `order_group`; order lama tetap kompatibel via `order_group_id IS NULL`. |
+| D2 | **Integrasi Jubelio** | $N$ cabang = $N$ transaksi Jubelio 1:1:1 independen (SO → Invoice → Payment per Branch Order). |
+| D3 | **Fulfillment per cabang** | Customer boleh memilih metode fulfillment **per cabang** dalam 1 checkout (mis. Cabang A = *Pickup* + jadwal, Cabang B = *Delivery* + kurir). |
+| D4 | **Alamat pengiriman** | Jika >1 cabang memilih *Delivery* dalam 1 checkout, seluruhnya menggunakan **1 alamat tujuan yang sama**; kurir/layanan dipilih independen per cabang. |
+| D5 | **Kupon / Promo lintas cabang** | Berlaku gabungan di level `order_group` (maks 1 `Redemption` / 1 kuota): `minSubtotal` dicek dari total gabungan; diskon barang & subsidi ongkir dialokasikan proporsional ke tiap item/cabang (`SUM(Branch Order.total) === Order Group.grandTotal === Midtrans gross_amount`). Pada campuran Pickup + Delivery, cabang Pickup memiliki ongkir 0 sehingga subsidi ongkir otomatis teralokasi hanya ke cabang Delivery. |
+| D6 | **Pembatalan & Refund berbayar** | Tetap **manual eksternal** di Fase 5 (tidak ada tombol cancel order berbayar maupun automated Midtrans partial refund). Setiap Branch Order menyimpan `total` bersih sebagai dasar audit & nominal refund manual. |
+| D7 | **Tampilan Customer (`/account`)** | Riwayat menampilkan 1 kartu per `Order Group`, dan saat diklik membuka **1 halaman detail transaksi gabungan** (1 ringkasan pembayaran/invoice + rincian item, status, resi/tracking, atau kode pickup dikelompokkan per cabang). |
+| D8 | **Tampilan Admin & Finance Jubelio** | Admin cabang (`own_branch`) tidak berubah (tetap per `Branch Order`). List Admin Pusat (`all_branches`) tetap per `Branch Order`, namun di halaman detail order menampilkan **badge & daftar cabang lain** dalam `Order Group` yang sama. Format `note` Jubelio Payment tetap `SO_PAYMENT:<orderId>:<uuid>` (korelasi 1 Midtrans ↔ $N$ Payment Jubelio melalui DB/Admin). |
+| D9 | **Batas cabang & validasi `/cart`** | **Tanpa batas keras** jumlah cabang per checkout (dieksekusi paralel via `JubelioRequestScheduler`). Bila 1 cabang nonaktif atau stok berubah saat klik Checkout di `/cart`, tahan di `/cart` dengan ringkasan penyesuaian per cabang agar customer konfirmasi ulang sebelum masuk `/checkout`. |
 
-### C. Di luar scope (Non-goals Fase 5)
-- **Auto-routing cabang otomatis** (optimasi pemilihan cabang berdasarkan stok/jarak/ongkir saat add-to-cart/checkout).
-- **Automated partial refund API Midtrans** dan ledger restore kuota diskon pasca-refund.
-- **Refactor tabel `orders` menjadi Master + `sub_orders` baru** (Opsi B).
+### Di luar scope (Non-goals Fase 5)
+- **Auto-routing cabang otomatis** (optimasi pemilihan cabang berdasarkan stok/jarak/ongkir).
+- **Automated partial refund API Midtrans**, tombol cancel order berbayar, dan restore kuota diskon pasca-refund.
+- **Refactor tabel `orders` menjadi Master + `sub_orders` baru**.
+- **Penggabungan multi-invoice Jubelio ke dalam 1 `POST /sales/payments/`**.
+- **Multi-alamat tujuan** dalam 1 checkout yang sama.
+- **Halaman/tab khusus "Transaksi Gabungan" terpisah** di Admin Pusat.
+
+### Ketidakpastian tersisa
+- Verifikasi detail batas teknis `item_details` Midtrans Snap untuk checkout dengan banyak cabang/item (dicek via Context7/dokumen Midtrans sebelum menulis blueprint teknis di tahap spec).
 
 ---
 
-## 7. Rekomendasi Jalur Berikutnya
+## 8. Rekomendasi Jalur Berikutnya
 
-- **Rekomendasi:** **Klarifikasi langsung** (4 keputusan di §6B di atas) atau **`grill-with-docs`** bila Anda ingin memperdalam detail edge case (terutama aturan promo lintas cabang, UX checkout multi-cabang, dan tampilan riwayat/invoice customer) sebelum menyusun spesifikasi formal (`to-spec`).
-- **Alasan:** Keputusan utamanya sedikit namun berdampak arsitektural besar (Opsi A vs Opsi C). Begitu arah utama dan 3 batasan ruang lingkup (fulfillment campuran, subsidi ongkir, non-goal refund otomatis) disepakati, kita bisa langsung lanjut ke alignment dan penyusunan spec + blueprint teknis/UX tanpa perlu `wayfinder` lintas sesi.
+- **Rekomendasi:** Konfirmasi rangkuman keputusan di §7 sebagai dasar penyusunan **spesifikasi formal (`to-spec`)** lengkap dengan technical blueprint & UX blueprint.
+- **Opsional (ADR):** Karena keputusan mempertahankan `orders` sebagai Branch Order di bawah wrapper `order_group` (ditambah pola 1:1:1 Jubelio) bersifat *hard to reverse* dan bisa mengejutkan pembaca baru tanpa konteks, disarankan mencatat 1 ADR singkat di `docs/adr/0002-order-group-wrapper-for-multi-branch-checkout.md` bila user menyetujui.

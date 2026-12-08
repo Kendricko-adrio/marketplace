@@ -56,6 +56,7 @@ const itemIdsSchema = z.array(z.string().min(1).max(128)).min(1).max(50)
 const quoteRequestSchema = z.strictObject({
   itemIds: itemIdsSchema,
   addressId: z.string().min(1).max(128),
+  branchId: z.string().min(1).max(128).optional(),
 });
 
 async function quoteCheckoutDelivery(request: NextRequest): Promise<Response> {
@@ -76,9 +77,9 @@ async function quoteCheckoutDelivery(request: NextRequest): Promise<Response> {
         { status: 400 }
       );
     }
-    const { itemIds } = parsed.data;
+    const { itemIds, branchId } = parsed.data;
 
-    const owned = await loadOwnedQuoteCartItems(clientId, itemIds);
+    const owned = await loadOwnedQuoteCartItems(clientId, itemIds, branchId);
     const ppnRatePercent = await loadDeliveryPpnRatePercent();
     // Source bounds must precede even address-region provider reads.
     if (pricingContractVersion === 1) buildPricingSnapshot({

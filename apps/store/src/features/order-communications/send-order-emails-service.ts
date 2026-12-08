@@ -14,8 +14,14 @@
  */
 
 import { db } from "@/db";
-import { branches, orderEmailJobs, orderItems, orders } from "@/db";
-import { eq } from "drizzle-orm";
+import {
+  branches,
+  orderEmailJobs,
+  orderGroups,
+  orderItems,
+  orders,
+} from "@/db";
+import { eq, inArray } from "drizzle-orm";
 import type { OrderCommunicationDb } from "@marketplace/db/src/order-communications/order-communication-repository";
 import {
   claimDueOrderEmailJobs,
@@ -176,6 +182,90 @@ function readDestination(snapshot: unknown): {
   };
 }
 
+async function loadOrderGroupForPaymentFailed(
+  database: OrderCommunicationDb,
+  orderGroupId: string
+): Promise<LoadedOrder | null> {
+  const groupRows = await database
+    .select({
+      id: orderGroups.id,
+      contactEmail: orderGroups.contactEmail,
+      subtotal: orderGroups.subtotal,
+      shippingCost: orderGroups.shippingCost,
+      serviceFee: orderGroups.serviceFee,
+      ppnRate: orderGroups.ppnRate,
+      ppnAmount: orderGroups.ppnAmount,
+      total: orderGroups.total,
+      paymentFailureReason: orderGroups.paymentFailureReason,
+    })
+    .from(orderGroups)
+    .where(eq(orderGroups.id, orderGroupId))
+    .limit(1);
+  const group = groupRows[0];
+  if (!group) return null;
+
+  const childOrders = await database
+    .select({
+      id: orders.id,
+      branchName: branches.name,
+    })
+    .from(orders)
+    .leftJoin(branches, eq(orders.branchId, branches.id))
+    .where(eq(orders.orderGroupId, orderGroupId));
+
+  const childOrderIds = childOrders.map((c) => c.id);
+  const branchNameByOrderId = new Map(
+    childOrders.map((c) => [c.id, c.branchName])
+  );
+
+  const rawItems =
+    childOrderIds.length > 0
+      ? await database
+          .select({
+            orderId: orderItems.orderId,
+            productName: orderItems.productName,
+            variantInfo: orderItems.variantInfo,
+            price: orderItems.price,
+            quantity: orderItems.quantity,
+          })
+          .from(orderItems)
+          .where(inArray(orderItems.orderId, childOrderIds))
+      : [];
+
+  const includeBranchPrefix = childOrders.length > 1;
+  const itemRows = rawItems.map((item) => {
+    const branchName = branchNameByOrderId.get(item.orderId);
+    return {
+      productName:
+        includeBranchPrefix && branchName
+          ? `[${branchName}] ${item.productName}`
+          : item.productName,
+      variantInfo: item.variantInfo,
+      price: item.price,
+      quantity: item.quantity,
+    };
+  });
+
+  return {
+    id: group.id,
+    contactEmail: group.contactEmail,
+    pickupCode: null,
+    subtotal: group.subtotal,
+    shippingCost: group.shippingCost,
+    serviceFee: group.serviceFee,
+    ppnRate: group.ppnRate,
+    ppnAmount: group.ppnAmount,
+    total: group.total,
+    pickupDate: null,
+    pickupTime: null,
+    paymentFailureReason: group.paymentFailureReason,
+    deliverySnapshot: null,
+    branchId: null,
+    itemRows,
+    branch: null,
+  };
+}
+
 /**
  * Susun konten email dari data TERSIMPAN. Tidak ada reprice dan tidak ada
  * pickup date/time/kode pickup pada template delivery.
@@ -196,7 +286,11 @@ async function buildOrderEmailContent(
     }
   | { ok: false; code: string }
 > {
-  const order = await loadOrder(database, orderId);
+  const order =
+    (await loadOrder(database, orderId)) ??
+    (kind === "payment_failed"
+      ? await loadOrderGroupForPaymentFailed(database, orderId)
+      : null);
   if (!order || !order.contactEmail) {
     return { ok: false, code: "ORDER_DATA_UNAVAILABLE" };
   }

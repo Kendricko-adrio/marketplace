@@ -45,10 +45,41 @@ const ORDER_STATUS_LABELS: Record<string, string> = {
   pending_payment: "Menunggu pembayaran",
   processing: "Pesanan diproses",
   ready_for_pickup: "Siap diambil",
+  partially_completed: "Sebagian selesai",
+  paid_blocked: "Menunggu verifikasi",
   completed: "Pesanan selesai",
   cancelled: "Pesanan dibatalkan",
   failed_payment: "Pembayaran gagal",
 };
+
+interface OrderBranchDetail {
+  orderId: string;
+  branchId: string | null;
+  branch: OrderDetail["branch"];
+  status: string;
+  fulfillmentMethod: string;
+  fulfillmentBlockedReason: string | null;
+  pickupCode: string | null;
+  pickupDate: string | null;
+  pickupTime: string | null;
+  subtotal: string;
+  shippingCost: string;
+  discount: string;
+  total: string;
+  deliverySnapshot: OrderDetail["deliverySnapshot"];
+  items: OrderDetail["items"];
+  shipment: OrderDetail["shipment"];
+}
+
+type MultiBranchOrderDetail = OrderDetail & {
+  branches?: OrderBranchDetail[];
+};
+
+function resolveOrderStatusTone(status: string): StatusTone {
+  if (status === "partially_completed") return "info";
+  if (status === "paid_blocked") return "progress";
+  return getStatusTone("order", status);
+}
 
 const UNKNOWN_STATUS_LABEL = "Status pesanan belum tersedia";
 
@@ -114,7 +145,7 @@ export default function OrderDetailPage() {
   const router = useRouter();
   const orderId = params.id as string;
 
-  const [order, setOrder] = useState<OrderDetail | null>(null);
+  const [order, setOrder] = useState<MultiBranchOrderDetail | null>(null);
   const [initialLoading, setInitialLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -284,9 +315,15 @@ export default function OrderDetailPage() {
 
   const knownStatus = Boolean(ORDER_STATUS_LABELS[order.status]);
   const statusLabel = ORDER_STATUS_LABELS[order.status] ?? UNKNOWN_STATUS_LABEL;
-  const statusToneKey: StatusTone = getStatusTone("order", order.status);
+  const statusToneKey: StatusTone = resolveOrderStatusTone(order.status);
+  const isMultiBranch =
+    Array.isArray(order.branches) && order.branches.length >= 2;
   const isBlocked =
-    order.paymentStatus === "paid" && Boolean(order.fulfillmentBlockedReason);
+    order.paymentStatus === "paid" &&
+    (order.status === "paid_blocked" ||
+      Boolean(order.fulfillmentBlockedReason) ||
+      (isMultiBranch &&
+        order.branches!.some((b) => Boolean(b.fulfillmentBlockedReason))));
   const isFailedPayment = order.status === "failed_payment";
   const isCancelled = order.status === "cancelled";
   const isPickup = order.fulfillmentMethod !== "delivery";
@@ -609,11 +646,192 @@ export default function OrderDetailPage() {
       </Card>
 
       {/*
-        Satu grid dengan urutan DOM mobile: pembayaran → pickup/alamat → barang.
-        Desktop memakai penempatan eksplisit supaya susunan multi-kolom lama
-        (barang di kiri, pickup/pembayaran di sidebar kanan) tetap sama.
+        Multi-cabang (Order Group) vs Single-cabang (legacy/1-cabang).
       */}
-      <div className="grid gap-6 lg:grid-cols-3 lg:items-start">
+      {isMultiBranch ? (
+        <div className="grid gap-6 lg:grid-cols-3 lg:items-start">
+          {/* Sidebar: Pembayaran gabungan (tampil lebih dulu di mobile saat pending_payment) */}
+          <div
+            className={
+              order.status === "pending_payment"
+                ? "order-1 lg:order-2 lg:col-start-3"
+                : "order-2 lg:col-start-3"
+            }
+          >
+            <OrderPaymentSummary
+              order={order}
+              paymentCheck={{ state: paymentCheck }}
+              onCheckPayment={() => void checkPaymentStatus()}
+              onPay={() => {
+                if (order.snapRedirectUrl) {
+                  window.location.href = order.snapRedirectUrl;
+                }
+              }}
+            />
+          </div>
+
+          {/* Kolom utama: Kartu pemenuhan per cabang */}
+          <div
+            className={
+              order.status === "pending_payment"
+                ? "order-2 lg:order-1 lg:col-span-2 space-y-6"
+                : "order-1 lg:col-span-2 space-y-6"
+            }
+          >
+            {order.branches!.map((branchItem) => {
+              const branchTitle = branchItem.branch?.name ?? "Cabang";
+              const branchMethodLabel =
+                branchItem.fulfillmentMethod === "delivery"
+                  ? "Pengiriman"
+                  : "Ambil di cabang";
+              const branchStatusLabel =
+                ORDER_STATUS_LABELS[branchItem.status] ?? UNKNOWN_STATUS_LABEL;
+              const branchTone = branchItem.fulfillmentBlockedReason
+                ? ("progress" as const)
+                : resolveOrderStatusTone(branchItem.status);
+              const isBranchPickupReady =
+                branchItem.fulfillmentMethod !== "delivery" &&
+                branchItem.status === "ready_for_pickup" &&
+                Boolean(branchItem.pickupCode);
+
+              return (
+                <Card
+                  key={branchItem.orderId}
+                  aria-label={`Pesanan cabang ${branchTitle}`}
+                >
+                  <CardHeader className="pb-3 flex flex-row flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <h2 className="text-base font-semibold leading-tight">
+                        {branchTitle}
+                      </h2>
+                      <p className="text-xs text-muted-foreground">
+                        {branchMethodLabel}
+                      </p>
+                    </div>
+                    <StatusBadge tone={branchTone}>
+                      {branchItem.fulfillmentBlockedReason
+                        ? "Sedang diverifikasi"
+                        : branchStatusLabel}
+                    </StatusBadge>
+                  </CardHeader>
+                  <CardContent className="space-y-4 text-sm">
+                    {branchItem.fulfillmentBlockedReason && (
+                      <div
+                        role="status"
+                        className={`rounded-lg border p-3 ${getStatusToneClassName("progress")}`}
+                      >
+                        Sedang diverifikasi toko — pembayaran sudah diterima.
+                      </div>
+                    )}
+
+                    {order.status !== "pending_payment" &&
+                      isBranchPickupReady && (
+                        <div className="rounded-lg border bg-muted/30 p-4 space-y-2">
+                          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                            Kode Pickup
+                          </p>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="break-all font-mono text-2xl font-bold tracking-widest text-primary">
+                              {branchItem.pickupCode}
+                            </p>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() =>
+                                copyCode(branchItem.pickupCode!, "Kode disalin")
+                              }
+                            >
+                              <Copy aria-hidden />
+                              Salin kode
+                            </Button>
+                          </div>
+                          {branchItem.branch && (
+                            <p className="text-xs text-muted-foreground">
+                              {branchItem.branch.address},{" "}
+                              {branchItem.branch.city}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                    {order.status !== "pending_payment" &&
+                      branchItem.fulfillmentMethod === "delivery" && (
+                        <OrderFulfillmentPanel
+                          shipment={branchItem.shipment}
+                          deliverySnapshot={branchItem.deliverySnapshot}
+                          showTracking={true}
+                        />
+                      )}
+
+                    <ul className="divide-y">
+                      {branchItem.items.map((item) => (
+                        <li
+                          key={item.id}
+                          className="flex gap-3 py-3 first:pt-0 last:pb-0"
+                        >
+                          <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted text-muted-foreground">
+                            {item.imageUrl ? (
+                              <Image
+                                src={item.imageUrl}
+                                alt={item.productName}
+                                width={64}
+                                height={64}
+                                className="h-full w-full object-cover"
+                              />
+                            ) : (
+                              <Package className="h-6 w-6" aria-hidden />
+                            )}
+                          </div>
+                          <div className="flex min-w-0 flex-1 justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="break-words font-medium">
+                                {item.productName}
+                              </p>
+                              {item.variantInfo && (
+                                <p className="text-xs text-muted-foreground">
+                                  {item.variantInfo}
+                                </p>
+                              )}
+                              <p className="text-xs text-muted-foreground">
+                                {item.quantity} × {formatRupiah(item.price)}
+                              </p>
+                            </div>
+                            <p className="whitespace-nowrap font-semibold">
+                              {formatRupiah(
+                                (
+                                  parseFloat(item.price) * item.quantity
+                                ).toString()
+                              )}
+                            </p>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+
+                    <div className="border-t pt-3 space-y-1 text-xs text-muted-foreground">
+                      <div className="flex justify-between">
+                        <span>Subtotal barang</span>
+                        <span className="text-foreground font-medium">
+                          {formatRupiah(branchItem.subtotal)}
+                        </span>
+                      </div>
+                      {Number(branchItem.shippingCost) > 0 && (
+                        <div className="flex justify-between">
+                          <span>Ongkos kirim cabang</span>
+                          <span className="text-foreground font-medium">
+                            {formatRupiah(branchItem.shippingCost)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        <div className="grid gap-6 lg:grid-cols-3 lg:items-start">
         <div className={`${PICKUP_COL_CLASS} ${PICKUP_ROW_CLASS[paymentRow]}`}>
           <OrderPaymentSummary
             order={order}
@@ -719,6 +937,7 @@ export default function OrderDetailPage() {
           </CardContent>
         </Card>
       </div>
+      )}
     </div>
   );
 }

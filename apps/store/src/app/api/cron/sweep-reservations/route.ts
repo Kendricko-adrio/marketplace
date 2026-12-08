@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { db } from "@/db";
+import { and, asc, eq, isNull, lt } from "drizzle-orm";
+import { db, orderGroups, orders } from "@/db";
 import { reconcileChannelStatusMirrorForSweep } from "@/lib/jubelio-channel-mirror";
 import { reconcileConfirmedSalesOrderHolds } from "@/lib/jubelio-sales-lifecycle";
 import { resumeUndispatchedCheckoutCreates } from "@/lib/checkout-recovery";
@@ -172,7 +173,36 @@ async function sweepReservations(request: NextRequest): Promise<Response> {
     //    with a fresh GET after a conflict/unknown answer, and never fails an
     //    order from a timeout, HTTP error or non-terminal status. Bounded and
     //    stable by (expires_at, id); one poison order cannot stop the batch.
-    const dueOrders = await listDuePendingPaymentOrders({ now: new Date(), limit: 50 });
+    const now = new Date();
+    const [dueGroups, dueLegacyOrders] = await Promise.all([
+      db
+        .select({ id: orderGroups.id })
+        .from(orderGroups)
+        .where(
+          and(
+            eq(orderGroups.paymentStatus, "pending"),
+            lt(orderGroups.expiresAt, now)
+          )
+        )
+        .orderBy(asc(orderGroups.expiresAt), asc(orderGroups.id))
+        .limit(50),
+      db
+        .select({ id: orders.id })
+        .from(orders)
+        .where(
+          and(
+            eq(orders.status, "pending_payment"),
+            isNull(orders.orderGroupId),
+            lt(orders.expiresAt, now)
+          )
+        )
+        .orderBy(asc(orders.expiresAt), asc(orders.id))
+        .limit(50),
+    ]);
+    const dueOrders =
+      dueGroups.length > 0 || dueLegacyOrders.length > 0
+        ? [...dueGroups, ...dueLegacyOrders]
+        : await listDuePendingPaymentOrders({ now, limit: 50 });
     scanned = dueOrders.length;
 
     for (const dueOrder of dueOrders) {

@@ -1,5 +1,11 @@
+import { eq } from "drizzle-orm";
+import { db, orderGroups, orderPaymentSessions } from "@/db";
 import { createModuleLogger } from "@/lib/logger";
-import { claimPaidOrder } from "@/lib/order-finalize";
+import {
+  claimAndFailOrderGroup,
+  claimPaidOrder,
+  claimPaidOrderGroup,
+} from "@/lib/order-finalize";
 import { settleJubelioSalesOrder } from "@/lib/jubelio-sales-settlement";
 import {
   failOrderWithEvidence,
@@ -10,7 +16,11 @@ import {
   type PendingPaymentWork,
 } from "@/features/orders/transaction-recovery-repository";
 import type { PaymentFailureAttributes } from "@/features/orders/failure-obligation-repository";
-import type { FailureEvidence, PaymentObservation } from "./payment-evidence";
+import {
+  describeFailureEvidence,
+  type FailureEvidence,
+  type PaymentObservation,
+} from "./payment-evidence";
 import { midtransPaymentClient, type PaymentGateway } from "./midtrans-payment-client";
 
 /**
@@ -98,8 +108,87 @@ export interface ReconcilePaymentDependencies {
   }) => Promise<FailureOutcome>;
 }
 
+type PendingWorkWithGroup = PendingPaymentWork & { isOrderGroup?: boolean };
+
+async function loadPendingPaymentWorkOrGroup(
+  id: string
+): Promise<PendingWorkWithGroup | null> {
+  const single = await loadPendingPaymentWork(id);
+  if (single) return single;
+
+  const [row] = await db
+    .select({
+      id: orderGroups.id,
+      paymentStatus: orderGroups.paymentStatus,
+      total: orderGroups.total,
+      expiresAt: orderGroups.expiresAt,
+      snapRedirectUrl: orderGroups.snapRedirectUrl,
+      sessionState: orderPaymentSessions.state,
+      sessionProvenance: orderPaymentSessions.provenance,
+      sessionClaimId: orderPaymentSessions.dispatchClaimId,
+    })
+    .from(orderGroups)
+    .leftJoin(
+      orderPaymentSessions,
+      eq(orderPaymentSessions.orderGroupId, orderGroups.id)
+    )
+    .where(eq(orderGroups.id, id))
+    .limit(1);
+
+  if (!row) return null;
+
+  const hasReadyRedirect =
+    typeof row.snapRedirectUrl === "string" &&
+    row.snapRedirectUrl.trim().length > 0;
+  const paymentEvidence: PendingPaymentWork["paymentEvidence"] =
+    row.sessionClaimId != null
+      ? "possibly_sent"
+      : row.sessionState === "intent"
+        ? "never_sent"
+        : row.sessionProvenance === "legacy_unknown"
+          ? "unknown"
+          : row.sessionState != null
+            ? "possibly_sent"
+            : hasReadyRedirect
+              ? "possibly_sent"
+              : "unknown";
+
+  return {
+    id: row.id,
+    status:
+      row.paymentStatus === "pending"
+        ? "pending_payment"
+        : row.paymentStatus === "paid"
+          ? "processing"
+          : "failed_payment",
+    paymentStatus: row.paymentStatus,
+    total: row.total,
+    expiresAt: row.expiresAt,
+    hasReadyRedirect,
+    paymentEvidence,
+    isOrderGroup: true,
+  };
+}
+
 /** Default paid path: existing claim guard, then the existing settlement gate. */
-async function claimAndSettle(input: PaidObservationInput) {
+async function claimAndSettle(
+  input: PaidObservationInput,
+  isOrderGroup = false
+) {
+  if (isOrderGroup) {
+    const claimed = await claimPaidOrderGroup(input.orderId, {
+      paymentType: input.paymentType ?? undefined,
+      transactionId: input.transactionId ?? undefined,
+    });
+    if (!claimed.claimed) return { claimed: false, settled: false };
+    const settlements = await Promise.allSettled(
+      claimed.childOrderIds.map((childId) => settleJubelioSalesOrder(childId))
+    );
+    const allFulfilled = settlements.every(
+      (res) => res.status === "fulfilled" && res.value.status === "fulfilled"
+    );
+    return { claimed: true, settled: allFulfilled };
+  }
   const claimed = await claimPaidOrder(input.orderId, {
     paymentType: input.paymentType ?? undefined,
     transactionId: input.transactionId ?? undefined,
@@ -107,6 +196,35 @@ async function claimAndSettle(input: PaidObservationInput) {
   if (!claimed.claimed) return { claimed: false, settled: false };
   const settlement = await settleJubelioSalesOrder(input.orderId);
   return { claimed: true, settled: settlement.status === "fulfilled" };
+}
+
+async function failOrderOrGroupWithEvidence(
+  failure: {
+    orderId: string;
+    evidence: FailureEvidence;
+    now: Date;
+    paymentAttributes?: PaymentFailureAttributes;
+  },
+  isOrderGroup = false
+): Promise<FailureOutcome> {
+  if (isOrderGroup) {
+    const reason = describeFailureEvidence(failure.evidence);
+    const res = await claimAndFailOrderGroup(
+      failure.orderId,
+      reason,
+      "expire",
+      failure.paymentAttributes
+    );
+    if (!res.claimed) {
+      return { kind: "not_eligible", status: "already_handled" };
+    }
+    return {
+      kind: "failed",
+      cancelStatus: "confirmed",
+      communicationQueued: true,
+    };
+  }
+  return failOrderWithEvidence(failure);
 }
 
 function paymentAttributesOf(observation: {
@@ -125,12 +243,20 @@ export async function reconcilePendingPayment(
 ): Promise<PaymentReconciliationResult> {
   const now = input.now ?? dependencies.clock?.now() ?? new Date();
   const gateway = dependencies.gateway ?? midtransPaymentClient;
-  const loadWork = dependencies.loadWork ?? ((orderId: string) => loadPendingPaymentWork(orderId));
-  const claimPaid = dependencies.claimPaid ?? claimAndSettle;
-  const failOrder = dependencies.failOrder ?? ((failure) => failOrderWithEvidence(failure));
+  const loadWork =
+    dependencies.loadWork ??
+    ((orderId: string) => loadPendingPaymentWorkOrGroup(orderId));
 
-  const work = await loadWork(input.orderId);
+  const work: PendingWorkWithGroup | null = await loadWork(input.orderId);
   if (!work) return { kind: "not_found" };
+  const isOrderGroup = Boolean(work.isOrderGroup);
+  const claimPaid =
+    dependencies.claimPaid ??
+    ((paidInput: PaidObservationInput) =>
+      claimAndSettle(paidInput, isOrderGroup));
+  const failOrder =
+    dependencies.failOrder ??
+    ((failure) => failOrderOrGroupWithEvidence(failure, isOrderGroup));
   if (work.paymentStatus === "paid" || work.status !== "pending_payment") {
     return { kind: "already_handled", status: work.status };
   }

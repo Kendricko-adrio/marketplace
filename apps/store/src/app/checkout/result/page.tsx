@@ -112,13 +112,25 @@ function presentOrder(order: {
   status?: unknown;
   paymentStatus?: unknown;
   fulfillmentBlockedReason?: unknown;
+  branches?: unknown;
 }): Exclude<ResultKind, "loading" | "missing" | "not-found" | "unauthorized" | "forbidden" | "error"> {
   const paymentStatus = typeof order.paymentStatus === "string" ? order.paymentStatus : "";
   const orderStatus = typeof order.status === "string" ? order.status : "";
+  const anyBranchBlocked =
+    Array.isArray(order.branches) &&
+    order.branches.some(
+      (branch) =>
+        branch != null &&
+        typeof branch === "object" &&
+        typeof (branch as { fulfillmentBlockedReason?: unknown }).fulfillmentBlockedReason === "string" &&
+        ((branch as { fulfillmentBlockedReason: string }).fulfillmentBlockedReason.length > 0)
+    );
   const blocked =
     paymentStatus === "paid" &&
-    typeof order.fulfillmentBlockedReason === "string" &&
-    order.fulfillmentBlockedReason.length > 0;
+    (orderStatus === "paid_blocked" ||
+      anyBranchBlocked ||
+      (typeof order.fulfillmentBlockedReason === "string" &&
+        order.fulfillmentBlockedReason.length > 0));
 
   // A verified payment stays verified even when the order is cancelled/blocked;
   // the lifecycle is explained separately instead of erasing the payment fact.
@@ -139,13 +151,19 @@ function ResultContent() {
   const [attempt, setAttempt] = useState(0);
   // Hasil disimpan bersama identitas permintaannya: status loading diturunkan
   // dari ketidakcocokan key, bukan di-set di dalam effect.
-  const [result, setResult] = useState<{ key: string; kind: ResultKind } | null>(null);
+  const [result, setResult] = useState<{
+    key: string;
+    kind: ResultKind;
+    multiBranch?: boolean;
+  } | null>(null);
   const requestKey = `${orderId}#${attempt}`;
   const kind: ResultKind = !orderId
     ? "missing"
     : result?.key === requestKey
       ? result.kind
       : "loading";
+  const isMultiBranch =
+    result?.key === requestKey ? Boolean(result.multiBranch) : false;
 
   useEffect(() => {
     if (!orderId) return;
@@ -154,8 +172,8 @@ function ResultContent() {
     const key = requestKey;
 
     async function check() {
-      const settle = (next: ResultKind) => {
-        if (!ignore) setResult({ key, kind: next });
+      const settle = (next: ResultKind, multiBranch = false) => {
+        if (!ignore) setResult({ key, kind: next, multiBranch });
       };
       try {
         const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
@@ -175,7 +193,10 @@ function ResultContent() {
         if (!body?.success || !data || String(data.id) !== orderId) {
           return settle("error");
         }
-        settle(presentOrder(data));
+        settle(
+          presentOrder(data),
+          Array.isArray(data.branches) && data.branches.length >= 2
+        );
       } catch {
         settle("error");
       }
@@ -210,7 +231,14 @@ function ResultContent() {
     );
   }
 
-  const copy = PRESENTATION[kind];
+  const baseCopy = PRESENTATION[kind];
+  const copy =
+    kind === "paid-blocked" && isMultiBranch
+      ? {
+          ...baseCopy,
+          title: "Pembayaran diterima, sebagian pesanan sedang diverifikasi",
+        }
+      : baseCopy;
   const Icon =
     kind === "paid"
       ? CheckCircle2

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
   AlertCircle,
@@ -48,13 +49,33 @@ import {
   type OrderDetail,
 } from "./order-summary-cards";
 
+export interface OrderGroupSibling {
+  id: string;
+  branchId: string | null;
+  branchName: string | null;
+  status: string;
+  total: string;
+}
+
+export interface OrderGroupSummary {
+  id: string;
+  total: string;
+  paymentStatus: string;
+  midtransTransactionId: string | null;
+  siblingOrders: OrderGroupSibling[];
+}
+
+type AdminOrderDetail = OrderDetail & {
+  orderGroup?: OrderGroupSummary | null;
+};
+
 export default function AdminOrderDetailPage() {
   const params = useParams();
   const router = useRouter();
   const orderId = params.id as string;
   const { hasPermission, policyStatus, refreshPolicy } = useAuth();
 
-  const [order, setOrder] = useState<OrderDetail | null>(null);
+  const [order, setOrder] = useState<AdminOrderDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [userRole, setUserRole] = useState<string>("admin");
   const [userBranchId, setUserBranchId] = useState<string | null>(null);
@@ -478,6 +499,60 @@ export default function AdminOrderDetailPage() {
           </>
         }
       />
+
+      {order.orderGroup && order.orderGroup.siblingOrders.length > 0 && (
+        <section aria-label="Transaksi Gabungan">
+          <Card>
+            <CardContent className="p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Badge variant="secondary">Transaksi Gabungan</Badge>
+                  <span className="text-xs font-mono text-muted-foreground">
+                    #{order.orderGroup.id.slice(0, 8).toUpperCase()}
+                  </span>
+                </div>
+                <div className="text-sm">
+                  <span className="text-muted-foreground">Total Bayar Midtrans: </span>
+                  <span className="font-semibold text-foreground tabular-nums">
+                    Rp {Number(order.orderGroup.total).toLocaleString("id-ID")}
+                  </span>
+                </div>
+              </div>
+              <div className="divide-y rounded-md border">
+                {order.orderGroup.siblingOrders.map((sibling) => (
+                  <div
+                    key={sibling.id}
+                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="font-medium text-foreground truncate">
+                        {sibling.branchName ?? "Cabang"}
+                      </span>
+                      <span className="text-xs font-mono text-muted-foreground">
+                        #{sibling.id.slice(0, 8).toUpperCase()}
+                      </span>
+                      <StatusBadge tone={getStatusTone("order", sibling.status)}>
+                        {getOrderStatusLabel(sibling.status)}
+                      </StatusBadge>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="font-medium tabular-nums">
+                        Rp {Number(sibling.total).toLocaleString("id-ID")}
+                      </span>
+                      <Link
+                        href={`/admin/orders/${sibling.id}`}
+                        className="text-xs font-medium text-primary underline underline-offset-4 hover:opacity-80"
+                      >
+                        Lihat detail
+                      </Link>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+        </section>
+      )}
 
       {isDeliveryOrder ? (
         <Tabs

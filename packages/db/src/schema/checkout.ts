@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { pgTable, text, timestamp, jsonb, check, uniqueIndex, index, integer, primaryKey, foreignKey, unique } from "drizzle-orm/pg-core";
 import { clients } from "./auth";
-import { orders, orderItems, addresses } from "./orders";
+import { orders, orderGroups, orderItems, addresses, type OrderGroupPricingSnapshot } from "./orders";
 import { branches } from "./branches";
 import type { JubelioSalesOrderCreateRequest } from "./jubelio-sales";
 
@@ -32,6 +32,47 @@ export interface CheckoutAttemptSnapshot {
   addressToSave: Omit<typeof addresses.$inferInsert, "id" | "userId" | "createdAt" | "updatedAt"> | null;
 }
 
+export interface CheckoutAttemptBranchSnapshot {
+  reservedBranchOrderId: string;
+  branchId: string;
+  order: CheckoutOrderDraft;
+  items: Array<Omit<typeof orderItems.$inferInsert, "orderId" | "createdAt">>;
+  cart: Array<{
+    itemId: string;
+    cartId: string;
+    variantId: string;
+    branchId: string;
+    quantity: number;
+    updatedAt: string;
+  }>;
+  createRequest: JubelioSalesOrderCreateRequest;
+}
+
+export interface CheckoutAttemptGroupDraft {
+  contactPhone: string;
+  contactEmail: string;
+  addressId: string | null;
+  subtotal: string;
+  shippingCost: string;
+  discount: string;
+  shippingBeforeSubsidy: string;
+  shippingSubsidy: string;
+  merchantFunding: string;
+  serviceFee: string;
+  ppnRate: string;
+  ppnAmount: string;
+  total: string;
+  pricingContractVersion: number;
+  pricingSnapshot: OrderGroupPricingSnapshot;
+}
+
+export interface CheckoutAttemptSnapshotV2 {
+  version: 2;
+  group: CheckoutAttemptGroupDraft;
+  branches: CheckoutAttemptBranchSnapshot[];
+  addressToSave: null;
+}
+
 export type CheckoutAttemptState =
   | "preparing" | "compensating" | "processing" | "manual_review" | "rejected" | "promoted";
 export type CheckoutFailureCode =
@@ -44,15 +85,16 @@ export type CheckoutPaymentDispatchState =
 export const checkoutAttempts = pgTable("checkout_attempt", {
   id: text("id").primaryKey(),
   clientId: text("client_id").notNull().references(() => clients.id, { onDelete: "restrict" }),
-  branchId: text("branch_id").notNull().references(() => branches.id, { onDelete: "restrict" }),
+  branchId: text("branch_id").references(() => branches.id, { onDelete: "restrict" }),
   requestKey: text("request_key").notNull(),
   fingerprint: text("fingerprint").notNull(),
   lifecycleVersion: integer("lifecycle_version").notNull().default(2),
   reservedOrderId: text("reserved_order_id").notNull(),
   orderId: text("order_id"),
+  orderGroupId: text("order_group_id").references(() => orderGroups.id, { onDelete: "restrict" }),
   state: text("state").$type<CheckoutAttemptState>().notNull().default("preparing"),
   failureCode: text("failure_code").$type<CheckoutFailureCode>(),
-  snapshot: jsonb("snapshot").$type<CheckoutAttemptSnapshot>().notNull(),
+  snapshot: jsonb("snapshot").$type<CheckoutAttemptSnapshot | CheckoutAttemptSnapshotV2>().notNull(),
   stockHoldState: text("stock_hold_state").notNull().default("held"),
   paymentState: text("payment_state").$type<CheckoutPaymentDispatchState>().notNull().default("none"),
   paymentToken: text("payment_token"),
@@ -72,18 +114,27 @@ export const checkoutAttempts = pgTable("checkout_attempt", {
     .where(sql`${t.state} NOT IN ('rejected', 'promoted')`),
   uniqueIndex("checkout_attempt_reserved_order_unique").on(t.reservedOrderId),
   uniqueIndex("checkout_attempt_order_unique").on(t.orderId),
+  uniqueIndex("checkout_attempt_order_group_unique").on(t.orderGroupId),
   unique("checkout_attempt_owner_identity_unique").on(t.id, t.clientId),
   unique("checkout_attempt_order_identity_unique").on(t.id, t.orderId),
+  unique("checkout_attempt_order_group_identity_unique").on(t.id, t.orderGroupId),
   index("checkout_attempt_recovery_idx").on(t.state, t.updatedAt),
   foreignKey({ name: "checkout_attempt_promoted_owner_fk", columns: [t.orderId, t.clientId],
     foreignColumns: [orders.id, orders.userId] }).onDelete("restrict").onUpdate("restrict"),
+  foreignKey({ name: "checkout_attempt_promoted_group_owner_fk", columns: [t.orderGroupId, t.clientId],
+    foreignColumns: [orderGroups.id, orderGroups.userId] }).onDelete("restrict").onUpdate("restrict"),
   check("checkout_attempt_key_valid", sql`${t.requestKey} ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'`),
   check("checkout_attempt_fingerprint_valid", sql`${t.fingerprint} ~ '^[a-f0-9]{64}$'`),
-  check("checkout_attempt_version_valid", sql`${t.lifecycleVersion} = 2`),
+  check("checkout_attempt_version_valid", sql`${t.lifecycleVersion} IN (2, 3)`),
+  check("checkout_attempt_branch_required_for_v2", sql`${t.lifecycleVersion} <> 2 OR ${t.branchId} IS NOT NULL`),
   check("checkout_attempt_state_valid", sql`${t.state} IN ('preparing','compensating','processing','manual_review','rejected','promoted')`),
   check("checkout_attempt_promotion_valid", sql`(
-    (${t.state} = 'promoted' AND ${t.orderId} IS NOT NULL AND ${t.orderId} = ${t.reservedOrderId} AND ${t.paymentState} = 'ready')
-    OR (${t.state} <> 'promoted' AND ${t.orderId} IS NULL)) IS TRUE`),
+    (${t.state} = 'promoted' AND ${t.paymentState} = 'ready' AND (
+      (${t.lifecycleVersion} = 2 AND ${t.orderId} IS NOT NULL AND ${t.orderId} = ${t.reservedOrderId} AND ${t.orderGroupId} IS NULL)
+      OR
+      (${t.lifecycleVersion} = 3 AND ${t.orderGroupId} IS NOT NULL AND ${t.orderGroupId} = ${t.reservedOrderId} AND ${t.orderId} IS NULL)
+    ))
+    OR (${t.state} <> 'promoted' AND ${t.orderId} IS NULL AND ${t.orderGroupId} IS NULL)) IS TRUE`),
   check("checkout_attempt_rejection_valid", sql`(
     (${t.state} = 'rejected' AND ${t.failureCode} IN ('SALES_ORDER_REJECTED','PAYMENT_INITIALIZATION_REJECTED','CHECKOUT_EXPIRED')
       AND ${t.stockHoldState} = 'released' AND ${t.paymentState} IN ('none','rejected'))
@@ -94,11 +145,16 @@ export const checkoutAttempts = pgTable("checkout_attempt", {
     AND (${t.paymentState} <> 'ready' OR (length(btrim(${t.paymentToken})) > 0 AND length(btrim(${t.paymentRedirectUrl})) > 0))
     AND (${t.paymentState} NOT IN ('dispatched_unknown','ready','manual_review') OR ${t.paymentDispatchedAt} IS NOT NULL)) IS TRUE`),
   check("checkout_attempt_snapshot_valid", sql`(jsonb_typeof(${t.snapshot}) = 'object'
-    AND ${t.snapshot}->'version' = '1'::jsonb AND jsonb_typeof(${t.snapshot}->'order') = 'object'
-    AND jsonb_typeof(${t.snapshot}->'items') = 'array' AND jsonb_array_length(${t.snapshot}->'items') > 0
-    AND jsonb_typeof(${t.snapshot}->'cart') = 'array' AND jsonb_array_length(${t.snapshot}->'cart') > 0
-    AND jsonb_typeof(${t.snapshot}->'createRequest') = 'object'
-    AND octet_length(${t.snapshot}::text) <= 262144) IS TRUE`),
+    AND octet_length(${t.snapshot}::text) <= 262144
+    AND (
+      (${t.snapshot}->'version' = '1'::jsonb AND jsonb_typeof(${t.snapshot}->'order') = 'object'
+        AND jsonb_typeof(${t.snapshot}->'items') = 'array' AND jsonb_array_length(${t.snapshot}->'items') > 0
+        AND jsonb_typeof(${t.snapshot}->'cart') = 'array' AND jsonb_array_length(${t.snapshot}->'cart') > 0
+        AND jsonb_typeof(${t.snapshot}->'createRequest') = 'object')
+      OR
+      (${t.snapshot}->'version' = '2'::jsonb AND jsonb_typeof(${t.snapshot}->'group') = 'object'
+        AND jsonb_typeof(${t.snapshot}->'branches') = 'array' AND jsonb_array_length(${t.snapshot}->'branches') > 0)
+    )) IS TRUE`),
   check("checkout_attempt_deadline_valid", sql`${t.expiresAt} > ${t.paymentStartedAt}`),
 ]);
 

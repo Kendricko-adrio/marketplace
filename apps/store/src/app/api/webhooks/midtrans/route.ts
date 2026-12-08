@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import { orders } from "@/db";
+import { orders, orderGroups } from "@/db";
 import { eq } from "drizzle-orm";
 import {
   amountsMatch,
@@ -10,8 +10,11 @@ import {
 import {
   blockOrderFulfillment,
   claimAndFailOrder,
+  claimAndFailOrderGroup,
   claimPaidOrder,
+  claimPaidOrderGroup,
   describeFailureReason,
+  processLateGroupSettlement,
   processLateSettlement,
   resolvePaymentOutcome,
   type PaymentAttributes,
@@ -61,14 +64,24 @@ async function midtransWebhook(request: NextRequest): Promise<Response> {
       `webhook received: order ${orderRef}, status ${transaction_status}, statusCode ${status_code}`
     );
 
-    // ===== Load the order =====
-    const orderRows = await db
+    // ===== Resolve Order Group first, fallback to legacy order =====
+    const [orderGroup] = await db
       .select()
-      .from(orders)
-      .where(eq(orders.id, String(order_id)))
+      .from(orderGroups)
+      .where(eq(orderGroups.id, orderRef))
       .limit(1);
 
-    if (orderRows.length === 0) {
+    const orderRows = orderGroup
+      ? []
+      : await db
+          .select()
+          .from(orders)
+          .where(eq(orders.id, orderRef))
+          .limit(1);
+
+    const order = orderRows[0] ?? null;
+
+    if (!orderGroup && !order) {
       log.error(`webhook: order ${orderRef} not found`);
       return NextResponse.json(
         { success: false, error: "Order not found" },
@@ -76,11 +89,14 @@ async function midtransWebhook(request: NextRequest): Promise<Response> {
       );
     }
 
-    const order = orderRows[0];
+    const expectedTotal = orderGroup ? orderGroup.total : order!.total;
+    const currentPaymentStatus = orderGroup
+      ? orderGroup.paymentStatus
+      : order!.paymentStatus;
 
-    if (!amountsMatch(order.total, gross_amount)) {
+    if (!amountsMatch(expectedTotal, gross_amount)) {
       log.error(
-        `webhook: order ${order.id} gross amount mismatch, expected ${order.total}, received ${gross_amount}`
+        `webhook: order ${orderRef} gross amount mismatch, expected ${expectedTotal}, received ${gross_amount}`
       );
       return NextResponse.json(
         { success: false, error: "Gross amount mismatch" },
@@ -89,10 +105,8 @@ async function midtransWebhook(request: NextRequest): Promise<Response> {
     }
 
     // ===== Idempotency: skip if already in a terminal state =====
-    // (The claim-guard inside the finalizers also enforces this, but checking
-    // here avoids a redundant Midtrans status re-verify round-trip.)
-    if (order.paymentStatus === "paid") {
-      log.info(`webhook: order ${order.id} already processed — skipping`);
+    if (currentPaymentStatus === "paid") {
+      log.info(`webhook: order ${orderRef} already processed — skipping`);
       return NextResponse.json({
         success: true,
         message: "Order already processed",
@@ -126,7 +140,7 @@ async function midtransWebhook(request: NextRequest): Promise<Response> {
           { status: 400 }
         );
       }
-      if (!amountsMatch(order.total, statusRes.gross_amount ?? "")) {
+      if (!amountsMatch(expectedTotal, statusRes.gross_amount ?? "")) {
         return NextResponse.json(
           { success: false, error: "Verified gross amount mismatch" },
           { status: 400 }
@@ -168,56 +182,96 @@ async function midtransWebhook(request: NextRequest): Promise<Response> {
     );
 
     if (outcome === "finalize") {
-      // Payment success: keep Midtrans's authoritative paid status. Fulfillment
-      // (ready_for_pickup + pickup code) happens ONLY after the Sales-Order
-      // settlement (invoice → payment) is verified; ambiguity keeps the order
-      // paid but blocked and creates a manual-review case.
-      log.info(
-        `order ${order.id}: settlement → paid claim dispatched (status ${authoritativeStatus}, paymentType ${
-          paymentAttributes.paymentType ?? "unknown"
-        })`
-      );
-      if (order.status === "failed_payment") {
-        // Late settlement: honor the confirmed-cancel rule (no new SO/invoice/
-        // payment) before running the settlement pipeline.
-        const late = await processLateSettlement(order.id, paymentAttributes);
-        log.info(`order ${order.id}: late settlement processed (outcome ${late.status})`);
-        if (late.status === "settled") {
-          await settleJubelioSalesOrder(order.id);
-        } else if (late.status === "manual_review" && late.message) {
-          await blockOrderFulfillment(order.id, late.message);
-        }
-      } else {
-        const claimed = await claimPaidOrder(order.id, paymentAttributes);
-        if (claimed.claimed) {
-          const settlement = await settleJubelioSalesOrder(order.id);
-          log.info(
-            `order ${order.id}: settlement pipeline completed (outcome ${settlement.status})`
+      if (orderGroup) {
+        log.info(
+          `orderGroup ${orderGroup.id}: settlement → paid claim dispatched (status ${authoritativeStatus}, paymentType ${
+            paymentAttributes.paymentType ?? "unknown"
+          })`
+        );
+        if (orderGroup.paymentStatus === "failed") {
+          const late = await processLateGroupSettlement(
+            orderGroup.id,
+            paymentAttributes
           );
+          log.info(
+            `orderGroup ${orderGroup.id}: late settlement processed (outcome ${late.status})`
+          );
+          if (late.settleableOrderIds.length > 0) {
+            await Promise.allSettled(
+              late.settleableOrderIds.map((childId) =>
+                settleJubelioSalesOrder(childId)
+              )
+            );
+          }
+        } else {
+          const claimed = await claimPaidOrderGroup(
+            orderGroup.id,
+            paymentAttributes
+          );
+          if (claimed.claimed) {
+            const settlements = await Promise.allSettled(
+              claimed.childOrderIds.map((childId) =>
+                settleJubelioSalesOrder(childId)
+              )
+            );
+            log.info(
+              `orderGroup ${orderGroup.id}: isolated branch settlements completed (${settlements.length} branches)`
+            );
+          }
+        }
+      } else if (order) {
+        log.info(
+          `order ${order.id}: settlement → paid claim dispatched (status ${authoritativeStatus}, paymentType ${
+            paymentAttributes.paymentType ?? "unknown"
+          })`
+        );
+        if (order.status === "failed_payment") {
+          const late = await processLateSettlement(order.id, paymentAttributes);
+          log.info(`order ${order.id}: late settlement processed (outcome ${late.status})`);
+          if (late.status === "settled") {
+            await settleJubelioSalesOrder(order.id);
+          } else if (late.status === "manual_review" && late.message) {
+            await blockOrderFulfillment(order.id, late.message);
+          }
+        } else {
+          const claimed = await claimPaidOrder(order.id, paymentAttributes);
+          if (claimed.claimed) {
+            const settlement = await settleJubelioSalesOrder(order.id);
+            log.info(
+              `order ${order.id}: settlement pipeline completed (outcome ${settlement.status})`
+            );
+          }
         }
       }
     } else if (outcome === "fail") {
       const reason =
         describeFailureReason(authoritativeStatus, authoritativeStatusMessage) ??
         "Payment failed";
-      // `reason` dapat memuat `status_message` provider: hanya status yang
-      // masuk log.
-      log.info(
-        `order ${order.id}: failure → fail dispatched (status ${authoritativeStatus})`
-      );
-      await claimAndFailOrder(
-        order.id,
-        reason,
-        authoritativeStatus,
-        paymentAttributes
-      );
+      if (orderGroup) {
+        log.info(
+          `orderGroup ${orderGroup.id}: failure → fail dispatched (status ${authoritativeStatus})`
+        );
+        await claimAndFailOrderGroup(
+          orderGroup.id,
+          reason,
+          authoritativeStatus,
+          paymentAttributes
+        );
+      } else if (order) {
+        log.info(
+          `order ${order.id}: failure → fail dispatched (status ${authoritativeStatus})`
+        );
+        await claimAndFailOrder(
+          order.id,
+          reason,
+          authoritativeStatus,
+          paymentAttributes
+        );
+      }
     }
-    // defer (pending/deny/cancel/failure) → no DB write: Snap allows the
-    // customer to retry with another method on the same order, so the order
-    // stays pending_payment until a settlement/expire webhook or the TTL sweep.
     if (outcome === "defer") {
       log.info(
-        `order ${order.id}: non-terminal status — order stays pending_payment (status ${authoritativeStatus})`
+        `order ${orderRef}: non-terminal status — stays pending_payment (status ${authoritativeStatus})`
       );
     }
 

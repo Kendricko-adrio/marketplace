@@ -9,7 +9,7 @@ import {
   pgEnum,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
-import { orders } from "./orders";
+import { orders, orderGroups } from "./orders";
 
 // =========================================================
 // ORDER COMMUNICATIONS (spec: penyelarasan status, notifikasi, dan email)
@@ -66,8 +66,9 @@ export const orderCommunicationEvents = pgTable(
   {
     id: text("id").primaryKey(),
     orderId: text("order_id")
-      .notNull()
       .references(() => orders.id, { onDelete: "cascade" }),
+    orderGroupId: text("order_group_id")
+      .references(() => orderGroups.id, { onDelete: "cascade" }),
     // Fakta immutable: jenis kejadian dan sumber buktinya.
     kind: orderCommunicationKindEnum("kind").notNull(),
     source: text("source").notNull(),
@@ -89,6 +90,18 @@ export const orderCommunicationEvents = pgTable(
       t.orderId,
       t.kind
     ),
+    uniqueIndex("order_communication_event_group_kind_unique").on(
+      t.orderGroupId,
+      t.kind
+    ),
+    check(
+      "order_communication_event_owner_exclusive",
+      sql`(${t.orderId} is not null and ${t.orderGroupId} is null) or (${t.orderId} is null and ${t.orderGroupId} is not null)`
+    ),
+    check(
+      "order_communication_event_group_kind_valid",
+      sql`${t.orderGroupId} is null or ${t.kind} = 'payment_failed'`
+    ),
     index("idx_order_communication_event_pending_effects").on(
       t.emailJobCreatedAt,
       t.notificationCreatedAt
@@ -105,8 +118,9 @@ export const orderEmailJobs = pgTable(
   {
     id: text("id").primaryKey(),
     orderId: text("order_id")
-      .notNull()
       .references(() => orders.id, { onDelete: "cascade" }),
+    orderGroupId: text("order_group_id")
+      .references(() => orderGroups.id, { onDelete: "cascade" }),
     kind: orderCommunicationKindEnum("kind").notNull(),
     eventId: text("event_id")
       .notNull()
@@ -133,6 +147,11 @@ export const orderEmailJobs = pgTable(
   },
   (t) => [
     uniqueIndex("order_email_job_order_kind_unique").on(t.orderId, t.kind),
+    uniqueIndex("order_email_job_group_kind_unique").on(t.orderGroupId, t.kind),
+    check(
+      "order_email_job_owner_exclusive",
+      sql`(${t.orderId} is not null and ${t.orderGroupId} is null) or (${t.orderId} is null and ${t.orderGroupId} is not null)`
+    ),
     index("idx_order_email_job_due").on(t.status, t.nextAttemptAt),
     index("idx_order_email_job_lease").on(t.status, t.leaseUntil),
     check(

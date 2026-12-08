@@ -32,6 +32,9 @@ import {
 import { useSession } from "@/lib/auth-client";
 import { useCart } from "@/providers/cart-provider";
 import DeliveryQuotePanel, { type DeliveryAddressPreview } from "@/components/checkout/DeliveryQuotePanel";
+import SharedDeliveryAddressSection from "@/components/checkout/SharedDeliveryAddressSection";
+import BranchCourierSelector from "@/components/checkout/BranchCourierSelector";
+import { StatusBadge } from "@marketplace/ui/src/components/ui/status-badge";
 import { CheckoutAttemptFeedback, type CheckoutCheckState } from "@/components/checkout/CheckoutAttemptFeedback";
 import { CheckoutTaxFeedback } from "@/components/checkout/CheckoutTaxFeedback";
 import type { CheckoutAttemptResult } from "@/features/checkout/checkout-attempt";
@@ -189,6 +192,23 @@ interface BranchWithHours {
   city: string;
   address: string;
   operatingHours: OperatingHours;
+}
+
+interface BranchCheckoutState {
+  fulfillmentMethod: "pickup" | "delivery";
+  pickupDate: string;
+  pickupTime: string;
+  deliveryService: DeliveryQuoteService | null;
+  deliveryPending: boolean;
+  fieldErrors: Partial<Record<"date" | "time", string>>;
+}
+
+interface CheckoutBranchGroup {
+  branchId: string;
+  branchName: string;
+  city: string;
+  items: CartItem[];
+  subtotal: number;
 }
 
 /** Error per field step 1 pickup; kunci kecil dan hanya untuk field wajib. */
@@ -478,11 +498,35 @@ export default function CheckoutPage() {
     return () => { cancelled = true; };
   }, [router, sessionPending, requestStorageKey]);
 
-  // ===== Derived: selected items & branch =====
+  // ===== Derived: selected items & branch groups =====
   const selectedItems = useMemo(() => {
     if (!cart) return [];
     return cart.items.filter((item) => selectedItemIds.has(item.id));
   }, [cart, selectedItemIds]);
+
+  const branchGroups = useMemo<CheckoutBranchGroup[]>(() => {
+    const map = new Map<string, CheckoutBranchGroup>();
+    for (const item of selectedItems) {
+      if (!item.branchId) continue;
+      const existing = map.get(item.branchId);
+      const lineTotal = parseFloat(item.variant.price) * item.quantity;
+      if (existing) {
+        existing.items.push(item);
+        existing.subtotal += lineTotal;
+      } else {
+        map.set(item.branchId, {
+          branchId: item.branchId,
+          branchName: item.branch?.name ?? item.branchId,
+          city: item.branch?.city ?? "",
+          items: [item],
+          subtotal: lineTotal,
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [selectedItems]);
+
+  const isMultiBranch = branchGroups.length > 1;
 
   const selectedBranchId = useMemo(() => {
     if (selectedItems.length === 0) return null;
@@ -492,37 +536,130 @@ export default function CheckoutPage() {
     return branchIds.size === 1 ? Array.from(branchIds)[0] : null;
   }, [selectedItems]);
 
+  const [branchesById, setBranchesById] = useState<Record<string, BranchWithHours>>({});
+  const [branchStates, setBranchStates] = useState<Record<string, BranchCheckoutState>>({});
+
+  const getBranchState = useCallback(
+    (branchId: string): BranchCheckoutState =>
+      branchStates[branchId] ?? {
+        fulfillmentMethod: "pickup",
+        pickupDate: "",
+        pickupTime: "",
+        deliveryService: null,
+        deliveryPending: false,
+        fieldErrors: {},
+      },
+    [branchStates]
+  );
+
+  const updateBranchState = useCallback(
+    (branchId: string, updater: (prev: BranchCheckoutState) => BranchCheckoutState) => {
+      setBranchStates((prev) => {
+        const current = prev[branchId] ?? {
+          fulfillmentMethod: "pickup",
+          pickupDate: "",
+          pickupTime: "",
+          deliveryService: null,
+          deliveryPending: false,
+          fieldErrors: {},
+        };
+        return { ...prev, [branchId]: updater(current) };
+      });
+    },
+    []
+  );
+
+  const anyMultiDelivery = useMemo(
+    () =>
+      isMultiBranch &&
+      branchGroups.some(
+        (g) => getBranchState(g.branchId).fulfillmentMethod === "delivery"
+      ),
+    [isMultiBranch, branchGroups, getBranchState]
+  );
+
+  const multiTotalShipping = useMemo(
+    () =>
+      branchGroups.reduce((sum, g) => {
+        const st = getBranchState(g.branchId);
+        return st.fulfillmentMethod === "delivery" && st.deliveryService
+          ? sum + Number(st.deliveryService.shippingCost)
+          : sum;
+      }, 0),
+    [branchGroups, getBranchState]
+  );
+
+  const multiNotReadyCount = useMemo(() => {
+    if (!isMultiBranch) return 0;
+    return branchGroups.filter((g) => {
+      const st = getBranchState(g.branchId);
+      if (st.fulfillmentMethod === "delivery") {
+        return st.deliveryPending || !st.deliveryService;
+      }
+      return !st.pickupDate || !st.pickupTime;
+    }).length;
+  }, [isMultiBranch, branchGroups, getBranchState]);
+
+  const multiDeliveryPending = useMemo(
+    () =>
+      isMultiBranch &&
+      branchGroups.some((g) => {
+        const st = getBranchState(g.branchId);
+        return st.fulfillmentMethod === "delivery" && st.deliveryPending;
+      }),
+    [isMultiBranch, branchGroups, getBranchState]
+  );
+
   // Feedback submit utama harus ditemukan juga oleh pengguna keyboard/screen
   // reader: pindahkan fokus ke pesan yang baru muncul, bukan ke toast.
   useEffect(() => {
     if (submitError) submitErrorRef.current?.focus();
   }, [submitError]);
 
-  // Fetch full branch details (with operating hours) once the selected
-  // items are loaded. The cart page already enforces single-branch selection.
+  // Fetch full branch details (with operating hours) for all selected branches.
   useEffect(() => {
-    if (!selectedBranchId) {
+    const ids = branchGroups.map((g) => g.branchId);
+    if (ids.length === 0) {
       setBranch(null);
+      setBranchesById({});
       return;
     }
     let cancelled = false;
     (async () => {
-      const branchRes = await fetch(`/api/branches/${selectedBranchId}`);
-      const branchData = await branchRes.json();
-      if (!cancelled && branchData.success) {
-        setBranch(branchData.data);
+      const entries = await Promise.all(
+        ids.map(async (id) => {
+          const branchRes = await fetch(`/api/branches/${id}`);
+          const branchData = await branchRes.json();
+          return branchData.success ? ([id, branchData.data as BranchWithHours] as const) : null;
+        })
+      );
+      if (cancelled) return;
+      const nextMap: Record<string, BranchWithHours> = {};
+      for (const entry of entries) {
+        if (entry) nextMap[entry[0]] = entry[1];
       }
+      setBranchesById(nextMap);
+      setBranch(selectedBranchId ? (nextMap[selectedBranchId] ?? null) : null);
     })();
     return () => {
       cancelled = true;
     };
-  }, [selectedBranchId]);
+  }, [branchGroups, selectedBranchId]);
 
   // Coupon publik pickup — read-only discovery for the picker. A capacity race
   // is still re-checked at place-order; this call never reserves anything.
   // Pilihan yang hilang/tidak eligible TIDAK dihapus: ia menjadi state gugur
   // dengan alasan aman (ticket 08) agar tidak ada diskon palsu yang dipertahankan.
-  const promoContextKey = JSON.stringify([selectedItems, fulfillmentMethod, deliveryService, deliveryAddressId, phone, email, pickupDate, pickupTime]);
+  const promoContextKey = JSON.stringify([
+    selectedItems,
+    isMultiBranch ? branchStates : fulfillmentMethod,
+    isMultiBranch ? multiTotalShipping : deliveryService,
+    deliveryAddressId,
+    phone,
+    email,
+    pickupDate,
+    pickupTime,
+  ]);
   const promoContextRef = useRef(promoContextKey);
   const loadPromos = useCallback(async (page = 1) => {
     if (cart?.pricingContractVersion !== 1 || selectedItems.length === 0) return;
@@ -531,13 +668,27 @@ export default function CheckoutPage() {
     const active = selectedOfferIdRef.current;
     setPromoLoading(true);
     setPromoError(null);
+    const effectiveFulfillment = isMultiBranch
+      ? anyMultiDelivery
+        ? "delivery"
+        : "pickup"
+      : fulfillmentMethod;
+    const effectiveShipping = isMultiBranch
+      ? anyMultiDelivery && multiTotalShipping > 0
+        ? String(multiTotalShipping)
+        : undefined
+      : fulfillmentMethod === "delivery" && deliveryService
+        ? String(deliveryService.shippingCost)
+        : undefined;
     try {
       const response = await fetch("/api/discounts/available", {
         method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store",
         body: JSON.stringify({
-          page, selectedItemIds: selectedItems.map(item => item.id), fulfillmentMethod,
+          page,
+          selectedItemIds: selectedItems.map(item => item.id),
+          fulfillmentMethod: effectiveFulfillment,
           ...(active ? { selectedOfferId: active } : {}),
-          ...(fulfillmentMethod === "delivery" && deliveryService ? { shippingBeforeSubsidy: deliveryService.shippingCost } : {}),
+          ...(effectiveShipping ? { shippingBeforeSubsidy: effectiveShipping } : {}),
         }),
       });
       const result = await response.json();
@@ -566,7 +717,7 @@ export default function CheckoutPage() {
     } finally {
       if (generation === promoListGeneration.current) setPromoLoading(false);
     }
-  }, [fulfillmentMethod, deliveryService, cart?.pricingContractVersion, selectedItems]);
+  }, [fulfillmentMethod, deliveryService, cart?.pricingContractVersion, selectedItems, isMultiBranch, anyMultiDelivery, multiTotalShipping]);
 
   useLayoutEffect(() => {
     if (promoContextRef.current === promoContextKey) return;
@@ -678,18 +829,38 @@ export default function CheckoutPage() {
     [selectedItems]
   );
   const fallbackPricing = useMemo<CheckoutPricing>(
-    () => fulfillmentMethod === "delivery" && deliveryService ? deliveryService.pricing : calculateOrderPricing({
+    () => {
+      if (isMultiBranch) {
+        return calculateOrderPricing({
+          subtotal,
+          shippingCost: multiTotalShipping,
+          fulfillmentMethod: anyMultiDelivery ? "delivery" : "pickup",
+          ppnRatePercent: cart?.ppnRatePercent ?? 0,
+        });
+      }
+      return fulfillmentMethod === "delivery" && deliveryService
+        ? deliveryService.pricing
+        : calculateOrderPricing({
+            subtotal,
+            // Delivery taxes the quoted ongkir (rates, never final_rates); the
+            // pickup flow keeps the historical goods-only PPN.
+            shippingCost:
+              fulfillmentMethod === "delivery" && deliveryService
+                ? deliveryService.shippingCost
+                : 0,
+            fulfillmentMethod,
+            ppnRatePercent: cart?.ppnRatePercent ?? 0,
+          });
+    },
+    [
+      isMultiBranch,
       subtotal,
-      // Delivery taxes the quoted ongkir (rates, never final_rates); the
-      // pickup flow keeps the historical goods-only PPN.
-      shippingCost:
-        fulfillmentMethod === "delivery" && deliveryService
-          ? deliveryService.shippingCost
-          : 0,
+      multiTotalShipping,
+      anyMultiDelivery,
       fulfillmentMethod,
-      ppnRatePercent: cart?.ppnRatePercent ?? 0,
-    }),
-    [subtotal, fulfillmentMethod, deliveryService, cart?.ppnRatePercent]
+      deliveryService,
+      cart?.ppnRatePercent,
+    ]
   );
   // Promo yang gugur tidak boleh terus menampilkan total berdiskon: breakdown
   // kembali ke harga dasar + invalidation notice sampai customer memilih ulang
@@ -751,6 +922,52 @@ export default function CheckoutPage() {
   // created. The existing pickup endpoint retains its name for compatibility;
   // delivery never sends slots.
   const handleNextFromFulfillment = async () => {
+    if (isMultiBranch) {
+      if (multiDeliveryPending || deliveryAddressPending || multiNotReadyCount > 0) {
+        return;
+      }
+      if (anyMultiDelivery && !deliveryAddressId) {
+        return;
+      }
+      const generation = ++pickupValidationGeneration.current;
+      for (const group of branchGroups) {
+        const st = getBranchState(group.branchId);
+        if (st.fulfillmentMethod !== "pickup") continue;
+        try {
+          const res = await fetch("/api/checkout/validate-step-2", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              branchId: group.branchId,
+              pickupDate: st.pickupDate,
+              pickupTime: st.pickupTime,
+            }),
+          });
+          const data = await res.json();
+          if (generation !== pickupValidationGeneration.current) return;
+          if (!data.success) {
+            const mapped = mapPickupSlotError(data.error);
+            updateBranchState(group.branchId, (prev) => ({
+              ...prev,
+              fieldErrors: { [mapped.field]: mapped.message },
+            }));
+            return;
+          }
+        } catch {
+          if (generation !== pickupValidationGeneration.current) return;
+          updateBranchState(group.branchId, (prev) => ({
+            ...prev,
+            fieldErrors: {
+              time: "Slot pickup belum dapat diverifikasi. Coba lagi.",
+            },
+          }));
+          return;
+        }
+      }
+      if (!validateContact()) return;
+      await goToPayment();
+      return;
+    }
     if (fulfillmentMethod === "delivery") {
       if (deliveryPending || deliveryAddressPending || !deliveryService) return;
       // Delivery memakai email akun + telepon penerima alamat; tidak ada
@@ -815,6 +1032,30 @@ export default function CheckoutPage() {
   };
 
   function currentIntent(): Record<string, unknown> {
+    if (isMultiBranch) {
+      return {
+        phone: phone.trim(),
+        email: email.trim(),
+        ...(anyMultiDelivery && deliveryAddressId
+          ? { addressId: deliveryAddressId }
+          : {}),
+        branches: branchGroups.map((group) => {
+          const st = getBranchState(group.branchId);
+          return {
+            branchId: group.branchId,
+            selectedItemIds: group.items.map((item) => item.id),
+            fulfillmentMethod: st.fulfillmentMethod,
+            ...(st.fulfillmentMethod === "pickup"
+              ? { pickupDate: st.pickupDate, pickupTime: st.pickupTime }
+              : {
+                  courierId: st.deliveryService?.courierId,
+                  serviceId: st.deliveryService?.serviceId,
+                }),
+          };
+        }),
+        promoSelection: requestPromoSelection(),
+      };
+    }
     return fulfillmentMethod === "delivery" && deliveryService ? {
       itemIds: selectedItems.map((item) => item.id),
       contactPhone: (deliveryAddressPreview?.phone ?? phone).trim(),
@@ -1693,6 +1934,243 @@ export default function CheckoutPage() {
                   </div>
                 </div>
 
+                {isMultiBranch ? (
+                  <div className="space-y-6 mb-6">
+                    {anyMultiDelivery && (
+                      <SharedDeliveryAddressSection
+                        addressId={deliveryAddressId}
+                        onAddressChange={setDeliveryAddressId}
+                        onAddressSelected={setDeliveryAddressPreview}
+                        onAddressPendingChange={setDeliveryAddressPending}
+                      />
+                    )}
+                    {branchGroups.map((group) => {
+                      const st = getBranchState(group.branchId);
+                      const bInfo = branchesById[group.branchId];
+                      const bSelectedDate = st.pickupDate
+                        ? (() => {
+                            const [y, mo, d] = st.pickupDate.split("-").map(Number);
+                            return new Date(y, mo - 1, d);
+                          })()
+                        : null;
+                      const bDayHours =
+                        bInfo && bSelectedDate
+                          ? getDayHours(bInfo.operatingHours, bSelectedDate)
+                          : null;
+                      const bTimeSlots = generateTimeSlots(bDayHours);
+                      const isReady =
+                        st.fulfillmentMethod === "delivery"
+                          ? Boolean(st.deliveryService) && !st.deliveryPending
+                          : Boolean(st.pickupDate && st.pickupTime);
+                      const readinessLabel = isReady
+                        ? "Siap"
+                        : st.fulfillmentMethod === "delivery"
+                          ? "Perlu pilih kurir"
+                          : "Perlu pilih jadwal";
+
+                      return (
+                        <section
+                          key={group.branchId}
+                          aria-label={`Pengiriman ${group.branchName}`}
+                          className="rounded-lg border p-4 sm:p-5 space-y-4"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+                              <div className="min-w-0">
+                                <div className="font-semibold break-words">
+                                  {group.branchName}
+                                  {group.city ? ` · ${group.city}` : ""}
+                                </div>
+                                <div className="text-xs text-muted-foreground">
+                                  {group.items.length} barang · Rp{" "}
+                                  {group.subtotal.toLocaleString("id-ID")}
+                                </div>
+                              </div>
+                            </div>
+                            <StatusBadge tone={isReady ? "success" : "progress"}>
+                              {readinessLabel}
+                            </StatusBadge>
+                          </div>
+
+                          <div className="rounded-md bg-muted/30 p-3 space-y-1.5">
+                            {group.items.map((item) => (
+                              <div
+                                key={item.id}
+                                className="flex flex-wrap justify-between gap-x-3 text-sm"
+                              >
+                                <span className="text-muted-foreground line-clamp-1 pr-2">
+                                  {item.product.name} ×{item.quantity}
+                                </span>
+                                <span className="shrink-0 tabular-nums">
+                                  Rp{" "}
+                                  {(
+                                    parseFloat(item.variant.price) * item.quantity
+                                  ).toLocaleString("id-ID")}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+
+                          <div className="grid gap-3 sm:grid-cols-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateBranchState(group.branchId, (prev) => ({
+                                  ...prev,
+                                  fulfillmentMethod: "pickup",
+                                  deliveryService: null,
+                                  deliveryPending: false,
+                                }))
+                              }
+                              className={`rounded-lg border p-3.5 text-left transition-colors ${
+                                st.fulfillmentMethod === "pickup"
+                                  ? "border-primary bg-primary/5"
+                                  : "hover:bg-muted/40"
+                              }`}
+                            >
+                              <span className="block text-sm font-medium">
+                                Ambil di cabang
+                              </span>
+                              <span className="mt-0.5 block text-xs text-muted-foreground">
+                                Gratis (Pickup)
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateBranchState(group.branchId, (prev) => ({
+                                  ...prev,
+                                  fulfillmentMethod: "delivery",
+                                  fieldErrors: {},
+                                }))
+                              }
+                              className={`rounded-lg border p-3.5 text-left transition-colors ${
+                                st.fulfillmentMethod === "delivery"
+                                  ? "border-primary bg-primary/5"
+                                  : "hover:bg-muted/40"
+                              }`}
+                            >
+                              <span className="block text-sm font-medium">
+                                Kirim ke alamat
+                              </span>
+                              <span className="mt-0.5 block text-xs text-muted-foreground">
+                                Pilih kurir dari {group.branchName}
+                              </span>
+                            </button>
+                          </div>
+
+                          {st.fulfillmentMethod === "pickup" ? (
+                            <div className="space-y-3">
+                              {bInfo?.address && (
+                                <p className="text-xs text-muted-foreground">
+                                  Alamat cabang: {bInfo.address}
+                                  {bInfo.city ? `, ${bInfo.city}` : ""}
+                                </p>
+                              )}
+                              <div className="grid gap-3 sm:grid-cols-2">
+                                <div>
+                                  <Label
+                                    htmlFor={`pickupDate-${group.branchId}`}
+                                    className="mb-1.5 flex items-center gap-1.5 text-xs"
+                                  >
+                                    <Calendar className="h-3.5 w-3.5" /> Tanggal Pickup *
+                                  </Label>
+                                  <Input
+                                    id={`pickupDate-${group.branchId}`}
+                                    type="date"
+                                    min={todayStr}
+                                    value={st.pickupDate}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      updateBranchState(group.branchId, (prev) => ({
+                                        ...prev,
+                                        pickupDate: val,
+                                        pickupTime: "",
+                                        fieldErrors: {},
+                                      }));
+                                    }}
+                                  />
+                                  {st.pickupDate && !bDayHours && bInfo && (
+                                    <p className="mt-1 text-xs text-destructive">
+                                      Cabang tutup pada tanggal ini.
+                                    </p>
+                                  )}
+                                  {st.fieldErrors.date && (
+                                    <p className="mt-1 text-xs text-destructive">
+                                      {st.fieldErrors.date}
+                                    </p>
+                                  )}
+                                </div>
+                                <div>
+                                  <Label
+                                    htmlFor={`pickupTime-${group.branchId}`}
+                                    className="mb-1.5 flex items-center gap-1.5 text-xs"
+                                  >
+                                    <Clock className="h-3.5 w-3.5" /> Jam Pickup *
+                                  </Label>
+                                  <Select
+                                    value={st.pickupTime}
+                                    disabled={!st.pickupDate || bTimeSlots.length === 0}
+                                    onValueChange={(val) =>
+                                      updateBranchState(group.branchId, (prev) => ({
+                                        ...prev,
+                                        pickupTime: val,
+                                        fieldErrors: {},
+                                      }))
+                                    }
+                                  >
+                                    <SelectTrigger id={`pickupTime-${group.branchId}`}>
+                                      <SelectValue placeholder="Pilih jam pickup" />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                      {bTimeSlots.map((slot) => (
+                                        <SelectItem key={slot} value={slot}>
+                                          {slot}
+                                        </SelectItem>
+                                      ))}
+                                    </SelectContent>
+                                  </Select>
+                                  {st.fieldErrors.time && (
+                                    <p className="mt-1 text-xs text-destructive">
+                                      {st.fieldErrors.time}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          ) : (
+                            <BranchCourierSelector
+                              branchId={group.branchId}
+                              branchName={group.branchName}
+                              itemIds={group.items.map((i) => i.id)}
+                              itemsKey={group.items
+                                .map(
+                                  (i) =>
+                                    `${i.id}:${i.quantity}:${i.variant.price}:${i.branchId ?? ""}`
+                                )
+                                .join("|")}
+                              addressId={deliveryAddressId}
+                              onServiceChange={(svc) =>
+                                updateBranchState(group.branchId, (prev) => ({
+                                  ...prev,
+                                  deliveryService: svc,
+                                }))
+                              }
+                              onPendingChange={(pending) =>
+                                updateBranchState(group.branchId, (prev) => ({
+                                  ...prev,
+                                  deliveryPending: pending,
+                                }))
+                              }
+                            />
+                          )}
+                        </section>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <>
                 {/* Fulfillment method */}
                 {legacyPendingBody && (
                   <div
@@ -1938,6 +2416,8 @@ export default function CheckoutPage() {
                 </div>
                   </>
                 )}
+                  </>
+                )}
 
                 {/* Kontak pemesan tinggal di langkah ini: pickup diisi di sini,
                     delivery memakai email akun + telepon penerima alamat. */}
@@ -1951,7 +2431,7 @@ export default function CheckoutPage() {
                     </p>
                   </div>
 
-                  {fulfillmentMethod === "pickup" ? (
+                  {(isMultiBranch || fulfillmentMethod === "pickup") ? (
                     <div className="grid gap-4 sm:grid-cols-2">
                       <div>
                         <Label htmlFor="phone" className="mb-1.5 block">Nomor Telepon *</Label>
@@ -2058,7 +2538,7 @@ export default function CheckoutPage() {
                     <p className="text-sm text-destructive">{contactError}</p>
                   )}
 
-                  {fulfillmentMethod === "pickup" && canFillFromProfile && (
+                  {(isMultiBranch || fulfillmentMethod === "pickup") && canFillFromProfile && (
                     <Button
                       variant="outline"
                       size="sm"
@@ -2080,14 +2560,24 @@ export default function CheckoutPage() {
                   />
                 ) : null}
 
-                <div className="mt-6 flex justify-end">
+                <div className="mt-6 flex flex-col items-end gap-2">
+                  {isMultiBranch && multiNotReadyCount > 0 && (
+                    <p className="text-xs text-muted-foreground">
+                      Lengkapi pilihan pengiriman pada {multiNotReadyCount} cabang untuk melanjutkan.
+                    </p>
+                  )}
                   <Button
                     onClick={() => void handleNextFromFulfillment()}
                     className="gap-2"
                     disabled={
                       reviewing ||
-                      (fulfillmentMethod === "delivery" &&
-                        (deliveryPending || deliveryAddressPending || !deliveryService))
+                      (isMultiBranch
+                        ? multiDeliveryPending ||
+                          deliveryAddressPending ||
+                          multiNotReadyCount > 0 ||
+                          (anyMultiDelivery && !deliveryAddressId)
+                        : fulfillmentMethod === "delivery" &&
+                          (deliveryPending || deliveryAddressPending || !deliveryService))
                     }
                   >
                     {reviewing ? (
@@ -2096,7 +2586,8 @@ export default function CheckoutPage() {
                       </>
                     ) : (
                       <>
-                        Lanjut <ArrowRight className="h-4 w-4" />
+                        {isMultiBranch ? "Lanjut ke Pembayaran" : "Lanjut"}{" "}
+                        <ArrowRight className="h-4 w-4" />
                       </>
                     )}
                   </Button>
@@ -2133,6 +2624,80 @@ export default function CheckoutPage() {
                 </p>
 
                 {/* Order summary */}
+                {isMultiBranch ? (
+                  <div className="space-y-4 mb-6">
+                    <h3 className="font-semibold">Ringkasan Pesanan per Cabang</h3>
+                    {appliedPromo && (
+                      <div className="rounded-lg border border-primary/20 bg-primary/5 p-3 text-sm">
+                        Promo dipakai: <span className="font-medium">{appliedPromo.name}</span> · potongan Rp{" "}
+                        {Number(appliedPromo.benefitAmount).toLocaleString("id-ID")}
+                      </div>
+                    )}
+                    {branchGroups.map((group) => {
+                      const st = getBranchState(group.branchId);
+                      return (
+                        <section
+                          key={group.branchId}
+                          aria-label={`Ringkasan ${group.branchName}`}
+                          className="rounded-lg border p-4 space-y-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
+                            <span className="font-semibold text-sm">
+                              {group.branchName}
+                              {group.city ? ` · ${group.city}` : ""}
+                            </span>
+                            <span className="text-xs text-muted-foreground">
+                              {st.fulfillmentMethod === "delivery"
+                                ? `Kirim ke alamat · ${st.deliveryService?.name ?? "-"}`
+                                : `Ambil di cabang · ${formatDateLabel(st.pickupDate)} ${st.pickupTime}`}
+                            </span>
+                          </div>
+                          <div className="space-y-2">
+                            {group.items.map((item) => (
+                              <div
+                                key={item.id}
+                                className="flex flex-wrap items-center justify-between gap-x-3 text-sm"
+                              >
+                                <span className="text-muted-foreground">
+                                  {item.product.name} ×{item.quantity}
+                                </span>
+                                <span className="font-medium tabular-nums">
+                                  Rp{" "}
+                                  {(
+                                    parseFloat(item.variant.price) * item.quantity
+                                  ).toLocaleString("id-ID")}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                          <div className="flex flex-wrap justify-between gap-x-3 border-t pt-2 text-xs text-muted-foreground">
+                            <span>Subtotal cabang: Rp {group.subtotal.toLocaleString("id-ID")}</span>
+                            <span>
+                              Ongkir:{" "}
+                              {st.fulfillmentMethod === "delivery" && st.deliveryService
+                                ? `Rp ${Number(st.deliveryService.shippingCost).toLocaleString("id-ID")}`
+                                : "Gratis"}
+                            </span>
+                          </div>
+                        </section>
+                      );
+                    })}
+                    {anyMultiDelivery && deliveryAddressPreview && (
+                      <section className="rounded-lg border p-4 space-y-1 break-words text-sm leading-relaxed">
+                        <p className="text-xs font-medium text-muted-foreground">
+                          Alamat Pengiriman
+                        </p>
+                        <p className="font-medium">{deliveryAddressPreview.recipientName}</p>
+                        <p>{deliveryAddressPreview.phone}</p>
+                        <p>{deliveryAddressPreview.fullAddress}</p>
+                        <p className="text-muted-foreground">
+                          Kode pos {deliveryAddressPreview.postalCode}
+                        </p>
+                      </section>
+                    )}
+                  </div>
+                ) : (
+                  <>
                 <div className="space-y-3 mb-6">
                   <h3 className="font-semibold">Ringkasan Pesanan</h3>
                   {appliedPromo && (
@@ -2212,6 +2777,8 @@ export default function CheckoutPage() {
                     </div>
                   </dl>
                 </section>
+                  </>
+                )}
 
                 <section className="mb-6 rounded-lg border p-4 sm:p-5">
                   <h3 className="mb-4 font-semibold">Kontak Pemesan</h3>
@@ -2293,7 +2860,15 @@ export default function CheckoutPage() {
                   )}
                   <div className="flex flex-wrap justify-between gap-x-3 text-sm">
                     <span className="text-muted-foreground">Ongkos Kirim</span>
-                    {fulfillmentMethod === "delivery" && deliveryService ? (
+                    {isMultiBranch ? (
+                      anyMultiDelivery ? (
+                        <span className="shrink-0">
+                          Rp {Number(pricing.shippingBeforeSubsidy ?? multiTotalShipping).toLocaleString("id-ID")}
+                        </span>
+                      ) : (
+                        <span className="min-w-0 break-words">Gratis (Pickup)</span>
+                      )
+                    ) : fulfillmentMethod === "delivery" && deliveryService ? (
                       <span className="shrink-0">
                         Rp {Number(pricing.shippingBeforeSubsidy ?? deliveryService.shippingCost).toLocaleString("id-ID")}
                       </span>

@@ -444,7 +444,7 @@ describe("readAvailableOffers — discovery dan reason", () => {
     expect(first.pageSize).toBe(10);
     expect(first.items.length).toBeLessThanOrEqual(10);
     const lambda = first.items.find(o => o.name === "Lambda");
-    expect(lambda).toMatchObject({ benefitAmount: "31250", estimatedSavings: "34687", estimatedTotal: "242813" });
+    expect(lambda).toMatchObject({ benefitAmount: "31250", estimatedSavings: "31250", estimatedTotal: "218750" });
     const last = await readAvailablePromoPage({ ...input, page: 999, selectedOfferId: lambda!.offerId }, db!);
     expect(last.page).toBe(Math.max(1, last.totalPages));
     expect(last.selectedOffer).toMatchObject({ offerId: lambda!.offerId, eligible: true });
@@ -468,7 +468,7 @@ describe("readAvailableOffers — discovery dan reason", () => {
     const input = { clientId: clientVerified, selectedItemIds: selected, now: NOW,
       fulfillment: { fulfillmentMethod: "pickup" as const }, page: 1, selectedOfferId: `${PREFIX}-pagination-26` };
     const first = await readAvailablePromoPage(input, db!);
-    expect(first.items[0]).toMatchObject({ name: "ZZ pagination best", estimatedTotal: "222000", recommended: true });
+    expect(first.items[0]).toMatchObject({ name: "ZZ pagination best", estimatedTotal: "200000", recommended: true });
     const second = await readAvailablePromoPage({ ...input, page: 2 }, db!);
     expect(second.items).toHaveLength(10);
     expect(second.items.some(o => first.items.some(f => f.offerId === o.offerId))).toBe(false);

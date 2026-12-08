@@ -184,9 +184,19 @@ export async function recordJubelioSalesIntent(
     })
     // One operation per (order, type): a replayed intent record must never
     // create a second write path for the same order.
-    .onConflictDoNothing({
-      target: [identity.column, jubelioSalesOperations.type],
-    })
+    .onConflictDoNothing(
+      identity.owner.kind === "attempt"
+        ? {
+            target: [
+              jubelioSalesOperations.checkoutAttemptId,
+              jubelioSalesOperations.type,
+            ],
+            where: isNull(jubelioSalesOperations.reservedOrderId),
+          }
+        : {
+            target: [identity.column, jubelioSalesOperations.type],
+          }
+    )
     .returning();
 
   if (inserted.length > 0) {

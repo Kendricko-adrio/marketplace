@@ -73,11 +73,30 @@ export async function recoverCheckoutAttempts(
       }
       // Never-sent SO intent: safe to claim and dispatch once, no payment yet.
       if (attempt.state === "preparing" && attempt.paymentState === "none" && attempt.stockHoldState === "held") {
-        const create = await getJubelioSalesOperation(db, { owner: { kind: "attempt", attemptId: attempt.id }, type: "create" });
-        if (create?.status === "intent" && create.dispatchedAt == null && create.salesOrderId == null) {
-          await dispatchNeverSentCreate(attempt.id, attempt.snapshot.createRequest);
-          summary.held++;
-          continue;
+        if (attempt.snapshot.version === 2) {
+          const ops = await db.select().from(jubelioSalesOperations).where(and(
+            eq(jubelioSalesOperations.checkoutAttemptId, attempt.id),
+            eq(jubelioSalesOperations.type, "create"),
+          ));
+          let dispatchedAny = false;
+          for (const bSnap of attempt.snapshot.branches) {
+            const op = ops.find((row) => row.reservedOrderId === bSnap.reservedBranchOrderId);
+            if (op?.status === "intent" && op.dispatchedAt == null && op.salesOrderId == null) {
+              await dispatchNeverSentCreate(attempt.id, bSnap.createRequest);
+              dispatchedAny = true;
+            }
+          }
+          if (dispatchedAny) {
+            summary.held++;
+            continue;
+          }
+        } else {
+          const create = await getJubelioSalesOperation(db, { owner: { kind: "attempt", attemptId: attempt.id }, type: "create" });
+          if (create?.status === "intent" && create.dispatchedAt == null && create.salesOrderId == null) {
+            await dispatchNeverSentCreate(attempt.id, attempt.snapshot.createRequest);
+            summary.held++;
+            continue;
+          }
         }
       }
       await markCheckoutAttemptForManualReview({ attemptId: attempt.id }, database);
@@ -108,6 +127,6 @@ async function dispatchNeverSentCreate(attemptId: string, create: Parameters<typ
 export async function countUnresolvedCheckoutAttempts(database: WriteDatabase = db): Promise<number> {
   const rows = await database.transaction((tx) => tx.select({ id: checkoutAttempts.id }).from(checkoutAttempts)
     .where(and(ne(checkoutAttempts.state, "promoted"), ne(checkoutAttempts.state, "rejected"),
-      isNull(checkoutAttempts.orderId))).limit(100));
+      isNull(checkoutAttempts.orderId), isNull(checkoutAttempts.orderGroupId))).limit(100));
   return rows.length;
 }

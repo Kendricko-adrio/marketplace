@@ -225,4 +225,24 @@ describe("reconcilePendingPayment", () => {
     expect(harness.expirePayment).not.toHaveBeenCalled();
     expect(result).toEqual({ kind: "already_handled", status: "processing" });
   });
+
+  it("reconciles an expired orderGroupId through failOrder once", async () => {
+    const expiredGroup = { ...expired(), reference: "group-1" };
+    const harness = deps([expiredGroup], expiredGroup);
+
+    const result = await reconcilePendingPayment(
+      { orderId: "group-1", now },
+      {
+        ...harness.dependencies,
+        loadWork: async () =>
+          ({ ...work({ id: "group-1" }), isOrderGroup: true } as PendingPaymentWork),
+      }
+    );
+
+    expect(harness.failOrder).toHaveBeenCalledTimes(1);
+    expect(harness.failOrder).toHaveBeenCalledWith(
+      expect.objectContaining({ orderId: "group-1" })
+    );
+    expect(result).toEqual({ kind: "expired" });
+  });
 });

@@ -1,5 +1,12 @@
 # Order Flow (End-to-End)
 
+> **Fase 5 — Checkout Lintas Cabang / Multi-Cabang (`order_group`).** Seluruh
+> checkout baru (baik 1 cabang maupun lintas cabang) kini memakai wrapper
+> **`order_group`** di atas tabel `orders` (**Branch Order**), sementara order
+> historis lama (`order_group_id IS NULL`) tetap terbaca dan diproses tanpa
+> regresi. Lihat bagian [Arsitektur Multi-Cabang (`order_group`)](#arsitektur-multi-cabang-order_group)
+> di bawah untuk rincian alur Fase 5.
+
 > **Sales-Order cutover (2026-09-24):** checkout, the settlement pipeline and
 > the sweep now run the Jubelio **Sales-Order** lifecycle (see
 > [`jubelio-sales-orders.md`](jubelio-sales-orders.md)). The differences vs
@@ -336,3 +343,39 @@ sweep responses also expose the request id in `x-request-id`.
   branch's order → 403; wrong code → 409.
 - **Logs**: every step above appears as JSON lines with a shared `requestId`
   (and `orderId` where bound).
+
+---
+
+## Arsitektur Multi-Cabang (`order_group`)
+
+Mulai Fase 5, tabel `orders` dipertahankan sebagai **Branch Order** (1 cabang = 1 Sales Order Jubelio = 1 Invoice Jubelio = 1 Payment Jubelio = 1 `delivery_shipment` = 1 unit kerja Admin Cabang), sementara tabel induk **`order_group`** (`packages/db/src/schema/orders.ts`) menjadi pemilik transaksi gabungan dan satu sesi pembayaran Midtrans Snap.
+
+### 1. Model Data & Kompatibilitas Legacy
+- **`order_group`**: menyimpan identitas customer, kontak, `addressId` opsional, `paymentStatus` tunggal (`pending | paid | failed`), metadata Midtrans (`snapRedirectUrl`, `midtransTransactionId`, dll.), agregat uang Rupiah utuh, `pricingSnapshot`, dan `expiresAt`. Tidak ada kolom status fulfillment tersimpan; status ringkasan diturunkan secara deterministik oleh `deriveOrderGroupStatus` (`apps/store/src/lib/order-finalize.ts`) dari `paymentStatus`, daftar status `Branch Order`, dan `anyFulfillmentBlocked`.
+- **Jalur tunggal untuk checkout baru:** seluruh checkout baru (1 cabang maupun ≥2 cabang pada `contractVersion === 1`) selalu membuat 1 `order_group` + $N$ `orders` (`order_group_id` terisi, `unique(order_group_id, branch_id)`). Order historis sebelum cutover (`order_group_id IS NULL`) tetap terbaca melalui fallback kompatibilitas.
+
+### 2. Alur `/cart` & `/checkout` Step 1–2
+- **`/cart` (`apps/store/src/app/cart/page.tsx`):** customer dapat memilih item lintas cabang (termasuk lewat **"Pilih semua"**). Validasi `POST /api/cart/validate-checkout` memeriksa seluruh cabang terpilih aktif, terhubung ke Jubelio, dan stok live per cabang paralel; bila ada penyesuaian/cabang nonaktif, dialog mengelompokkan item bermasalah per nama cabang.
+- **`/checkout` Step 1 (`apps/store/src/app/checkout/page.tsx`):**
+  - `SharedDeliveryAddressSection` muncul **di atas** daftar kartu cabang hanya bila ≥1 cabang memilih *Kirim ke alamat* (1 alamat tujuan bersama; mengubah alamat otomatis membersihkan kurir lama & me-refresh quote semua cabang *Delivery*).
+  - Setiap kartu cabang memiliki toggle independen *Ambil di cabang* vs *Kirim ke alamat*, `StatusBadge` kesiapan (`Perlu pilih kurir` / `Perlu pilih jadwal` / `Siap`), serta jadwal pickup per cabang atau `BranchCourierSelector` (`POST /api/checkout/delivery-quote` per subset `itemIds` + `branchId`).
+- **`/checkout` Step 2 & Preview (`POST /api/checkout/preview`):**
+  - Menampilkan ringkasan per cabang (barang, metode/kurir/jadwal, subtotal cabang, ongkir cabang — tanpa memecah alokasi diskon di kartu customer), 1 `PromoSelector` di level `Order Group`, dan Total Bayar Gabungan.
+  - `calculateMultiBranchPricing` (`apps/store/src/lib/multi-branch-pricing.ts`) mengevaluasi 1 promo terhadap subtotal gabungan dan mengalokasikan diskon barang (`fixed_goods`/`percentage_goods`) serta subsidi ongkir (`shipping`, otomatis `0` untuk *Pickup*) secara proporsional dengan remainder allocation deterministik dalam Rupiah utuh (`SUM(Branch Order.total) === Order Group.total`).
+
+### 3. Place Order Saga Multi-SO & 1× Midtrans Snap
+- `placeCheckoutOrder` (`apps/store/src/features/checkout/place-checkout-service.ts`) & `placeCheckout` (`apps/store/src/features/checkout/place-order-service.ts`) menahan stok lokal per cabang & 1 `discount_redemption` pada `checkout_attempt` (`lifecycleVersion = 3`, `snapshot.version = 2`).
+- $N$ Sales Order Jubelio (`type = 'create'`, masing-masing dengan `reservedOrderId` unik pada `jubelio_sales_operation`) dikirim melalui `JubelioRequestScheduler`.
+- **Midtrans Snap hanya dibuat bila seluruh $N$ SO berstatus `confirmed`**, memakai `buildPaymentItemDetails` (`branchId` unik lintas cabang) dengan `order_id = orderGroupId` dan `gross_amount = orderGroup.total`.
+- Jika ≥1 cabang `rejected`, sistem menjalankan compensating `POST /sales/orders/cancel/` untuk seluruh cabang yang sudah `confirmed`, melepas hold lokal & promo, dan menandai attempt `rejected` (atau `manual_review` bila cancel gagal/ambigu) tanpa pernah membuat sesi Midtrans. Outcome `dispatched_unknown` tidak pernah di-re-POST buta.
+- `promoteCheckoutAttempt` (`apps/store/src/features/checkout/checkout-attempt-repository.ts`) mempromosikan 1 `order_group` + $N$ `orders` + `order_item` + 1 `order_payment_session` (`orderGroupId`) + 1 `discount_redemption` (`orderGroupId`) + `order_discount_allocation` secara atomik.
+
+### 4. Webhook Settlement, `expire`, Sweep Cron & Email
+- Webhook Midtrans (`POST /api/webhooks/midtrans`), repayment (`POST /api/payments/midtrans/create`), dan sweep cron (`POST /api/cron/sweep-reservations`) me-resolve `order_id` terhadap `order_group.id` terlebih dahulu, lalu fallback ke `orders.id` legacy.
+- Pada `settlement`: `claimPaidOrderGroup` menandai `order_group` dan seluruh child `orders` menjadi `paid` + `processing` serta mengonsumsi `discount_redemption` secara atomik; selanjutnya `settleJubelioSalesOrder` berjalan independen 1:1:1 per cabang (kegagalan/ambigu pada 1 cabang hanya memberi `fulfillmentBlockedReason` pada cabang tersebut tanpa memblokir cabang lain).
+- Pada `expire`: `claimAndFailOrderGroup` menandai `order_group` dan seluruh child `orders` gagal bayar, menjalankan `failOrderWithEvidence` per cabang (cancel SO + lepas hold + `discount_redemption` → `released`), dan menerbitkan **1 event/email `payment_failed` per `orderGroupId`** pada `order_communication_event` & `order_email_job` (sedangkan email fulfillment tetap per `Branch Order`).
+
+### 5. Tampilan Hasil, Riwayat, Detail & Admin
+- **`/checkout/result`:** membaca `GET /api/orders/[id]` dan menampilkan status `paid`, `paid-blocked` (bila ≥1 cabang tertahan `fulfillmentBlockedReason` dengan pesan tidak perlu membayar ulang), `pending`, `failed`, atau `cancelled`.
+- **`/account?tab=orders` & `/account/orders/[id]`:** menampilkan 1 kartu per `Order Group` di riwayat, dan 1 halaman detail transaksi gabungan dengan kartu pemenuhan independen per cabang (Kode Pickup atau Resi/Tracking/POD) serta 1 ringkasan pembayaran/invoice gabungan.
+- **Admin (`/admin/orders/[id]`):** Admin Cabang (`own_branch`) tetap hanya melihat `Branch Order` milik `Home Branch`-nya; Admin Pusat (`all_branches`) melihat section **"Transaksi Gabungan"** beserta tautan ke `Branch Order` saudara dalam `Order Group` yang sama.

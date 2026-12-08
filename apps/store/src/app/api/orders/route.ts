@@ -2,14 +2,16 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import {
   orders,
+  orderGroups,
   orderItems,
   productVariants,
   products,
   branches,
 } from "@/db";
-import { eq, desc } from "drizzle-orm";
+import { eq, desc, inArray } from "drizzle-orm";
 import { requireOnboardedApiSession } from "@/lib/route-access";
 import { createModuleLogger, withRequestContext } from "@/lib/logger";
+import { deriveOrderGroupStatus } from "@/lib/order-finalize";
 
 /**
  * Module logger untuk route ini: dibuat sekali di module scope, sedangkan
@@ -49,54 +51,157 @@ async function listOrders(): Promise<Response> {
       .where(eq(orders.userId, session.user.id))
       .orderBy(desc(orders.createdAt));
 
-    const ordersWithItems = await Promise.all(
-      userOrders.map(async ({ order, branch }) => {
-        const items = await db
-          .select({
-            id: orderItems.id,
-            orderId: orderItems.orderId,
-            variantId: orderItems.variantId,
-            productName: orderItems.productName,
-            variantInfo: orderItems.variantInfo,
-            price: orderItems.price,
-            quantity: orderItems.quantity,
-            createdAt: orderItems.createdAt,
-            productId: productVariants.productId,
-            thumbnail: products.thumbnail,
-          })
-          .from(orderItems)
-          .innerJoin(
-            productVariants,
-            eq(orderItems.variantId, productVariants.id)
-          )
-          .innerJoin(products, eq(productVariants.productId, products.id))
-          .where(eq(orderItems.orderId, order.id));
+    if (userOrders.length === 0) {
+      log.info(`orders list served: user ${session.user.id}, entries 0`);
+      return NextResponse.json({ success: true, data: [] });
+    }
 
-        const itemsWithImages = items.map((item) => ({
-          ...item,
-          imageUrl: item.thumbnail ?? null,
-        }));
+    const orderIds = userOrders.map((row) => row.order.id);
+    const groupIds = Array.from(
+      new Set(
+        userOrders
+          .map((row) => row.order.orderGroupId)
+          .filter((id): id is string => Boolean(id))
+      )
+    );
 
+    const [allItems, groupRows] = await Promise.all([
+      db
+        .select({
+          id: orderItems.id,
+          orderId: orderItems.orderId,
+          variantId: orderItems.variantId,
+          productName: orderItems.productName,
+          variantInfo: orderItems.variantInfo,
+          price: orderItems.price,
+          quantity: orderItems.quantity,
+          createdAt: orderItems.createdAt,
+          productId: productVariants.productId,
+          thumbnail: products.thumbnail,
+        })
+        .from(orderItems)
+        .innerJoin(
+          productVariants,
+          eq(orderItems.variantId, productVariants.id)
+        )
+        .innerJoin(products, eq(productVariants.productId, products.id))
+        .where(inArray(orderItems.orderId, orderIds)),
+      groupIds.length > 0
+        ? db
+            .select()
+            .from(orderGroups)
+            .where(inArray(orderGroups.id, groupIds))
+        : Promise.resolve([]),
+    ]);
+
+    const itemsByOrderId = new Map<string, Array<(typeof allItems)[number] & { imageUrl: string | null }>>();
+    for (const item of allItems) {
+      const list = itemsByOrderId.get(item.orderId) ?? [];
+      list.push({ ...item, imageUrl: item.thumbnail ?? null });
+      itemsByOrderId.set(item.orderId, list);
+    }
+
+    const groupById = new Map(groupRows.map((g) => [g.id, g]));
+
+    // Preserve newest-first ordering while grouping orders sharing orderGroupId.
+    const groupedOrderBuckets = new Map<
+      string,
+      Array<(typeof userOrders)[number]>
+    >();
+    const orderedKeys: string[] = [];
+
+    for (const row of userOrders) {
+      const key = row.order.orderGroupId
+        ? `group:${row.order.orderGroupId}`
+        : `order:${row.order.id}`;
+      const existing = groupedOrderBuckets.get(key);
+      if (existing) {
+        existing.push(row);
+      } else {
+        groupedOrderBuckets.set(key, [row]);
+        orderedKeys.push(key);
+      }
+    }
+
+    const entries = orderedKeys.map((key) => {
+      const rows = groupedOrderBuckets.get(key)!;
+      const first = rows[0];
+      const group = first.order.orderGroupId
+        ? groupById.get(first.order.orderGroupId) ?? null
+        : null;
+
+      const branchSummaries = rows.map(({ order, branch }) => {
+        const items = itemsByOrderId.get(order.id) ?? [];
         return {
-          ...order,
-          // Ticket 07 — the internal manual/actor evidence never leaves the
-          // admin surface; the failure CODE stays (a safe customer state).
-          deliveryManualReason: undefined,
-          deliveryManualAt: undefined,
-          deliveryManualBy: undefined,
-          deliveryFailureBy: undefined,
-          branch,
-          items: itemsWithImages,
+          orderId: order.id,
+          branchId: order.branchId,
+          branchName: branch?.name ?? "Cabang",
+          city: branch?.city ?? null,
+          status: order.status,
+          fulfillmentMethod: order.fulfillmentMethod,
+          fulfillmentBlockedReason: order.fulfillmentBlockedReason,
+          itemCount: items.reduce((sum, it) => sum + it.quantity, 0),
+          total: order.total,
+          items,
         };
-      })
+      });
+
+      const flattenedItems = branchSummaries.flatMap((b) => b.items);
+
+      if (group) {
+        const derivedStatus = deriveOrderGroupStatus(
+          group.paymentStatus as "pending" | "paid" | "failed",
+          rows.map((r) => r.order.status),
+          rows.some((r) => Boolean(r.order.fulfillmentBlockedReason))
+        );
+        return {
+          id: group.id,
+          orderGroupId: group.id,
+          isOrderGroup: true,
+          userId: group.userId,
+          status: derivedStatus,
+          paymentMethod: group.paymentMethod,
+          paymentStatus: group.paymentStatus,
+          subtotal: group.subtotal,
+          shippingCost: group.shippingCost,
+          discount: group.discount,
+          serviceFee: group.serviceFee,
+          total: group.total,
+          snapRedirectUrl: group.snapRedirectUrl,
+          createdAt: group.createdAt,
+          branches: branchSummaries,
+          items: flattenedItems,
+        };
+      }
+
+      const legacy = first.order;
+      return {
+        ...legacy,
+        orderGroupId: null,
+        isOrderGroup: false,
+        deliveryManualReason: undefined,
+        deliveryManualAt: undefined,
+        deliveryManualBy: undefined,
+        deliveryFailureBy: undefined,
+        branch: first.branch,
+        branches: branchSummaries,
+        items: flattenedItems,
+      };
+    });
+
+    log.info(
+      `orders list served: user ${session.user.id}, entries ${entries.length}`
     );
 
     return NextResponse.json({
       success: true,
-      data: ordersWithItems,
+      data: entries,
     });
   } catch {
-    log.error("Daftar order gagal dimuat (outcome error)", new OrdersListLogError());
+    log.error(
+      "Daftar order gagal dimuat (outcome error)",
+      new OrdersListLogError()
+    );
     return NextResponse.json(
       { success: false, error: "Failed to fetch orders" },
       { status: 500 }

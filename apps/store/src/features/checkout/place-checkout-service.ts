@@ -3,14 +3,35 @@ import { placeDeliveryQuote } from "@/features/checkout/place-order-delivery";
 import { loadCart, loadCartItems, loadBranch, loadClientEmailVerified } from "@/features/checkout/place-order-repository";
 import { RouteLogError, classifyPlaceOrderError } from "@/features/checkout/place-order-errors";
 import { db } from "@/db";
-import { extractPlaceOrderFields } from "@/features/checkout/place-order-input";
+import { extractPlaceOrderFields, isMultiBranchPlaceOrderData, type MultiBranchPlaceOrderData } from "@/features/checkout/place-order-input";
 import { carriesManualPromoCode } from "@/lib/checkout-admission";
 import {
   buildCheckoutReviewContextFingerprint,
+  buildMultiBranchCheckoutReviewContextFingerprint,
   verifyCheckoutReviewToken,
   CheckoutReviewRequiredError,
   type CheckoutReviewVerification,
 } from "@/lib/checkout-review";
+import {
+  calculateMultiBranchPricing,
+  type MultiBranchOfferBenefitInput,
+} from "@/lib/multi-branch-pricing";
+import {
+  loadOwnedQuoteCartItems,
+  loadQuoteOriginBranch,
+  loadRevalidatedDestination,
+  loadShipmentParcelConfig,
+} from "@/lib/delivery-quote-data";
+import { QuoteDeliveryError, quoteDelivery, type DeliveryQuoteService } from "@/lib/delivery-quote";
+import { createJubelioShipmentGateway } from "@/lib/jubelio-shipment-client";
+import { buildShipmentParcel } from "@/lib/shipment-parcel";
+import { createDeliverySnapshot } from "@/lib/delivery-order";
+import {
+  evaluateSelectedManualCode,
+  evaluateSelectedPublicOffer,
+  mapOfferReasonToHttp,
+  offerReasonMessage,
+} from "@/lib/discount-selection";
 import { evaluatePromoAcknowledgements, type PromoAcknowledgements } from "@/lib/promo-replacement";
 import { pickupDateToInstant, validatePickupSlot } from "@/lib/pickup-validation";
 import { getConfigNumber, getConfigString, getPpnRatePercent, getDiscountsContractVersion } from "@/lib/config";
@@ -123,6 +144,17 @@ export async function placeCheckoutOrder({
     // Place-order baru dengan manual code juga tunduk batas kode 20/120.
     await admit(carriesManualPromoCode(input));
     reviewed = verifyCheckoutReviewToken(input.reviewToken);
+  }
+
+  if (isMultiBranchPlaceOrderData(input)) {
+    return placeMultiBranchCheckoutOrder({
+      actor,
+      input,
+      recovery,
+      contractVersion,
+      reviewed,
+      initializeCheckoutPayment,
+    });
   }
 
   const { phone, email, selectedItemIds, pickupDate, pickupTime, deliveryBody } =
@@ -418,6 +450,13 @@ export async function placeCheckoutOrder({
   const attemptIdentity = recovery.identity as { fingerprint: string; requestKey: string } | undefined;
   if (lifecycleSnapshot && attemptIdentity) {
     const snapshot = lifecycleSnapshot;
+    const orderGroupId = orderId;
+    const branchOrderId = crypto.randomUUID();
+    const branchCreateReference = `SO_CREATE:${branchOrderId}:${crypto.randomUUID()}`;
+    const branchCreateRequest = buildJubelioSalesCreateRequest({
+      selectedItems, pricingSnapshot: snapshot, branch: branch[0], sessionUserName: actor.name,
+      orderId: branchOrderId, createReference: branchCreateReference, legacyProviderTaxId,
+    });
     const snapshotItems = [...selectedItems]
       .sort((a, b) => a.variantId.localeCompare(b.variantId))
       .map((item) => {
@@ -430,42 +469,84 @@ export async function placeCheckoutOrder({
           netLineAmount: line?.netLineAmount ?? String(Number(item.variantPrice) * item.quantity),
           markdownRevisionId: line?.markdownRevisionId ?? null };
       });
+    const singleBranchDraft = {
+      branchId,
+      addressId: deliveryBody ? deliveryBody.addressId : null,
+      contactPhone: phone, contactEmail: email,
+      subtotal: pricing.subtotal, shippingCost: pricing.shippingCost, discount: pricing.discount,
+      serviceFee: pricing.serviceFee, ppnRate: pricing.ppnRatePercent, ppnAmount: pricing.ppnAmount,
+      total: pricing.total, fulfillmentMethod: isDelivery ? ("delivery" as const) : ("pickup" as const),
+      deliverySnapshot: isDelivery ? deliverySnapshot : null,
+      pickupDate: isDelivery ? null : pickupDateToInstant(pickupDate!).toISOString(),
+      pickupTime: isDelivery ? null : pickupTime!,
+      pricingContractVersion: snapshot.pricingContractVersion,
+      pricingEngineVersion: snapshot.pricingEngineVersion,
+      providerContractVersion: snapshot.providerContractVersion,
+      pricingCurrency: snapshot.currency, sourceGoodsSubtotal: snapshot.sourceGoodsSubtotal,
+      markdownTotal: snapshot.markdownTotal, netGoods: snapshot.netGoods,
+      shippingBeforeSubsidy: snapshot.shippingBeforeSubsidy,
+      shippingSubsidy: snapshot.shippingSubsidy, merchantFunding: snapshot.merchantFunding,
+      taxableBase: snapshot.taxableBase, expectedProviderPayable: snapshot.expectedProviderPayable,
+      providerQuotedShippingCost: snapshot.providerQuotedShippingCost,
+      providerBilledShippingCost: snapshot.providerBilledShippingCost,
+      pricingSnapshot: snapshot,
+    };
     try {
       const attemptResult = await placeCheckout({
-        attemptId: crypto.randomUUID(), clientId: actor.id, branchId,
+        attemptId: crypto.randomUUID(), clientId: actor.id, branchId: null, lifecycleVersion: 3,
         requestKey: attemptIdentity.requestKey, fingerprint: attemptIdentity.fingerprint,
-        reservedOrderId: orderId, paymentStartedAt, expiresAt, stockObservedAt: stockCheck.observedAt,
+        reservedOrderId: orderGroupId, paymentStartedAt, expiresAt, stockObservedAt: stockCheck.observedAt,
+        stockObservedAtByBranch: { [branchId]: stockCheck.observedAt },
         offerCandidate, now: paymentStartedAt,
         snapshot: {
-          version: 1,
-          order: {
-            branchId,
+          version: 2,
+          group: {
+            contactPhone: phone,
+            contactEmail: email,
             addressId: deliveryBody ? deliveryBody.addressId : null,
-            contactPhone: phone, contactEmail: email,
-            subtotal: pricing.subtotal, shippingCost: pricing.shippingCost, discount: pricing.discount,
-            serviceFee: pricing.serviceFee, ppnRate: pricing.ppnRatePercent, ppnAmount: pricing.ppnAmount,
-            total: pricing.total, fulfillmentMethod: isDelivery ? "delivery" : "pickup",
-            deliverySnapshot: isDelivery ? deliverySnapshot : null,
-            pickupDate: isDelivery ? null : pickupDateToInstant(pickupDate!).toISOString(),
-            pickupTime: isDelivery ? null : pickupTime!,
-            pricingContractVersion: snapshot.pricingContractVersion,
-            pricingEngineVersion: snapshot.pricingEngineVersion,
-            providerContractVersion: snapshot.providerContractVersion,
-            pricingCurrency: snapshot.currency, sourceGoodsSubtotal: snapshot.sourceGoodsSubtotal,
-            markdownTotal: snapshot.markdownTotal, netGoods: snapshot.netGoods,
+            subtotal: pricing.subtotal,
+            shippingCost: pricing.shippingCost,
+            discount: pricing.discount,
             shippingBeforeSubsidy: snapshot.shippingBeforeSubsidy,
-            shippingSubsidy: snapshot.shippingSubsidy, merchantFunding: snapshot.merchantFunding,
-            taxableBase: snapshot.taxableBase, expectedProviderPayable: snapshot.expectedProviderPayable,
-            providerQuotedShippingCost: snapshot.providerQuotedShippingCost,
-            providerBilledShippingCost: snapshot.providerBilledShippingCost,
-            pricingSnapshot: snapshot,
+            shippingSubsidy: snapshot.shippingSubsidy,
+            merchantFunding: snapshot.merchantFunding,
+            serviceFee: pricing.serviceFee,
+            ppnRate: pricing.ppnRatePercent,
+            ppnAmount: pricing.ppnAmount,
+            total: pricing.total,
+            pricingContractVersion: 1,
+            pricingSnapshot: {
+              pricingContractVersion: 1,
+              currency: "IDR",
+              subtotal: snapshot.subtotal,
+              goodsDiscount: snapshot.goodsDiscount,
+              netGoods: snapshot.netGoods,
+              shippingBeforeSubsidy: snapshot.shippingBeforeSubsidy,
+              shippingSubsidy: snapshot.shippingSubsidy,
+              shippingCost: snapshot.shippingCost,
+              ppnRatePercent: snapshot.ppnRatePercent,
+              ppnAmount: snapshot.ppnAmount,
+              total: snapshot.total,
+              branches: [{
+                branchId,
+                fulfillmentMethod: isDelivery ? "delivery" : "pickup",
+                subtotal: snapshot.subtotal,
+                goodsDiscount: snapshot.goodsDiscount,
+                shippingCost: snapshot.shippingCost,
+                ppnAmount: snapshot.ppnAmount,
+                total: snapshot.total,
+              }],
+            },
           },
-          items: snapshotItems,
-          cart: selectedItems.map((item) => ({ itemId: item.cartItemId, cartId: cart.id, variantId: item.variantId,
-            branchId: item.branchId!, quantity: item.quantity, updatedAt: item.cartItemUpdatedAt.toISOString() })),
-          createRequest,
-          // Checkout tidak pernah menulis buku alamat: field dipertahankan null
-          // agar bentuk JSON versi snapshot existing tetap terbaca (deprecated).
+          branches: [{
+            reservedBranchOrderId: branchOrderId,
+            branchId,
+            order: singleBranchDraft,
+            items: snapshotItems,
+            cart: selectedItems.map((item) => ({ itemId: item.cartItemId, cartId: cart.id, variantId: item.variantId,
+              branchId: item.branchId!, quantity: item.quantity, updatedAt: item.cartItemUpdatedAt.toISOString() })),
+            createRequest: branchCreateRequest,
+          }],
           addressToSave: null,
         },
       }, {
@@ -519,6 +600,467 @@ export async function placeCheckoutOrder({
     stockCheck,
     initializeCheckoutPayment,
   });
+}
+
+async function placeMultiBranchCheckoutOrder({
+  actor,
+  input,
+  recovery,
+  contractVersion,
+  reviewed,
+  initializeCheckoutPayment,
+}: {
+  actor: { id: string; name?: string | null };
+  input: MultiBranchPlaceOrderData;
+  recovery: CheckoutRecovery;
+  contractVersion: 0 | 1 | null;
+  reviewed: CheckoutReviewVerification | null;
+  initializeCheckoutPayment: typeof createCheckoutPayment;
+}) {
+  if (contractVersion !== 1 || !reviewed) {
+    throw new CheckoutReviewRequiredError();
+  }
+  const cartRows = await loadCart(actor.id);
+  if (cartRows.length === 0) {
+    return { kind: "rejected" as const, reason: "cart-empty" as const, data: { success: false, error: "Cart is empty" } };
+  }
+  const cart = cartRows[0];
+  const allItems = await loadCartItems(cart.id);
+  const allSelectedIds = input.branches.flatMap((b) => b.selectedItemIds);
+  const selectedItems = allItems.filter((item) => allSelectedIds.includes(item.cartItemId));
+  if (selectedItems.length !== allSelectedIds.length) {
+    return { kind: "rejected" as const, reason: "items-not-owned" as const, data: { success: false, error: "Barang keranjang tidak ditemukan." } };
+  }
+
+  let providerTax: ValidatedProviderTax;
+  try {
+    providerTax = await prepareCheckoutTax();
+  } catch (error) {
+    const decision = classifyPlaceOrderError("tax", error);
+    if (decision.kind === "tax-unavailable") {
+      return { kind: "rejected" as const, reason: "tax-unavailable" as const, data: {
+        success: false, code: "CHECKOUT_TAX_UNAVAILABLE",
+        error: "Checkout belum dapat diproses karena konfigurasi pajak belum sesuai. Silakan coba lagi nanti.",
+      } };
+    }
+    throw error;
+  }
+
+  const branchRowsById = new Map<string, Awaited<ReturnType<typeof loadBranch>>[number]>();
+  for (const branchReq of input.branches) {
+    const branchList = await loadBranch(branchReq.branchId);
+    const branchRow = branchList[0];
+    if (!branchRow || branchRow.status !== "aktif") {
+      return { kind: "rejected" as const, reason: "branch-unavailable" as const, data: { success: false, error: "Branch is no longer available" } };
+    }
+    if (branchRow.jubelioLocationId == null) {
+      return { kind: "rejected" as const, reason: "branch-unlinked" as const, data: { success: false, error: "Branch is not linked to Jubelio inventory" } };
+    }
+    branchRowsById.set(branchReq.branchId, branchRow);
+    const branchItems = selectedItems.filter((i) => branchReq.selectedItemIds.includes(i.cartItemId));
+    if (branchItems.some((i) => i.branchId !== branchReq.branchId)) {
+      return { kind: "rejected" as const, reason: "no-branch" as const, data: { success: false, error: "Selected items do not match branch" } };
+    }
+    const unmapped = branchItems.find((i) => i.jubelioItemId == null);
+    if (unmapped) {
+      return { kind: "rejected" as const, reason: "product-unlinked" as const, data: { success: false, error: `${unmapped.productName} is not linked to Jubelio inventory` } };
+    }
+    if (branchReq.fulfillmentMethod === "pickup") {
+      const slot = validatePickupSlot(branchRow.operatingHours, branchReq.pickupDate!, branchReq.pickupTime!);
+      if (!slot.ok) {
+        return { kind: "rejected" as const, reason: "pickup-slot" as const, data: { success: false, error: slot.error } };
+      }
+    }
+  }
+
+  const anyDelivery = input.branches.some((b) => b.fulfillmentMethod === "delivery");
+  const destination = anyDelivery ? await loadRevalidatedDestination(actor.id, input.addressId!) : null;
+  const parcelConfig = anyDelivery ? await loadShipmentParcelConfig() : null;
+  const gateway = anyDelivery ? createJubelioShipmentGateway() : null;
+
+  const deliveryQuoteByBranch = new Map<string, { service: DeliveryQuoteService; origin: Awaited<ReturnType<typeof loadQuoteOriginBranch>>; parcel: ReturnType<typeof buildShipmentParcel> }>();
+  if (anyDelivery && destination && parcelConfig && gateway) {
+    for (const branchReq of input.branches) {
+      if (branchReq.fulfillmentMethod !== "delivery") continue;
+      const owned = await loadOwnedQuoteCartItems(actor.id, branchReq.selectedItemIds, branchReq.branchId);
+      const origin = await loadQuoteOriginBranch(branchReq.branchId);
+      const quote = await quoteDelivery({
+        pricingContractVersion: 1,
+        branch: origin,
+        items: owned.items,
+        destination,
+        fallback: parcelConfig.fallback,
+        packagingWeight: parcelConfig.packagingWeightGrams,
+        ppnRatePercent: providerTax.ratePercent,
+      }, gateway);
+      const matched = quote.services.find((s) => s.courierId === branchReq.courierId && s.serviceId === branchReq.serviceId);
+      if (!matched) {
+        throw new QuoteDeliveryError("NO_SERVICES", "Layanan kurir tidak tersedia.");
+      }
+      const branchItems = selectedItems.filter((i) => branchReq.selectedItemIds.includes(i.cartItemId));
+      const parcel = buildShipmentParcel({
+        items: branchItems.map((item) => ({
+          itemName: `${item.productName}${[item.variantColor, item.variantSize].filter(Boolean).length ? ` ${[item.variantColor, item.variantSize].filter(Boolean).join(" / ")}` : ""}`.trim(),
+          quantity: item.quantity,
+          value: Number(item.variantPrice),
+          dimensions: item.parcelDimensions,
+        })),
+        fallback: parcelConfig.fallback,
+        packagingWeight: parcelConfig.packagingWeightGrams,
+      });
+      deliveryQuoteByBranch.set(branchReq.branchId, { service: matched, origin, parcel });
+    }
+  }
+
+  const markdownProjections = await readVariantProjections(selectedItems.map((i) => i.variantId));
+  const effectiveOf = (item: { variantId: string; variantPrice: string }) =>
+    markdownProjections.get(item.variantId)?.effectiveUnitPrice ?? item.variantPrice;
+  const markdownRevisionOf = (item: { variantId: string }) =>
+    markdownProjections.get(item.variantId)?.markdownRevisionId ?? null;
+
+  const branchPricingInputs = input.branches.map((branchReq) => {
+    const branchItems = selectedItems
+      .filter((i) => branchReq.selectedItemIds.includes(i.cartItemId))
+      .sort((a, b) => a.variantId.localeCompare(b.variantId));
+    const q = deliveryQuoteByBranch.get(branchReq.branchId);
+    const shippingBeforeSubsidy = branchReq.fulfillmentMethod === "delivery" && q
+      ? String(Math.round(Number(q.service.shippingCost)))
+      : "0";
+    return {
+      branchId: branchReq.branchId,
+      fulfillmentMethod: branchReq.fulfillmentMethod,
+      shippingBeforeSubsidy,
+      providerQuotedShippingCost: branchReq.fulfillmentMethod === "delivery" ? shippingBeforeSubsidy : null,
+      lines: branchItems.map((item) => ({
+        variantId: item.variantId,
+        quantity: item.quantity,
+        sourceUnitPrice: item.variantPrice,
+        effectiveUnitPrice: effectiveOf(item),
+        markdownRevisionId: markdownRevisionOf(item),
+      })),
+    };
+  });
+
+  const baselinePricing = calculateMultiBranchPricing({
+    branches: branchPricingInputs,
+    ppnRatePercent: providerTax.ratePercent,
+    providerTax,
+    offerBenefit: null,
+  });
+
+  let finalPricing = baselinePricing;
+  let offerCandidate: PublicOfferCandidate | null = null;
+  let promo: CheckoutReviewPromo = { kind: "none" };
+  if (input.promoSelection && input.promoSelection.kind !== "none") {
+    const [clientRow] = await loadClientEmailVerified(actor.id);
+    if (!clientRow) {
+      return { kind: "rejected" as const, reason: "account-missing" as const, data: { success: false, code: "NOT_FOUND", error: "Akun tidak ditemukan." } };
+    }
+    const deliveryMeta = anyDelivery
+      ? { fulfillmentMethod: "delivery" as const, shippingBeforeSubsidy: baselinePricing.group.shippingBeforeSubsidy }
+      : { fulfillmentMethod: "pickup" as const, shippingBeforeSubsidy: "0" };
+    const evalResult = input.promoSelection.kind === "manual"
+      ? await evaluateSelectedManualCode({
+          code: input.promoSelection.code,
+          clientId: actor.id,
+          verifiedEmail: clientRow.emailVerified,
+          subtotalAfterMarkdown: baselinePricing.group.subtotal,
+          ...deliveryMeta,
+        })
+      : await evaluateSelectedPublicOffer({
+          offerId: input.promoSelection.offerId,
+          clientId: actor.id,
+          verifiedEmail: clientRow.emailVerified,
+          subtotalAfterMarkdown: baselinePricing.group.subtotal,
+          ...deliveryMeta,
+        });
+    if (!evalResult.ok) {
+      const mapped = mapOfferReasonToHttp(evalResult.reason);
+      return { kind: "rejected" as const, reason: "promo-ineligible" as const, data: { success: false, code: mapped.code, error: offerReasonMessage(evalResult.reason) }, eligibility: mapped };
+    }
+    offerCandidate = evalResult.candidate;
+    const benefit: MultiBranchOfferBenefitInput = offerCandidate.benefit.kind === "fixed_goods"
+      ? { kind: "fixed_goods", amount: String(offerCandidate.benefit.fixedAmount) }
+      : offerCandidate.benefit.kind === "percentage_goods"
+        ? { kind: "percentage_goods", rate: String(offerCandidate.benefit.rate), capAmount: offerCandidate.benefit.capAmount === null ? null : String(offerCandidate.benefit.capAmount) }
+        : { kind: "shipping", capAmount: String(offerCandidate.benefit.capAmount) };
+    finalPricing = calculateMultiBranchPricing({
+      branches: branchPricingInputs,
+      ppnRatePercent: providerTax.ratePercent,
+      providerTax,
+      offerBenefit: benefit,
+    });
+    const benefitAmount = offerCandidate.benefit.kind === "shipping"
+      ? finalPricing.group.shippingSubsidy
+      : finalPricing.group.goodsDiscount;
+    promo = offerCandidate.activationKind === "manual_only" && offerCandidate.codeId
+      ? { kind: "manual", offerId: offerCandidate.offerId, codeId: offerCandidate.codeId, revisionId: offerCandidate.revisionId, benefitId: offerCandidate.benefitId, benefitAmount }
+      : { kind: "public", offerId: offerCandidate.offerId, revisionId: offerCandidate.revisionId, benefitId: offerCandidate.benefitId, benefitAmount };
+  }
+
+  const currentFingerprint = buildMultiBranchCheckoutReviewContextFingerprint({
+    clientId: actor.id,
+    contactPhone: input.phone,
+    contactEmail: input.email,
+    addressId: anyDelivery ? (input.addressId ?? null) : null,
+    branches: input.branches.map((b, idx) => ({
+      branchId: b.branchId,
+      fulfillmentMethod: b.fulfillmentMethod,
+      pickupDate: b.fulfillmentMethod === "pickup" ? (b.pickupDate ?? null) : null,
+      pickupTime: b.fulfillmentMethod === "pickup" ? (b.pickupTime ?? null) : null,
+      courierId: b.fulfillmentMethod === "delivery" ? (b.courierId ?? null) : null,
+      serviceId: b.fulfillmentMethod === "delivery" ? (b.serviceId ?? null) : null,
+      shippingBeforeSubsidy: finalPricing.branches[idx].snapshot.shippingBeforeSubsidy,
+    })),
+    promo,
+    pricing: {
+      subtotal: finalPricing.group.subtotal,
+      discount: finalPricing.group.goodsDiscount,
+      taxableBase: finalPricing.group.netGoods,
+      shippingBeforeSubsidy: finalPricing.group.shippingBeforeSubsidy,
+      shippingSubsidy: finalPricing.group.shippingSubsidy,
+      shippingCost: finalPricing.group.shippingCost,
+      serviceFee: "0",
+      ppnRatePercent: finalPricing.group.ppnRatePercent,
+      ppnAmount: finalPricing.group.ppnAmount,
+      total: finalPricing.group.total,
+      currency: "IDR",
+      pricingContractVersion: 1,
+      pricingEngineVersion: 1,
+      providerContractVersion: 3,
+      providerTax,
+    },
+    lines: selectedItems.map((item) => ({
+      cartItemId: item.cartItemId,
+      variantId: item.variantId,
+      branchId: item.branchId!,
+      quantity: item.quantity,
+      sourceUnitPrice: item.variantPrice,
+    })),
+  });
+  if (reviewed.fingerprint !== currentFingerprint) throw new CheckoutReviewRequiredError();
+  requirePromoAcknowledgements(reviewed, currentFingerprint, input.acknowledgements);
+
+  const stockObservedAtByBranch: Record<string, Date> = {};
+  for (const branchReq of input.branches) {
+    const branchRow = branchRowsById.get(branchReq.branchId)!;
+    const branchItems = selectedItems.filter((i) => branchReq.selectedItemIds.includes(i.cartItemId));
+    const stockCheck = await verifyAndAdjustCheckoutStock(db, cart.id, branchItems.map((item) => ({
+      cartItemId: item.cartItemId,
+      branchId: branchReq.branchId,
+      variantId: item.variantId,
+      itemId: item.jubelioItemId!,
+      locationId: branchRow.jubelioLocationId!,
+      quantity: item.quantity,
+      productName: item.productName,
+    })));
+    if (!stockCheck.ok) {
+      if (stockCheck.reason === "insufficient") {
+        return { kind: "rejected" as const, reason: "stock-adjusted" as const, data: {
+          success: false, code: "CHECKOUT_STOCK_ADJUSTED",
+          adjustments: stockCheck.adjustments,
+          error: checkoutStockAdjustmentMessage(stockCheck.adjustments),
+        } };
+      }
+      return { kind: "rejected" as const, reason: "stock-unavailable" as const, data: {
+        success: false, error: "Stok Jubelio belum dapat diverifikasi. Silakan coba beberapa saat lagi.",
+      } };
+    }
+    stockObservedAtByBranch[branchReq.branchId] = stockCheck.observedAt;
+  }
+
+  const ttlMinutes = await getConfigNumber("reservation.ttlMinutes", 15);
+  const orderGroupId = crypto.randomUUID();
+  const paymentStartedAt = new Date();
+  const expiresAt = new Date(paymentStartedAt.getTime() + ttlMinutes * 60_000);
+  const legacyProviderTaxId = Number(process.env.JUBELIO_ITEM_TAX_ID) || 1;
+  const attemptIdentity = recovery.identity as { fingerprint: string; requestKey: string };
+
+  const branchSnapshots = input.branches.map((branchReq, idx) => {
+    const branchOrderId = crypto.randomUUID();
+    const branchRow = branchRowsById.get(branchReq.branchId)!;
+    const bSnapshot = finalPricing.branches[idx].snapshot;
+    const branchItems = selectedItems
+      .filter((i) => branchReq.selectedItemIds.includes(i.cartItemId))
+      .sort((a, b) => a.variantId.localeCompare(b.variantId));
+    const createReference = `SO_CREATE:${branchOrderId}:${crypto.randomUUID()}`;
+    const createRequest = buildJubelioSalesCreateRequest({
+      selectedItems: branchItems,
+      pricingSnapshot: bSnapshot,
+      branch: branchRow,
+      sessionUserName: actor.name,
+      orderId: branchOrderId,
+      createReference,
+      legacyProviderTaxId,
+    });
+    const q = deliveryQuoteByBranch.get(branchReq.branchId);
+    const branchPricing = finalizePricingFromSnapshot(bSnapshot, null).pricing;
+    const deliverySnap = branchReq.fulfillmentMethod === "delivery" && destination && q
+      ? createDeliverySnapshot({
+          address: {
+            ...destination.canonical,
+            recipientName: destination.recipientName,
+            phone: destination.phone,
+            fullAddress: destination.fullAddress,
+          },
+          origin: {
+            branchId: branchRow.id,
+            name: q.origin.name,
+            phone: q.origin.shippingPhone,
+            address: q.origin.shippingAddress,
+            zipcode: q.origin.shippingPostalCode,
+            areaId: q.origin.shippingAreaId,
+          },
+          parcel: q.parcel,
+          service: {
+            courierId: q.service.courierId,
+            serviceId: q.service.serviceId,
+            name: q.service.name,
+            shippingCost: q.service.shippingCost,
+            ...(q.service.validEta ? { validEta: q.service.validEta } : {}),
+          },
+          pricing: branchPricing,
+        })
+      : null;
+
+    return {
+      reservedBranchOrderId: branchOrderId,
+      branchId: branchReq.branchId,
+      order: {
+        branchId: branchReq.branchId,
+        addressId: branchReq.fulfillmentMethod === "delivery" ? (input.addressId ?? null) : null,
+        contactPhone: input.phone,
+        contactEmail: input.email,
+        subtotal: bSnapshot.subtotal,
+        shippingCost: bSnapshot.shippingCost,
+        discount: bSnapshot.goodsDiscount,
+        serviceFee: bSnapshot.serviceFee,
+        ppnRate: bSnapshot.ppnRatePercent,
+        ppnAmount: bSnapshot.ppnAmount,
+        total: bSnapshot.total,
+        fulfillmentMethod: branchReq.fulfillmentMethod,
+        deliverySnapshot: deliverySnap,
+        pickupDate: branchReq.fulfillmentMethod === "pickup" ? pickupDateToInstant(branchReq.pickupDate!).toISOString() : null,
+        pickupTime: branchReq.fulfillmentMethod === "pickup" ? branchReq.pickupTime! : null,
+        pricingContractVersion: bSnapshot.pricingContractVersion,
+        pricingEngineVersion: bSnapshot.pricingEngineVersion,
+        providerContractVersion: bSnapshot.providerContractVersion,
+        pricingCurrency: bSnapshot.currency,
+        sourceGoodsSubtotal: bSnapshot.sourceGoodsSubtotal,
+        markdownTotal: bSnapshot.markdownTotal,
+        netGoods: bSnapshot.netGoods,
+        shippingBeforeSubsidy: bSnapshot.shippingBeforeSubsidy,
+        shippingSubsidy: bSnapshot.shippingSubsidy,
+        merchantFunding: bSnapshot.merchantFunding,
+        taxableBase: bSnapshot.taxableBase,
+        expectedProviderPayable: bSnapshot.expectedProviderPayable,
+        providerQuotedShippingCost: bSnapshot.providerQuotedShippingCost,
+        providerBilledShippingCost: bSnapshot.providerBilledShippingCost,
+        pricingSnapshot: bSnapshot,
+      },
+      items: branchItems.map((item) => {
+        const line = bSnapshot.lines.find((row) => row.variantId === item.variantId);
+        return {
+          id: crypto.randomUUID(),
+          variantId: item.variantId,
+          productName: item.productName,
+          variantInfo: `${item.variantColor || ""} ${item.variantSize || ""}`.trim(),
+          price: line?.effectiveUnitPrice ?? effectiveOf(item),
+          quantity: item.quantity,
+          pricingContractVersion: 1,
+          sourceUnitPrice: line?.sourceUnitPrice ?? item.variantPrice,
+          markdownAmount: line?.markdownAmount ?? "0",
+          goodsDiscountAmount: line?.goodsDiscountAmount ?? "0",
+          netLineAmount: line?.netLineAmount ?? String(Number(item.variantPrice) * item.quantity),
+          markdownRevisionId: line?.markdownRevisionId ?? null,
+        };
+      }),
+      cart: branchItems.map((item) => ({
+        itemId: item.cartItemId,
+        cartId: cart.id,
+        variantId: item.variantId,
+        branchId: item.branchId!,
+        quantity: item.quantity,
+        updatedAt: item.cartItemUpdatedAt.toISOString(),
+      })),
+      createRequest,
+    };
+  });
+
+  try {
+    const attemptResult = await placeCheckout({
+      attemptId: crypto.randomUUID(),
+      clientId: actor.id,
+      branchId: null,
+      lifecycleVersion: 3,
+      requestKey: attemptIdentity.requestKey,
+      fingerprint: attemptIdentity.fingerprint,
+      reservedOrderId: orderGroupId,
+      paymentStartedAt,
+      expiresAt,
+      stockObservedAt: stockObservedAtByBranch[input.branches[0].branchId],
+      stockObservedAtByBranch,
+      offerCandidate,
+      now: paymentStartedAt,
+      snapshot: {
+        version: 2,
+        group: {
+          contactPhone: input.phone,
+          contactEmail: input.email,
+          addressId: anyDelivery ? (input.addressId ?? null) : null,
+          subtotal: finalPricing.group.subtotal,
+          shippingCost: finalPricing.group.shippingCost,
+          discount: finalPricing.group.goodsDiscount,
+          shippingBeforeSubsidy: finalPricing.group.shippingBeforeSubsidy,
+          shippingSubsidy: finalPricing.group.shippingSubsidy,
+          merchantFunding: finalPricing.group.shippingSubsidy,
+          serviceFee: "0",
+          ppnRate: finalPricing.group.ppnRatePercent,
+          ppnAmount: finalPricing.group.ppnAmount,
+          total: finalPricing.group.total,
+          pricingContractVersion: 1,
+          pricingSnapshot: {
+            pricingContractVersion: 1,
+            currency: "IDR",
+            subtotal: finalPricing.group.subtotal,
+            goodsDiscount: finalPricing.group.goodsDiscount,
+            netGoods: finalPricing.group.netGoods,
+            shippingBeforeSubsidy: finalPricing.group.shippingBeforeSubsidy,
+            shippingSubsidy: finalPricing.group.shippingSubsidy,
+            shippingCost: finalPricing.group.shippingCost,
+            ppnRatePercent: finalPricing.group.ppnRatePercent,
+            ppnAmount: finalPricing.group.ppnAmount,
+            total: finalPricing.group.total,
+            branches: finalPricing.branches.map((b) => ({
+              branchId: b.branchId,
+              fulfillmentMethod: b.snapshot.fulfillmentMethod,
+              subtotal: b.snapshot.subtotal,
+              goodsDiscount: b.snapshot.goodsDiscount,
+              shippingCost: b.snapshot.shippingCost,
+              ppnAmount: b.snapshot.ppnAmount,
+              total: b.snapshot.total,
+            })),
+          },
+        },
+        branches: branchSnapshots,
+        addressToSave: null,
+      },
+    }, {
+      initializePayment: initializeCheckoutPayment,
+    });
+    return { kind: "attempt" as const, result: attemptResult };
+  } catch (attemptError) {
+    const decision = classifyPlaceOrderError("attempt", attemptError);
+    if (decision.kind === "attempt-reservation") {
+      const err = decision.error;
+      log.warn(`multi-branch checkout attempt rejected (code ${err.code})`);
+      return { kind: "rejected" as const, reason: "attempt-reservation" as const, data: { success: false, code: err.code, error: err.message,
+        ...(err.requestKey ? { data: { requestKey: err.requestKey } } : {}) } };
+    }
+    log.error("multi-branch checkout attempt unavailable", new RouteLogError("checkout attempt unavailable"));
+    return { kind: "rejected" as const, reason: "attempt-unavailable" as const, data: { success: false, code: "POLICY_UNAVAILABLE",
+      error: "Checkout belum dapat diselesaikan. Coba kembali dengan request yang sama." } };
+  }
 }
 
 export type PlaceCheckoutOutcome = Awaited<ReturnType<typeof placeCheckoutOrder>>;

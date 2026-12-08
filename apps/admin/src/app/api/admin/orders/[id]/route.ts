@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import {
   orders,
+  orderGroups,
   orderItems,
   branches,
   clients,
@@ -19,6 +20,7 @@ import {
   and,
   asc,
   eq,
+  ne,
 } from "drizzle-orm";
 import { createModuleLogger, withRequestContext } from "@/lib/logger";
 import { guard, crossBranchNotFound } from "@/lib/rbac/guard";
@@ -88,6 +90,7 @@ async function orderDetail(
       .select({
         order: {
           id: orders.id,
+          orderGroupId: orders.orderGroupId,
           userId: orders.userId,
           branchId: orders.branchId,
           addressId: orders.addressId,
@@ -389,6 +392,63 @@ async function orderDetail(
             : null,
         }
       : null;
+
+    // Fase 5 (AC-08) — Transaksi Gabungan hanya untuk all_branches.
+    // own_branch selalu menerima orderGroup: null (zero kebocoran data cabang lain).
+    let orderGroup: {
+      id: string;
+      total: string;
+      paymentStatus: string;
+      midtransTransactionId: string | null;
+      siblingOrders: Array<{
+        id: string;
+        branchId: string | null;
+        branchName: string | null;
+        status: string;
+        total: string;
+      }>;
+    } | null = null;
+
+    if (authorization.mode === "all" && persistedOrder.orderGroupId) {
+      const [groupRow] = await db
+        .select({
+          id: orderGroups.id,
+          total: orderGroups.total,
+          paymentStatus: orderGroups.paymentStatus,
+          midtransTransactionId: orderGroups.midtransTransactionId,
+        })
+        .from(orderGroups)
+        .where(eq(orderGroups.id, persistedOrder.orderGroupId))
+        .limit(1);
+
+      if (groupRow) {
+        const siblingOrders = await db
+          .select({
+            id: orders.id,
+            branchId: orders.branchId,
+            branchName: branches.name,
+            status: orders.status,
+            total: orders.total,
+          })
+          .from(orders)
+          .leftJoin(branches, eq(orders.branchId, branches.id))
+          .where(
+            and(
+              eq(orders.orderGroupId, persistedOrder.orderGroupId),
+              ne(orders.id, id)
+            )
+          )
+          .orderBy(asc(orders.createdAt));
+
+        if (siblingOrders.length > 0) {
+          orderGroup = {
+            ...groupRow,
+            siblingOrders,
+          };
+        }
+      }
+    }
+
     return NextResponse.json({
       success: true,
       data: {
@@ -397,6 +457,7 @@ async function orderDetail(
         branch: order[0].branch,
         shipment: shipmentRow,
         promo,
+        orderGroup,
         actor: { allowed: homeBranchMatch },
         workflow,
         bookingReviews,

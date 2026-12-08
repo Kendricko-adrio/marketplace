@@ -11,7 +11,7 @@ Status plan hanya dicatat di sini. Status ticket tetap di masing-masing ticket.
 | [Fase 2 — Operasional, Ongkir & Cabang (#1, #4, #7)](fase-2/research/operasional-dan-cabang.md) | Done (2026-12-07) | Ditutup user tanpa perubahan kode ("tidak ada yang perlu di follow up karena memang seperti itu adanya", 2026-12-07). | Non-code / operasional sesuai kondisi environment testing; tidak ada tindak lanjut kode atau UX. |
 | [Fase 3 — Onboarding `birthDate` (#6)](fase-3/research/onboarding-client.md) | Skipped / Ditutup (2026-12-07) | Ditutup user tanpa perubahan kode ("skip dan tutup saja", 2026-12-07). | Google OAuth default tidak mengirim `birthDate` (butuh *Sensitive Scope* & approval Google, dan tidak selalu tersedia); form `/onboarding` dipertahankan seperti saat ini. |
 | [Fase 4 — PPN 0% & Tampilan Harga Customer (#2)](plan/ppn-zero-dan-tampilan-harga-customer-spec.md) | Done (2026-12-07) | Disetujui user, dikerjakan oleh agent AGY `t1v` (Gemini 4 Hydrogen Medium), dan direview koordinator `t1s` (2026-12-07). | AC-1 s.d. AC-6 Verified: `verify:types:store` PASS; `lint:store` 0 errors; unit slice 36/36 PASS (`seed-system-config` 7/7 + `order-pricing` 29/29); `test:unit` 197 file (2.333 tests) non-DB PASS; `verify:batch:e2e -- e2e/store/ppn-zero-display-mock.spec.ts` 3/3 PASS. Tanpa perubahan schema DB, tanpa commit/push. |
-| [Fase 5 — Checkout Multi-Cabang (#3)](fase-5/research/multi-cabang.md) | Draft | Dipisahkan dari Fase 4 atas keputusan user (2026-12-07); belum ada alignment/spec. | Membutuhkan keputusan arsitektur (split checkout vs perbaikan UX single-branch). |
+| [Fase 5 — Checkout Multi-Cabang (#3)](fase-5/plan/checkout-multi-cabang-spec.md) | Done (2026-12-08) | Spec disetujui user (2026-12-07), breakdown 6 tiket disetujui di `fase-5/ticket/` ([map](fase-5/ticket/map.md)), seluruh tiket 01–06 `resolved`. | AC-01 s.d. AC-10 Verified: `db:reset` + `drizzle-kit push --force` + `db:seed` PASS; non-disposable DB tests 5/5 files (58/58 PASS); disposable DB tests (`marketplace_discounts_test_final`, dibersihkan setelah run) 7/7 Fase 5 files PASS (termasuk `checkout-attempt-repository.db.test.ts` 39/39 PASS); `verify:types:store` & `verify:types:admin` 0 errors; `lint:store` & `lint:admin` 0 errors; seluruh unit test non-DB PASS; `verify:batch:e2e -- e2e/store/multi-branch-checkout-mock.spec.ts e2e/admin/admin-order-group-mock.spec.ts` 7/7 PASS + cek bebas horizontal overflow desktop (`1280x800`) & mobile (`375x812`). Tanpa commit/push. |
 
 ## Artefak
 
@@ -25,11 +25,11 @@ Status plan hanya dicatat di sini. Status ticket tetap di masing-masing ticket.
 - **fase-2/** — [Operasional, Pengiriman & Cabang (#1, #4, #7)](fase-2/research/operasional-dan-cabang.md) (Done / ditutup tanpa perubahan kode 2026-12-07).
 - **fase-3/** — [Onboarding Customer (#6)](fase-3/research/onboarding-client.md) (Skipped / ditutup tanpa perubahan kode 2026-12-07).
 - **fase-4/** — [PPN 0% & Tampilan Harga Customer (#2)](fase-4/research/ppn-dan-multi-cabang.md) (spec di `plan/`).
-- **fase-5/** — [Checkout Multi-Cabang (#3)](fase-5/research/multi-cabang.md) (kesulitan tinggi; dipisah dari Fase 4).
+- **fase-5/** — [Research Arsitektur (#3)](fase-5/research/multi-cabang.md), [Research UI/UX](fase-5/research/ui-multi-cabang.md), [Spesifikasi Fase 5](fase-5/plan/checkout-multi-cabang-spec.md) (Ready, Approved 2026-12-07), dan [Implementation Map (6 Tiket)](fase-5/ticket/map.md).
 
 ### plan
 
-- [Spesifikasi Fase 4 — PPN 0% Default & Penyembunyian Baris PPN di UI Customer (#2)](plan/ppn-zero-dan-tampilan-harga-customer-spec.md) — Draft (menunggu approval user).
+- [Spesifikasi Fase 4 — PPN 0% Default & Penyembunyian Baris PPN di UI Customer (#2)](plan/ppn-zero-dan-tampilan-harga-customer-spec.md) — In Progress.
 
 ## Referensi terkait
 

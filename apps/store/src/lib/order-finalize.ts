@@ -1,10 +1,15 @@
 import { db } from "@/db";
 import {
   orders,
+  orderGroups,
   orderItems,
   branches,
   notifications,
   jubelioSalesOperations,
+  discountRedemptions,
+  discountRedemptionEvents,
+  discountOfferUsage,
+  discountClientUsage,
 } from "@/db";
 import { eq, and, inArray, sql } from "drizzle-orm";
 import { sendEmail } from "@/lib/email";
@@ -16,11 +21,13 @@ import { createModuleLogger } from "@/lib/logger";
 import { generatePickupCode } from "@/lib/pickup-code";
 import { projectOrderCommunications } from "@/features/order-communications/project-order-communications-service";
 import { recordOrderCommunicationEvent } from "@marketplace/db/src/order-communications/order-communication-repository";
+import { dispatchJubelioSalesCancel } from "@/lib/jubelio-sales-lifecycle";
 import {
   consumeReservedRedemption,
   findRedemptionForOrder,
   lockRedemptionOwners,
   recordLatePaidReview,
+  type RedemptionIdentity,
 } from "@/lib/discount-lifecycle";
 import { failOrderWithEvidence } from "@/features/orders/fail-order-service";
 import {
@@ -121,6 +128,59 @@ export function resolvePaymentOutcome(
   }
   if (transactionStatus === "expire") return "fail";
   return "defer";
+}
+
+export type OrderGroupDerivedStatus =
+  | "pending_payment"
+  | "processing"
+  | "partially_completed"
+  | "completed"
+  | "failed_payment"
+  | "cancelled"
+  | "paid_blocked";
+
+/**
+ * Menurunkan status gabungan `Order Group` secara deterministik dari
+ * `paymentStatus`, daftar status seluruh child `Branch Order`, dan flag
+ * `anyFulfillmentBlocked` (tanpa menyimpan kolom status fulfillment redundant).
+ */
+export function deriveOrderGroupStatus(
+  paymentStatus: "pending" | "paid" | "failed",
+  branchStatuses: readonly string[],
+  anyFulfillmentBlocked: boolean
+): OrderGroupDerivedStatus {
+  const allCancelled =
+    branchStatuses.length > 0 &&
+    branchStatuses.every((status) => status === "cancelled");
+
+  if (paymentStatus === "pending") {
+    return allCancelled ? "cancelled" : "pending_payment";
+  }
+
+  if (paymentStatus === "failed") {
+    return allCancelled ? "cancelled" : "failed_payment";
+  }
+
+  if (anyFulfillmentBlocked) {
+    return "paid_blocked";
+  }
+
+  if (allCancelled) {
+    return "cancelled";
+  }
+
+  if (
+    branchStatuses.length > 0 &&
+    branchStatuses.every((status) => status === "completed")
+  ) {
+    return "completed";
+  }
+
+  if (branchStatuses.some((status) => status === "completed")) {
+    return "partially_completed";
+  }
+
+  return "processing";
 }
 
 export type FinalizeResult = {
@@ -667,4 +727,569 @@ export async function claimLatePaidOrder(
     return true;
   });
   return claimed;
+}
+
+// ---------------------------------------------------------------------------
+// Order Group (multi-cabang) finalization, failure, and late settlement
+// ---------------------------------------------------------------------------
+
+type FinalizeTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function findRedemptionForOrderGroup(
+  orderGroupId: string
+): Promise<RedemptionIdentity | null> {
+  const [row] = await db
+    .select({
+      id: discountRedemptions.id,
+      offerId: discountRedemptions.offerId,
+      clientId: discountRedemptions.clientId,
+      benefitAmount: discountRedemptions.benefitAmount,
+      status: discountRedemptions.status,
+    })
+    .from(discountRedemptions)
+    .where(eq(discountRedemptions.orderGroupId, orderGroupId))
+    .limit(1);
+  return (row as RedemptionIdentity | undefined) ?? null;
+}
+
+async function releaseGroupReservedRedemption(
+  tx: FinalizeTx,
+  redemption: RedemptionIdentity,
+  source: string,
+  reason: string,
+  now: Date
+): Promise<boolean> {
+  const [updated] = await tx
+    .update(discountRedemptions)
+    .set({
+      status: "released",
+      releasedAt: now,
+      terminalReason: reason,
+      releaseSource: source,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(discountRedemptions.id, redemption.id),
+        eq(discountRedemptions.status, "reserved")
+      )
+    )
+    .returning({
+      id: discountRedemptions.id,
+      benefitAmount: discountRedemptions.benefitAmount,
+    });
+  if (!updated) return false;
+
+  await tx
+    .insert(discountRedemptionEvents)
+    .values({
+      id: crypto.randomUUID(),
+      redemptionId: updated.id,
+      eventKey: `${updated.id}:released`,
+      kind: "released",
+      previousStatus: "reserved",
+      nextStatus: "released",
+      amount: updated.benefitAmount,
+      source,
+      correlation: null,
+      reason,
+      createdAt: now,
+    })
+    .onConflictDoNothing({ target: discountRedemptionEvents.eventKey });
+
+  const amount = updated.benefitAmount;
+  await tx
+    .update(discountOfferUsage)
+    .set({
+      reservedCount: sql`${discountOfferUsage.reservedCount} - 1`,
+      reservedAmount: sql`${discountOfferUsage.reservedAmount} - ${amount}::numeric`,
+      version: sql`${discountOfferUsage.version} + 1`,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(discountOfferUsage.offerId, redemption.offerId),
+        sql`${discountOfferUsage.reservedCount} >= 1`,
+        sql`${discountOfferUsage.reservedAmount} >= ${amount}::numeric`
+      )
+    );
+
+  await tx
+    .update(discountClientUsage)
+    .set({
+      reservedCount: sql`${discountClientUsage.reservedCount} - 1`,
+      reservedAmount: sql`${discountClientUsage.reservedAmount} - ${amount}::numeric`,
+      version: sql`${discountClientUsage.version} + 1`,
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(discountClientUsage.offerId, redemption.offerId),
+        eq(discountClientUsage.clientId, redemption.clientId),
+        sql`${discountClientUsage.reservedCount} >= 1`,
+        sql`${discountClientUsage.reservedAmount} >= ${amount}::numeric`
+      )
+    );
+
+  return true;
+}
+
+export async function claimPaidOrderGroup(
+  orderGroupId: string,
+  paymentAttributes?: PaymentAttributes
+): Promise<{ claimed: boolean; childOrderIds: string[] }> {
+  const redemption = await findRedemptionForOrderGroup(orderGroupId);
+  const result = await db.transaction(async (tx) => {
+    if (redemption && redemption.status === "reserved") {
+      await lockRedemptionOwners(tx, redemption);
+    }
+    const [group] = await tx
+      .select({
+        id: orderGroups.id,
+        paymentStatus: orderGroups.paymentStatus,
+      })
+      .from(orderGroups)
+      .where(eq(orderGroups.id, orderGroupId))
+      .for("update")
+      .limit(1);
+
+    if (!group || group.paymentStatus !== "pending") {
+      log.info(
+        `OrderGroup ${orderGroupId}: paid claim lost — already handled by another path`
+      );
+      return { claimed: false, childOrderIds: [] as string[] };
+    }
+
+    const childRows = await tx
+      .select({
+        id: orders.id,
+        status: orders.status,
+      })
+      .from(orders)
+      .where(eq(orders.orderGroupId, orderGroupId))
+      .for("update");
+
+    const now = new Date();
+    const childOrderIds = childRows.map((c) => c.id);
+
+    await tx
+      .update(orderGroups)
+      .set({
+        paymentStatus: "paid",
+        ...(paymentAttributes?.paymentType
+          ? { paymentMethod: paymentAttributes.paymentType }
+          : {}),
+        ...(paymentAttributes?.transactionId
+          ? { midtransTransactionId: paymentAttributes.transactionId }
+          : {}),
+        updatedAt: now,
+      })
+      .where(eq(orderGroups.id, orderGroupId));
+
+    if (childOrderIds.length > 0) {
+      await tx
+        .update(orders)
+        .set({
+          status: "processing",
+          paymentStatus: "paid",
+          ...(paymentAttributes?.paymentType
+            ? { paymentMethod: paymentAttributes.paymentType }
+            : {}),
+          ...(paymentAttributes?.transactionId
+            ? { midtransTransactionId: paymentAttributes.transactionId }
+            : {}),
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(orders.orderGroupId, orderGroupId),
+            eq(orders.status, "pending_payment")
+          )
+        );
+    }
+
+    if (redemption) {
+      const consumed = await consumeReservedRedemption(tx, {
+        identity: redemption,
+        redemptionId: redemption.id,
+        source: "midtrans",
+        correlation: paymentAttributes?.transactionId ?? null,
+      });
+      if (!consumed && childOrderIds[0]) {
+        const reviewed = await recordLatePaidReview(tx, {
+          orderId: childOrderIds[0],
+          correlation: paymentAttributes?.transactionId ?? null,
+          reason: "Paid arrived after the Redemption was released",
+        });
+        if (reviewed) {
+          await tx
+            .update(orders)
+            .set({
+              fulfillmentBlockedReason:
+                "Paid after Redemption release; manual review required",
+              updatedAt: now,
+            })
+            .where(eq(orders.orderGroupId, orderGroupId));
+          log.warn(
+            `OrderGroup ${orderGroupId}: paid after Redemption release — late review recorded, fulfillment blocked`
+          );
+        }
+      }
+    }
+
+    return { claimed: true, childOrderIds };
+  });
+
+  if (result.claimed) {
+    log.info(
+      `OrderGroup ${orderGroupId}: paid → processing (${result.childOrderIds.length} branches awaiting Sales-Order settlement)`
+    );
+  }
+  return result;
+}
+
+export async function claimAndFailOrderGroup(
+  orderGroupId: string,
+  reason: string,
+  midtransStatus: string,
+  paymentAttributes?: PaymentAttributes
+): Promise<{ claimed: boolean; childOrderIds: string[] }> {
+  if (midtransStatus !== "expire") {
+    log.warn(
+      `OrderGroup ${orderGroupId}: status ${midtransStatus} is not durable failure evidence — group stays pending`
+    );
+    return { claimed: false, childOrderIds: [] };
+  }
+
+  const redemption = await findRedemptionForOrderGroup(orderGroupId);
+  const now = new Date();
+
+  const commit = await db.transaction(async (tx) => {
+    if (redemption && redemption.status === "reserved") {
+      await lockRedemptionOwners(tx, redemption);
+    }
+    const [group] = await tx
+      .select({
+        id: orderGroups.id,
+        paymentStatus: orderGroups.paymentStatus,
+      })
+      .from(orderGroups)
+      .where(eq(orderGroups.id, orderGroupId))
+      .for("update")
+      .limit(1);
+
+    if (!group || group.paymentStatus !== "pending") {
+      return {
+        claimed: false,
+        childOrderIds: [] as string[],
+        cancelOrderIds: [] as string[],
+      };
+    }
+
+    const childRows = await tx
+      .select({
+        id: orders.id,
+        jubelioSalesOrderId: orders.jubelioSalesOrderId,
+        orderCommunicationVersion: orders.orderCommunicationVersion,
+      })
+      .from(orders)
+      .where(eq(orders.orderGroupId, orderGroupId))
+      .for("update");
+
+    const childOrderIds = childRows.map((c) => c.id);
+
+    await tx
+      .update(orderGroups)
+      .set({
+        paymentStatus: "failed",
+        paymentFailureReason: reason,
+        midtransFailureStatus: midtransStatus,
+        ...(paymentAttributes?.paymentType
+          ? { paymentMethod: paymentAttributes.paymentType }
+          : {}),
+        ...(paymentAttributes?.transactionId
+          ? { midtransTransactionId: paymentAttributes.transactionId }
+          : {}),
+        updatedAt: now,
+      })
+      .where(eq(orderGroups.id, orderGroupId));
+
+    if (childOrderIds.length > 0) {
+      await tx
+        .update(orders)
+        .set({
+          status: "failed_payment",
+          paymentStatus: "failed",
+          paymentFailureReason: reason,
+          midtransFailureStatus: midtransStatus,
+          ...(paymentAttributes?.paymentType
+            ? { paymentMethod: paymentAttributes.paymentType }
+            : {}),
+          ...(paymentAttributes?.transactionId
+            ? { midtransTransactionId: paymentAttributes.transactionId }
+            : {}),
+          updatedAt: now,
+        })
+        .where(eq(orders.orderGroupId, orderGroupId));
+    }
+
+    if (redemption && redemption.status === "reserved") {
+      await releaseGroupReservedRedemption(
+        tx,
+        redemption,
+        "midtrans_expire",
+        reason,
+        now
+      );
+    }
+
+    const cancelOrderIds: string[] = [];
+    for (const child of childRows) {
+      if (child.jubelioSalesOrderId != null) {
+        await tx
+          .insert(jubelioSalesOperations)
+          .values({
+            id: crypto.randomUUID(),
+            orderId: child.id,
+            type: "cancel",
+            reference: `sales-cancel:${child.id}`,
+            status: "intent",
+            salesOrderId: child.jubelioSalesOrderId,
+            payload: {
+              type: "cancel",
+              cancel: { salesOrderId: child.jubelioSalesOrderId },
+            },
+            attemptCount: 0,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .onConflictDoNothing();
+        cancelOrderIds.push(child.id);
+      }
+    }
+
+    // Konsolidasi: tepat 1 event payment_failed untuk seluruh Order Group.
+    await recordOrderCommunicationEvent(tx, {
+      orderGroupId,
+      kind: "payment_failed",
+      source: "payment_failure",
+      occurredAt: null,
+      receivedAt: now,
+    });
+
+    return { claimed: true, childOrderIds, cancelOrderIds };
+  });
+
+  if (!commit.claimed) {
+    return { claimed: false, childOrderIds: [] };
+  }
+
+  for (const childId of commit.cancelOrderIds) {
+    try {
+      await dispatchJubelioSalesCancel({ orderId: childId, reason });
+    } catch (cancelError) {
+      log.error(
+        `OrderGroup ${orderGroupId}: cancel dispatch failed for child ${childId}`,
+        safeDependencyErrorLog(cancelError)
+      );
+    }
+  }
+
+  try {
+    await projectOrderCommunications({
+      limit: 1,
+      orderId: orderGroupId,
+      mirror: false,
+    });
+  } catch (commError) {
+    log.error(
+      `OrderGroup ${orderGroupId}: payment_failed communication projection failed`,
+      safeDependencyErrorLog(commError)
+    );
+  }
+
+  log.info(
+    `OrderGroup ${orderGroupId}: expired → failed_payment (${commit.childOrderIds.length} branches, 1 payment_failed event)`
+  );
+  return { claimed: true, childOrderIds: commit.childOrderIds };
+}
+
+export type LateGroupSettlementResult = {
+  status: "settled" | "manual_review" | "skipped";
+  childOrderIds: string[];
+  settleableOrderIds: string[];
+  manualReviewOrderIds: string[];
+  message?: string;
+};
+
+export async function processLateGroupSettlement(
+  orderGroupId: string,
+  paymentAttributes?: PaymentAttributes
+): Promise<LateGroupSettlementResult> {
+  const [group] = await db
+    .select({
+      id: orderGroups.id,
+      paymentStatus: orderGroups.paymentStatus,
+    })
+    .from(orderGroups)
+    .where(eq(orderGroups.id, orderGroupId))
+    .limit(1);
+
+  if (!group || group.paymentStatus !== "failed") {
+    return {
+      status: "skipped",
+      childOrderIds: [],
+      settleableOrderIds: [],
+      manualReviewOrderIds: [],
+    };
+  }
+
+  const childRows = await db
+    .select({ id: orders.id, status: orders.status })
+    .from(orders)
+    .where(eq(orders.orderGroupId, orderGroupId));
+  const childOrderIds = childRows.map((c) => c.id);
+
+  const cancelOps =
+    childOrderIds.length > 0
+      ? await db
+          .select({
+            orderId: jubelioSalesOperations.orderId,
+            status: jubelioSalesOperations.status,
+          })
+          .from(jubelioSalesOperations)
+          .where(
+            and(
+              inArray(jubelioSalesOperations.orderId, childOrderIds),
+              eq(jubelioSalesOperations.type, "cancel")
+            )
+          )
+      : [];
+
+  const cancelStartedIds = new Set(
+    cancelOps
+      .filter((op) =>
+        ["confirmed", "dispatched_unknown", "intent", "manual_review"].includes(
+          op.status
+        )
+      )
+      .map((op) => op.orderId)
+      .filter((id): id is string => Boolean(id))
+  );
+
+  const settleableOrderIds = childOrderIds.filter(
+    (id) => !cancelStartedIds.has(id)
+  );
+  const manualReviewOrderIds = childOrderIds.filter((id) =>
+    cancelStartedIds.has(id)
+  );
+  const message =
+    "Late payment arrived after the Sales-Order cancel path started; manual reconciliation required";
+
+  const redemption = await findRedemptionForOrderGroup(orderGroupId);
+  const now = new Date();
+
+  const updated = await db.transaction(async (tx) => {
+    if (redemption && redemption.status === "reserved") {
+      await lockRedemptionOwners(tx, redemption);
+    }
+    const [claimedGroup] = await tx
+      .update(orderGroups)
+      .set({
+        paymentStatus: "paid",
+        paymentFailureReason: null,
+        midtransFailureStatus: null,
+        ...(paymentAttributes?.paymentType
+          ? { paymentMethod: paymentAttributes.paymentType }
+          : {}),
+        ...(paymentAttributes?.transactionId
+          ? { midtransTransactionId: paymentAttributes.transactionId }
+          : {}),
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(orderGroups.id, orderGroupId),
+          eq(orderGroups.paymentStatus, "failed")
+        )
+      )
+      .returning({ id: orderGroups.id });
+
+    if (!claimedGroup) return false;
+
+    if (settleableOrderIds.length > 0) {
+      await tx
+        .update(orders)
+        .set({
+          status: "processing",
+          paymentStatus: "paid",
+          fulfillmentBlockedReason: null,
+          paymentFailureReason: null,
+          midtransFailureStatus: null,
+          ...(paymentAttributes?.paymentType
+            ? { paymentMethod: paymentAttributes.paymentType }
+            : {}),
+          ...(paymentAttributes?.transactionId
+            ? { midtransTransactionId: paymentAttributes.transactionId }
+            : {}),
+          updatedAt: now,
+        })
+        .where(inArray(orders.id, settleableOrderIds));
+    }
+
+    if (manualReviewOrderIds.length > 0) {
+      await tx
+        .update(orders)
+        .set({
+          status: "processing",
+          paymentStatus: "paid",
+          fulfillmentBlockedReason: message,
+          paymentFailureReason: null,
+          ...(paymentAttributes?.paymentType
+            ? { paymentMethod: paymentAttributes.paymentType }
+            : {}),
+          ...(paymentAttributes?.transactionId
+            ? { midtransTransactionId: paymentAttributes.transactionId }
+            : {}),
+          updatedAt: now,
+        })
+        .where(inArray(orders.id, manualReviewOrderIds));
+    }
+
+    if (redemption && childOrderIds[0]) {
+      const consumed = await consumeReservedRedemption(tx, {
+        identity: redemption,
+        redemptionId: redemption.id,
+        source: "midtrans",
+        correlation: paymentAttributes?.transactionId ?? null,
+        reason: message,
+      });
+      if (!consumed) {
+        await recordLatePaidReview(tx, {
+          orderId: childOrderIds[0],
+          correlation: paymentAttributes?.transactionId ?? null,
+          reason: message,
+        });
+      }
+    }
+
+    return true;
+  });
+
+  if (!updated) {
+    return {
+      status: "skipped",
+      childOrderIds: [],
+      settleableOrderIds: [],
+      manualReviewOrderIds: [],
+    };
+  }
+
+  return {
+    status: settleableOrderIds.length > 0 ? "settled" : "manual_review",
+    childOrderIds,
+    settleableOrderIds,
+    manualReviewOrderIds,
+    ...(manualReviewOrderIds.length > 0 ? { message } : {}),
+  };
 }

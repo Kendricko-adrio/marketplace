@@ -5,6 +5,7 @@ import {
   orderItems,
   jubelioSalesOperations,
   orderPaymentSessions,
+  orderGroups,
   orders,
 } from "@/db";
 import type {
@@ -309,17 +310,31 @@ export async function recordOrderPaymentOutcome(
     // Lock order FIRST, then the session child: the claim path uses the same
     // order → session order, so a concurrent claim/outcome can never deadlock.
     const [identity] = await tx
-      .select({ orderId: orderPaymentSessions.orderId })
+      .select({
+        orderId: orderPaymentSessions.orderId,
+        orderGroupId: orderPaymentSessions.orderGroupId,
+      })
       .from(orderPaymentSessions)
       .where(eq(orderPaymentSessions.id, input.sessionId))
       .limit(1);
     if (!identity) return { kind: "claim_lost" } as const;
-    await tx
-      .select({ id: orders.id })
-      .from(orders)
-      .where(eq(orders.id, identity.orderId))
-      .for("update")
-      .limit(1);
+    if (identity.orderId) {
+      await tx
+        .select({ id: orders.id })
+        .from(orders)
+        .where(eq(orders.id, identity.orderId))
+        .for("update")
+        .limit(1);
+    } else if (identity.orderGroupId) {
+      await tx
+        .select({ id: orderGroups.id })
+        .from(orderGroups)
+        .where(eq(orderGroups.id, identity.orderGroupId))
+        .for("update")
+        .limit(1);
+    } else {
+      return { kind: "claim_lost" } as const;
+    }
     const [session] = await tx
       .select()
       .from(orderPaymentSessions)
@@ -383,13 +398,24 @@ export async function recordOrderPaymentOutcome(
           eq(orderPaymentSessions.dispatchClaimId, input.dispatchClaimId)
         )
       )
-      .returning({ id: orderPaymentSessions.id, orderId: orderPaymentSessions.orderId });
+      .returning({
+        id: orderPaymentSessions.id,
+        orderId: orderPaymentSessions.orderId,
+        orderGroupId: orderPaymentSessions.orderGroupId,
+      });
     if (!ready) return { kind: "claim_lost" } as const;
 
-    await tx
-      .update(orders)
-      .set({ snapRedirectUrl: input.outcome.redirectUrl, updatedAt: input.now })
-      .where(eq(orders.id, ready.orderId));
+    if (ready.orderId) {
+      await tx
+        .update(orders)
+        .set({ snapRedirectUrl: input.outcome.redirectUrl, updatedAt: input.now })
+        .where(eq(orders.id, ready.orderId));
+    } else if (ready.orderGroupId) {
+      await tx
+        .update(orderGroups)
+        .set({ snapRedirectUrl: input.outcome.redirectUrl, updatedAt: input.now })
+        .where(eq(orderGroups.id, ready.orderGroupId));
+    }
 
     // Idempotent cleanup of the EXACT selection that produced this order. A
     // historical row without a snapshot never guesses which cart line to drop.

@@ -82,9 +82,76 @@ export const deliveryPlaceOrderSchema = deliveryPlaceOrderBase
 
 export type DeliveryPlaceOrderData = z.infer<typeof deliveryPlaceOrderSchema>;
 
-export type PlaceOrderData = z.infer<typeof placeOrderSchema> | DeliveryPlaceOrderData;
+export const multiBranchPlaceOrderItemSchema = z
+  .strictObject({
+    branchId: z.string().min(1).max(128),
+    selectedItemIds: selectedIdsSchema,
+    fulfillmentMethod: z.enum(["pickup", "delivery"]),
+    pickupDate: z.string().optional(),
+    pickupTime: z.string().optional(),
+    courierId: z.number().int().positive().optional(),
+    serviceId: z.number().int().positive().optional(),
+  })
+  .refine(
+    (b) =>
+      b.fulfillmentMethod !== "pickup" ||
+      (typeof b.pickupDate === "string" &&
+        b.pickupDate.length > 0 &&
+        typeof b.pickupTime === "string" &&
+        b.pickupTime.length > 0),
+    { message: "Pickup branch requires pickupDate and pickupTime" }
+  )
+  .refine(
+    (b) =>
+      b.fulfillmentMethod !== "delivery" ||
+      (typeof b.courierId === "number" && typeof b.serviceId === "number"),
+    { message: "Delivery branch requires courierId and serviceId" }
+  );
+
+export const multiBranchPlaceOrderSchema = z
+  .strictObject({
+    ...reviewFields,
+    phone: z
+      .string()
+      .min(8, "Phone number is required")
+      .max(20, "Phone number is too long"),
+    email: z.string().email("Valid email is required"),
+    addressId: z.string().min(1).max(128).optional(),
+    branches: z.array(multiBranchPlaceOrderItemSchema).min(1).max(20),
+  })
+  .refine(
+    (value) => {
+      const branchIds = value.branches.map((b) => b.branchId);
+      if (new Set(branchIds).size !== branchIds.length) return false;
+      const allItemIds = value.branches.flatMap((b) => b.selectedItemIds);
+      return allItemIds.length <= 50 && new Set(allItemIds).size === allItemIds.length;
+    },
+    { message: "Duplicate branchId or selectedItemIds across branches" }
+  )
+  .refine(
+    (value) =>
+      !value.branches.some((b) => b.fulfillmentMethod === "delivery") ||
+      Boolean(value.addressId),
+    { message: "Delivery branch requires addressId", path: ["addressId"] }
+  );
+
+export type MultiBranchPlaceOrderData = z.infer<typeof multiBranchPlaceOrderSchema>;
+
+export type PlaceOrderData =
+  | z.infer<typeof placeOrderSchema>
+  | DeliveryPlaceOrderData
+  | MultiBranchPlaceOrderData;
+
+export function isMultiBranchPlaceOrderData(
+  data: PlaceOrderData
+): data is MultiBranchPlaceOrderData {
+  return "branches" in data && Array.isArray(data.branches);
+}
 
 export function parsePlaceOrderBody(body: unknown, fulfillmentMethod: unknown) {
+  if (body && typeof body === "object" && "branches" in body) {
+    return multiBranchPlaceOrderSchema.safeParse(body);
+  }
   return fulfillmentMethod === "delivery"
     ? deliveryPlaceOrderSchema.safeParse(body)
     : placeOrderSchema.safeParse(body);

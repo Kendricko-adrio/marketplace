@@ -1,5 +1,8 @@
+import crypto from "node:crypto";
+
 export interface PaymentProductItem {
   id: string;
+  branchId?: string;
   name: string;
   price: string | number;
   quantity: number;
@@ -30,9 +33,25 @@ function wholeRupiah(value: string | number, field: string): number {
   return amount;
 }
 
+function formatPaymentItemId(item: PaymentProductItem): string {
+  if (!item.branchId) {
+    return item.id;
+  }
+  const composite = `${item.branchId}:${item.id}`;
+  if (composite.length <= 50) {
+    return composite;
+  }
+  const hash = crypto
+    .createHash("sha256")
+    .update(composite)
+    .digest("hex")
+    .slice(0, 10);
+  return `${item.branchId.slice(0, 12)}:${item.id.slice(0, 26)}:${hash}`;
+}
+
 export function buildPaymentItemDetails(snapshot: PaymentSnapshot): PaymentItemDetail[] {
   const details: PaymentItemDetail[] = snapshot.items.map((item) => ({
-    id: item.id,
+    id: formatPaymentItemId(item),
     name: Array.from(item.name).slice(0, 50).join("").trimEnd(),
     price: wholeRupiah(item.price, "item price"),
     quantity: item.quantity,

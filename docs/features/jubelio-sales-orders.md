@@ -1,5 +1,17 @@
 # Jubelio Sales Orders (implemented)
 
+> **Fase 5 — Orkestrasi Multi-Cabang (`order_group`).** Untuk checkout baru
+> dengan $N$ cabang, sistem membuat $N$ Sales Order Jubelio independen (1 per
+> `Branch Order`) melalui `JubelioRequestScheduler` dengan `reservedOrderId` unik
+> pada `jubelio_sales_operation`. Sesi Midtrans Snap hanya dibuat setelah seluruh
+> $N$ SO berstatus `confirmed`. Jika ≥1 cabang `rejected`, sistem menjalankan
+> compensating `POST /sales/orders/cancel/` untuk seluruh cabang yang sudah
+> `confirmed` dan melepas hold lokal tanpa membuat sesi Midtrans. Setelah
+> pembayaran Midtrans `settlement`, settlement 1:1:1 (SO → Invoice → Payment)
+> berjalan terisolasi per `Branch Order` — kegagalan pada satu cabang hanya
+> memblokir cabang tersebut (`fulfillmentBlockedReason`) tanpa menghalangi
+> cabang lain dalam `Order Group` yang sama.
+
 The storefront checks out through **Jubelio Sales Orders** for every new
 order. Inventory adjustments are retired from the runtime paths (plan:
 `.scratch/jubelio-sales-api-switching/plan/jubelio-sales-api-switching.md`). This document is the implemented

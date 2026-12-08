@@ -92,4 +92,43 @@ describe("place-order method-aware input contract", () => {
     expect(parsePlaceOrderBody(pickup, "unknown").success).toBe(true);
     expect(parsePlaceOrderBody({ ...pickup, fulfillmentMethod: "pickup" }, "pickup").success).toBe(false);
   });
+
+  it("parses multi-branch mixed pickup and delivery payload", () => {
+    const multi = {
+      requestKey: "a1200000-0000-4000-8000-000000000023",
+      reviewToken: "token.sig",
+      phone: "081234567890",
+      email: "test@example.invalid",
+      addressId: "addr-1",
+      promoSelection: { kind: "none" },
+      branches: [
+        {
+          branchId: "branch-1",
+          selectedItemIds: ["item-1"],
+          fulfillmentMethod: "pickup",
+          pickupDate: "2030-01-01",
+          pickupTime: "10:00",
+        },
+        {
+          branchId: "branch-2",
+          selectedItemIds: ["item-2"],
+          fulfillmentMethod: "delivery",
+          courierId: 13,
+          serviceId: 1327,
+        },
+      ],
+    };
+    expect(parsePlaceOrderBody(multi, undefined).success).toBe(true);
+    // Rejects delivery branch without addressId
+    const noAddr = { ...multi } as Record<string, unknown>;
+    delete noAddr.addressId;
+    expect(parsePlaceOrderBody(noAddr, undefined).success).toBe(false);
+    // Rejects duplicate branchId
+    expect(
+      parsePlaceOrderBody(
+        { ...multi, branches: [multi.branches[0], multi.branches[0]] },
+        undefined
+      ).success
+    ).toBe(false);
+  });
 });

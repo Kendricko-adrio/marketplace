@@ -4,6 +4,7 @@ import {
   deliveryShipments,
   deliveryTrackingEvents,
   orders,
+  orderGroups,
   orderItems,
   productVariants,
   products,
@@ -17,6 +18,7 @@ import { requireOnboardedApiSession } from "@/lib/route-access";
 import { createModuleLogger, withRequestContext } from "@/lib/logger";
 import { readOrderPricing } from "@/lib/versioned-pricing";
 import { readOwnedOrderPaymentRecovery } from "@/features/payments/order-payment-repository";
+import { deriveOrderGroupStatus } from "@/lib/order-finalize";
 
 /**
  * Module logger untuk route ini: dibuat sekali di module scope, sedangkan
@@ -36,6 +38,193 @@ class RouteLogError extends Error {
   }
 }
 
+async function buildBranchOrderDetail(
+  persistedOrder: typeof orders.$inferSelect,
+  branchData: typeof branches.$inferSelect | null
+) {
+  const pricing = readOrderPricing(persistedOrder);
+  const orderData = {
+    ...persistedOrder,
+    subtotal: pricing.subtotal,
+    discount:
+      pricing.pricingContractVersion === 1
+        ? pricing.goodsDiscount
+        : pricing.discount,
+    shippingCost: pricing.shippingCost,
+    serviceFee: pricing.serviceFee,
+    ppnRate: pricing.ppnRatePercent,
+    ppnAmount: pricing.ppnAmount,
+    total: pricing.total,
+    pricingSnapshot: pricing.pricingContractVersion === 1 ? pricing : null,
+  };
+
+  const pickupCode =
+    orderData.status === "ready_for_pickup" || orderData.status === "completed"
+      ? orderData.pickupCode
+      : null;
+
+  const items = await db
+    .select({
+      id: orderItems.id,
+      orderId: orderItems.orderId,
+      variantId: orderItems.variantId,
+      productName: orderItems.productName,
+      variantInfo: orderItems.variantInfo,
+      price: orderItems.price,
+      quantity: orderItems.quantity,
+      pricingContractVersion: orderItems.pricingContractVersion,
+      sourceUnitPrice: orderItems.sourceUnitPrice,
+      markdownAmount: orderItems.markdownAmount,
+      goodsDiscountAmount: orderItems.goodsDiscountAmount,
+      netLineAmount: orderItems.netLineAmount,
+      createdAt: orderItems.createdAt,
+      productId: productVariants.productId,
+      thumbnail: products.thumbnail,
+      slug: products.slug,
+    })
+    .from(orderItems)
+    .innerJoin(productVariants, eq(orderItems.variantId, productVariants.id))
+    .innerJoin(products, eq(productVariants.productId, products.id))
+    .where(eq(orderItems.orderId, orderData.id));
+
+  const itemsWithImages = items.map((item) => {
+    const line =
+      pricing.pricingContractVersion === 1
+        ? pricing.lines.find((l) => l.variantId === item.variantId)
+        : null;
+    if (
+      pricing.pricingContractVersion === 1 &&
+      (!line || item.pricingContractVersion !== 1)
+    ) {
+      throw new Error("Order item pricing version mismatch");
+    }
+    return {
+      ...item,
+      price: line?.effectiveUnitPrice ?? item.price,
+      quantity: line?.quantity ?? item.quantity,
+      netLineAmount: line?.netLineAmount ?? item.netLineAmount,
+      imageUrl: item.thumbnail ?? null,
+    };
+  });
+
+  const shipmentRows = await db
+    .select({
+      id: deliveryShipments.id,
+      state: deliveryShipments.state,
+      awb: deliveryShipments.awb,
+      trackingUrl: deliveryShipments.trackingUrl,
+      latestStatus: deliveryShipments.latestStatus,
+      deliveredAt: deliveryShipments.deliveredAt,
+      podUrl: deliveryShipments.podUrl,
+    })
+    .from(deliveryShipments)
+    .where(eq(deliveryShipments.orderId, orderData.id))
+    .limit(1);
+  const shipmentStateRow = shipmentRows[0];
+  const shipment = shipmentStateRow?.state ? shipmentStateRow : null;
+  const trackRows = shipment
+    ? await db
+        .select({
+          latestStatus: deliveryTrackingEvents.latestStatus,
+          statusDetail: deliveryTrackingEvents.statusDetail,
+          providerEventAt: deliveryTrackingEvents.providerEventAt,
+          receivedAt: deliveryTrackingEvents.receivedAt,
+        })
+        .from(deliveryTrackingEvents)
+        .where(
+          and(
+            eq(deliveryTrackingEvents.shipmentId, shipment.id),
+            eq(deliveryTrackingEvents.applied, true)
+          )
+        )
+        .orderBy(asc(deliveryTrackingEvents.receivedAt))
+    : [];
+
+  return {
+    orderData,
+    branchDetail: {
+      orderId: orderData.id,
+      branchId: orderData.branchId,
+      branch: branchData,
+      status: orderData.status,
+      fulfillmentMethod: orderData.fulfillmentMethod,
+      fulfillmentBlockedReason: orderData.fulfillmentBlockedReason,
+      pickupCode,
+      pickupDate: orderData.pickupDate,
+      pickupTime: orderData.pickupTime,
+      subtotal: orderData.subtotal,
+      shippingCost: orderData.shippingCost,
+      discount: orderData.discount,
+      total: orderData.total,
+      deliverySnapshot: orderData.deliverySnapshot,
+      items: itemsWithImages,
+      shipment: shipment
+        ? {
+            awb: shipment.awb,
+            trackingUrl: shipment.trackingUrl,
+            latestStatus: shipment.latestStatus,
+            delivered: shipment.deliveredAt != null,
+            deliveredAt: shipment.deliveredAt,
+            podUrl: shipment.podUrl,
+            timeline: trackRows.map((event) => ({
+              status: event.latestStatus,
+              detail: event.statusDetail,
+              at: event.providerEventAt ?? event.receivedAt,
+            })),
+          }
+        : null,
+    },
+  };
+}
+
+async function readPromoForTarget(input: {
+  orderGroupId: string | null;
+  orderId: string | null;
+}) {
+  const condition = input.orderGroupId
+    ? eq(discountRedemptions.orderGroupId, input.orderGroupId)
+    : input.orderId
+      ? eq(discountRedemptions.orderId, input.orderId)
+      : null;
+  if (!condition) return null;
+
+  const [redemption] = await db
+    .select({
+      offerName: discountOfferRevisions.name,
+      benefitAmount: discountRedemptions.benefitAmount,
+      activationKind: discountRedemptions.activationKind,
+      canonicalCode: discountCodes.canonicalCode,
+      status: discountRedemptions.status,
+      consumedAt: discountRedemptions.consumedAt,
+      releasedAt: discountRedemptions.releasedAt,
+    })
+    .from(discountRedemptions)
+    .leftJoin(discountCodes, eq(discountCodes.id, discountRedemptions.codeId))
+    .innerJoin(
+      discountOfferRevisions,
+      and(
+        eq(discountOfferRevisions.id, discountRedemptions.revisionId),
+        eq(discountOfferRevisions.offerId, discountRedemptions.offerId)
+      )
+    )
+    .where(condition)
+    .limit(1);
+
+  if (!redemption) return null;
+  return {
+    name: redemption.offerName,
+    benefitAmount: redemption.benefitAmount,
+    activationKind: redemption.activationKind,
+    code:
+      redemption.activationKind === "manual_only"
+        ? redemption.canonicalCode
+        : null,
+    status: redemption.status,
+    consumedAt: redemption.consumedAt,
+    releasedAt: redemption.releasedAt,
+  };
+}
+
 async function getOrderDetail(
   _request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -47,7 +236,109 @@ async function getOrderDetail(
 
     const { id } = await params;
 
-    const order = await db
+    // 1. Resolve orderGroupId first (new Order Group transactions).
+    const [groupRow] = await db
+      .select()
+      .from(orderGroups)
+      .where(and(eq(orderGroups.id, id), eq(orderGroups.userId, session.user.id)))
+      .limit(1);
+
+    if (groupRow) {
+      const childOrderRows = await db
+        .select({
+          order: orders,
+          branch: branches,
+        })
+        .from(orders)
+        .leftJoin(branches, eq(orders.branchId, branches.id))
+        .where(
+          and(
+            eq(orders.orderGroupId, groupRow.id),
+            eq(orders.userId, session.user.id)
+          )
+        )
+        .orderBy(asc(orders.createdAt));
+
+      if (childOrderRows.length === 0) {
+        return NextResponse.json(
+          { success: false, error: "Order not found" },
+          { status: 404 }
+        );
+      }
+
+      const builtBranches = await Promise.all(
+        childOrderRows.map(({ order, branch }) =>
+          buildBranchOrderDetail(order, branch)
+        )
+      );
+      const branchDetails = builtBranches.map((b) => b.branchDetail);
+      const firstBranch = branchDetails[0];
+      const deliveryBranch = branchDetails.find(
+        (b) => b.fulfillmentMethod === "delivery"
+      );
+
+      const derivedStatus = deriveOrderGroupStatus(
+        groupRow.paymentStatus as "pending" | "paid" | "failed",
+        branchDetails.map((b) => b.status),
+        branchDetails.some((b) => Boolean(b.fulfillmentBlockedReason))
+      );
+      const fulfillmentBlockedReason =
+        branchDetails.find((b) => b.fulfillmentBlockedReason)
+          ?.fulfillmentBlockedReason ?? null;
+
+      const [promo, paymentRecovery] = await Promise.all([
+        readPromoForTarget({ orderGroupId: groupRow.id, orderId: null }),
+        readOwnedOrderPaymentRecovery({
+          orderId: firstBranch.orderId,
+          clientId: session.user.id,
+          now: new Date(),
+        }),
+      ]);
+
+      log.info(
+        `owned order group detail read: group ${groupRow.id}, branches ${branchDetails.length}`
+      );
+
+      return NextResponse.json({
+        success: true,
+        data: {
+          id: groupRow.id,
+          orderGroupId: groupRow.id,
+          isOrderGroup: true,
+          userId: groupRow.userId,
+          status: derivedStatus,
+          paymentMethod: groupRow.paymentMethod,
+          paymentStatus: groupRow.paymentStatus,
+          paymentFailureReason: groupRow.paymentFailureReason,
+          fulfillmentBlockedReason,
+          contactPhone: groupRow.contactPhone,
+          contactEmail: groupRow.contactEmail,
+          subtotal: groupRow.subtotal,
+          shippingCost: groupRow.shippingCost,
+          discount: groupRow.discount,
+          serviceFee: groupRow.serviceFee,
+          ppnRate: groupRow.ppnRate,
+          ppnAmount: groupRow.ppnAmount,
+          total: groupRow.total,
+          createdAt: groupRow.createdAt,
+          snapRedirectUrl: groupRow.snapRedirectUrl,
+          paymentRecovery,
+          promo,
+          fulfillmentMethod: firstBranch.fulfillmentMethod,
+          deliverySnapshot: deliveryBranch?.deliverySnapshot ?? null,
+          pickupCode: firstBranch.pickupCode,
+          pickupDate: firstBranch.pickupDate,
+          pickupTime: firstBranch.pickupTime,
+          branch: firstBranch.branch,
+          items: branchDetails.flatMap((b) => b.items),
+          shipment: firstBranch.shipment,
+          branches: branchDetails,
+        },
+      });
+    }
+
+    // 2. Fallback: lookup by orders.id (legacy orders or direct child lookup).
+    const orderRows = await db
       .select({
         order: orders,
         branch: branches,
@@ -57,194 +348,57 @@ async function getOrderDetail(
       .where(and(eq(orders.id, id), eq(orders.userId, session.user.id)))
       .limit(1);
 
-    if (order.length === 0) {
+    if (orderRows.length === 0) {
       return NextResponse.json(
         { success: false, error: "Order not found" },
         { status: 404 }
       );
     }
 
-    const persistedOrder = order[0].order;
-    const pricing = readOrderPricing(persistedOrder);
-    const orderData = {
-      ...persistedOrder,
-      subtotal: pricing.subtotal,
-      discount: pricing.pricingContractVersion === 1 ? pricing.goodsDiscount : pricing.discount,
-      shippingCost: pricing.shippingCost, serviceFee: pricing.serviceFee,
-      ppnRate: pricing.ppnRatePercent, ppnAmount: pricing.ppnAmount, total: pricing.total,
-      pricingSnapshot: pricing.pricingContractVersion === 1 ? pricing : null,
-    };
-    const branchData = order[0].branch;
-
-    // Only expose pickup code when order is ready_for_pickup or completed
-    const pickupCode =
-      orderData.status === "ready_for_pickup" || orderData.status === "completed"
-        ? orderData.pickupCode
-        : null;
-
-    // Get items with productId + product thumbnail (Jubelio CDN image).
-    const items = await db
-      .select({
-        id: orderItems.id,
-        orderId: orderItems.orderId,
-        variantId: orderItems.variantId,
-        productName: orderItems.productName,
-        variantInfo: orderItems.variantInfo,
-        price: orderItems.price,
-        quantity: orderItems.quantity,
-        pricingContractVersion: orderItems.pricingContractVersion,
-        sourceUnitPrice: orderItems.sourceUnitPrice,
-        markdownAmount: orderItems.markdownAmount,
-        goodsDiscountAmount: orderItems.goodsDiscountAmount,
-        netLineAmount: orderItems.netLineAmount,
-        createdAt: orderItems.createdAt,
-        productId: productVariants.productId,
-        thumbnail: products.thumbnail,
-        slug: products.slug,
-      })
-      .from(orderItems)
-      .innerJoin(productVariants, eq(orderItems.variantId, productVariants.id))
-      .innerJoin(products, eq(productVariants.productId, products.id))
-      .where(eq(orderItems.orderId, orderData.id));
-
-    const itemsWithImages = items.map((item) => {
-      const line = pricing.pricingContractVersion === 1 ? pricing.lines.find((line) => line.variantId === item.variantId) : null;
-      if (pricing.pricingContractVersion === 1 && (!line || item.pricingContractVersion !== 1)) {
-        throw new Error("Order item pricing version mismatch");
-      }
-      return { ...item, price: line?.effectiveUnitPrice ?? item.price,
-        quantity: line?.quantity ?? item.quantity, netLineAmount: line?.netLineAmount ?? item.netLineAmount,
-        imageUrl: item.thumbnail ?? null };
-    });
-
-    // Ticket 06 — the customer-safe tracking DTO: only the order this route
-    // is already userId-pinned to; only the public tracking surface (the AWB
-    // /link when booked, the APPLIED timeline events — ignored/late internal
-    // receipts are never shown — and the safe POD link). The internal costs,
-    // booking actors and the stored provider request are never exposed.
-    const shipmentRows = await db
-      .select({
-        id: deliveryShipments.id,
-        state: deliveryShipments.state,
-        awb: deliveryShipments.awb,
-        trackingUrl: deliveryShipments.trackingUrl,
-        latestStatus: deliveryShipments.latestStatus,
-        deliveredAt: deliveryShipments.deliveredAt,
-        podUrl: deliveryShipments.podUrl,
-      })
-      .from(deliveryShipments)
-      .where(eq(deliveryShipments.orderId, orderData.id))
-      .limit(1);
-    const shipmentStateRow = shipmentRows[0];
-    const shipment = shipmentStateRow?.state ? shipmentStateRow : null;
-    const trackRows = shipment
-      ? await db
-          .select({
-            latestStatus: deliveryTrackingEvents.latestStatus,
-            statusDetail: deliveryTrackingEvents.statusDetail,
-            providerEventAt: deliveryTrackingEvents.providerEventAt,
-            receivedAt: deliveryTrackingEvents.receivedAt,
-          })
-          .from(deliveryTrackingEvents)
-          .where(
-            and(
-              eq(deliveryTrackingEvents.shipmentId, shipment.id),
-              eq(deliveryTrackingEvents.applied, true)
-            )
-          )
-          .orderBy(asc(deliveryTrackingEvents.receivedAt))
-      : [];
-
-    log.info(
-      `owned order detail read: order ${orderData.id}, shipment ${shipment ? "ada" : "tidak ada"}`
+    const { orderData, branchDetail } = await buildBranchOrderDetail(
+      orderRows[0].order,
+      orderRows[0].branch
     );
 
-    // Ticket 07 — the customer sees ONLY their own Coupon redemption status
-    // (public Offers have no code literal to expose). A released redemption is
-    // retained evidence, not an active discount.
-    const [redemption] = await db
-      .select({
-        offerName: discountOfferRevisions.name,
-        benefitAmount: discountRedemptions.benefitAmount,
-        activationKind: discountRedemptions.activationKind,
-        canonicalCode: discountCodes.canonicalCode,
-        status: discountRedemptions.status,
-        consumedAt: discountRedemptions.consumedAt,
-        releasedAt: discountRedemptions.releasedAt,
-      })
-      .from(discountRedemptions)
-      .leftJoin(discountCodes, eq(discountCodes.id, discountRedemptions.codeId))
-      .innerJoin(
-        discountOfferRevisions,
-        and(
-          eq(discountOfferRevisions.id, discountRedemptions.revisionId),
-          eq(discountOfferRevisions.offerId, discountRedemptions.offerId)
-        )
-      )
-      .where(eq(discountRedemptions.orderId, orderData.id))
-      .limit(1);
-    /**
-     * Order detail hanya mengungkap kode yang DIPAKAI order milik customer ini
-     * (spec §7.1), bukan daftar kode Offer. Public Coupon tidak membawa kode.
-     */
-    const promo = redemption
-      ? {
-          name: redemption.offerName,
-          benefitAmount: redemption.benefitAmount,
-          activationKind: redemption.activationKind,
-          code:
-            redemption.activationKind === "manual_only"
-              ? redemption.canonicalCode
-              : null,
-          status: redemption.status,
-          consumedAt: redemption.consumedAt,
-          releasedAt: redemption.releasedAt,
-        }
-      : null;
+    log.info(
+      `owned order detail read: order ${orderData.id}, shipment ${
+        branchDetail.shipment ? "ada" : "tidak ada"
+      }`
+    );
 
-    // TX-02: additive, owner-scoped payment recovery projection. No token, no
-    // provider payload, no claim id — a read only (never initializes Snap).
-    const paymentRecovery = await readOwnedOrderPaymentRecovery({
-      orderId: orderData.id,
-      clientId: session.user.id,
-      now: new Date(),
-    });
+    const [promo, paymentRecovery] = await Promise.all([
+      readPromoForTarget({ orderGroupId: null, orderId: orderData.id }),
+      readOwnedOrderPaymentRecovery({
+        orderId: orderData.id,
+        clientId: session.user.id,
+        now: new Date(),
+      }),
+    ]);
 
     return NextResponse.json({
       success: true,
       data: {
         ...orderData,
-        // Ticket 07 — the internal manual/actor evidence (the who/when of the
-        // manual actions) never reaches the customer; the failure CODE stays
-        // visible as a safe status. No automatic communications exist.
+        orderGroupId: orderData.orderGroupId ?? null,
+        isOrderGroup: false,
         deliveryManualReason: undefined,
         deliveryManualAt: undefined,
         deliveryManualBy: undefined,
         deliveryFailureBy: undefined,
-        pickupCode,
-        branch: branchData,
+        pickupCode: branchDetail.pickupCode,
+        branch: branchDetail.branch,
         promo,
         paymentRecovery,
-        items: itemsWithImages,
-        shipment: shipment
-          ? {
-              awb: shipment.awb,
-              trackingUrl: shipment.trackingUrl,
-              latestStatus: shipment.latestStatus,
-              delivered: shipment.deliveredAt != null,
-              deliveredAt: shipment.deliveredAt,
-              podUrl: shipment.podUrl,
-              timeline: trackRows.map((event) => ({
-                status: event.latestStatus,
-                detail: event.statusDetail,
-                at: event.providerEventAt ?? event.receivedAt,
-              })),
-            }
-          : null,
+        items: branchDetail.items,
+        shipment: branchDetail.shipment,
+        branches: [branchDetail],
       },
     });
   } catch {
-    log.error("order detail read failed", new RouteLogError("order detail read failed"));
+    log.error(
+      "order detail read failed",
+      new RouteLogError("order detail read failed")
+    );
     return NextResponse.json(
       { success: false, error: "Failed to fetch order" },
       { status: 500 }

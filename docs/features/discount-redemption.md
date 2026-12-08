@@ -1,5 +1,16 @@
 # Coupon publik dan lifecycle Redemption
 
+> **Fase 5 — Promo & Alokasi Multi-Cabang (`order_group`).** Pada transaksi
+> `Order Group`, maksimal **1 `discount_redemption`** (`orderGroupId`) berlaku
+> di level transaksi gabungan: `minSubtotal` dihitung dari subtotal gabungan
+> lintas cabang setelah Markdown, kuota hanya terpakai satu kali, dan benefit
+> dialokasikan secara proporsional dalam **Rupiah utuh integer** (largest
+> remainder + tie-break ordinal) ke seluruh item (`fixed_goods`/`percentage_goods`)
+> serta ke cabang *Delivery* (`shipping`, otomatis `0` untuk cabang *Pickup*).
+> `order_discount_allocation` mencatat alokasi per `Branch Order` (`orderId`)
+> yang menunjuk `redemptionId` yang sama, dengan invariant mutlak
+> `SUM(Branch Order.total) === Order Group.total`.
+
 Checkout **pickup dan delivery** mendukung Coupon publik dan Manual Promo Code
 dalam satu slot. Benefit mencakup nominal/persentase barang serta subsidi ongkir
 khusus delivery. UI pembayaran menampilkan pilihan promo dan kode sebelum

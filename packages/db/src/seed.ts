@@ -249,8 +249,11 @@ async function seed() {
     await db
       .update(schema.priceChangeBatchRows)
       .set({ originRetryRowId: null });
-    for (const [, table] of seedCleanupEntries) {
+    for (const [name, table] of seedCleanupEntries) {
       await db.delete(table);
+      if (name === "orders") {
+        await db.delete(schema.orderGroups);
+      }
     }
 
     // =====================

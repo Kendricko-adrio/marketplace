@@ -69,6 +69,21 @@ interface CartData {
   ppnRatePercent: number;
 }
 
+interface InactiveBranchNotice {
+  branchId: string;
+  branchName: string | null;
+  removedItemCount: number;
+}
+
+interface StockAdjustmentNotice {
+  cartItemId: string;
+  productName: string;
+  requestedQuantity: number;
+  availableQuantity: number;
+  branchId?: string;
+  branchName?: string;
+}
+
 export default function CartPage() {
   const router = useRouter();
   const [cart, setCart] = useState<CartData | null>(null);
@@ -77,16 +92,12 @@ export default function CartPage() {
   const [selectedItemIds, setSelectedItemIds] = useState<Set<string>>(new Set());
   const [validating, setValidating] = useState(false);
   const [inactiveDialogOpen, setInactiveDialogOpen] = useState(false);
-  const [inactiveBranchName, setInactiveBranchName] = useState<string | null>(
-    null
-  );
-  const [removedItemCount, setRemovedItemCount] = useState(0);
+  const [inactiveBranches, setInactiveBranches] = useState<
+    InactiveBranchNotice[]
+  >([]);
   const [stockDialogOpen, setStockDialogOpen] = useState(false);
-  const [stockOutOfStock, setStockOutOfStock] = useState<{ name: string }[]>(
-    []
-  );
-  const [stockAdjusted, setStockAdjusted] = useState<
-    { name: string; available: number }[]
+  const [stockAdjustments, setStockAdjustments] = useState<
+    StockAdjustmentNotice[]
   >([]);
   const { refreshCart } = useCart();
 
@@ -183,21 +194,69 @@ export default function CartPage() {
     return Array.from(groups.values());
   }, [cart]);
 
-  // ===== Derived: selected items & single-branch check =====
+  // ===== Derived: selected items & multi-branch summaries =====
   const selectedItems = useMemo(
     () => (cart ? cart.items.filter((item) => selectedItemIds.has(item.id)) : []),
     [cart, selectedItemIds]
   );
 
-  const selectedBranchId = useMemo(() => {
-    if (selectedItems.length === 0) return null;
-    const branchIds = new Set(
-      selectedItems
-        .map((i) => i.branchId)
-        .filter((b): b is string => !!b)
-    );
-    return branchIds.size === 1 ? Array.from(branchIds)[0] : null;
+  const selectedBranchSummaries = useMemo(() => {
+    const groups = new Map<
+      string,
+      { id: string; name: string; itemCount: number; subtotal: number }
+    >();
+    for (const item of selectedItems) {
+      const key = item.branch?.id ?? item.branchId ?? "unknown";
+      const lineTotal = parseFloat(item.variant.price) * item.quantity;
+      const existing = groups.get(key);
+      if (existing) {
+        existing.itemCount += 1;
+        existing.subtotal += lineTotal;
+      } else {
+        groups.set(key, {
+          id: key,
+          name: item.branch?.name ?? "Cabang tidak diketahui",
+          itemCount: 1,
+          subtotal: lineTotal,
+        });
+      }
+    }
+    return Array.from(groups.values());
   }, [selectedItems]);
+
+  const allCartSelected = useMemo(
+    () =>
+      Boolean(cart && cart.items.length > 0) &&
+      cart!.items.every((item) => selectedItemIds.has(item.id)),
+    [cart, selectedItemIds]
+  );
+
+  const stockAdjustmentsByBranch = useMemo(() => {
+    const groups = new Map<
+      string,
+      {
+        branchName: string;
+        outOfStock: StockAdjustmentNotice[];
+        adjusted: StockAdjustmentNotice[];
+      }
+    >();
+    for (const item of stockAdjustments) {
+      const key = item.branchId ?? item.branchName ?? "unknown";
+      const branchName = item.branchName ?? "Cabang";
+      const existing = groups.get(key) ?? {
+        branchName,
+        outOfStock: [],
+        adjusted: [],
+      };
+      if (item.availableQuantity === 0) {
+        existing.outOfStock.push(item);
+      } else {
+        existing.adjusted.push(item);
+      }
+      groups.set(key, existing);
+    }
+    return Array.from(groups.values());
+  }, [stockAdjustments]);
 
   const selectedSubtotal = useMemo(
     () =>
@@ -215,7 +274,7 @@ export default function CartPage() {
     [selectedSubtotal, cart?.ppnRatePercent]
   );
 
-  // ===== Toggle item selection with single-branch enforcement =====
+  // ===== Toggle item selection (multi-branch allowed) =====
   const toggleItem = (itemId: string) => {
     if (!cart) return;
     setSelectedItemIds((prev) => {
@@ -224,72 +283,45 @@ export default function CartPage() {
       if (!item) return prev;
 
       if (next.has(itemId)) {
-        // unchecking is always allowed
         next.delete(itemId);
-        return next;
+      } else {
+        next.add(itemId);
       }
-
-      // checking — ensure all selected items belong to the same branch
-      if (item.branchId) {
-        for (const existingId of next) {
-          const existing = cart.items.find((i) => i.id === existingId);
-          if (existing?.branchId && existing.branchId !== item.branchId) {
-            toast.error("Tidak bisa checkout barang di branch yang berbeda.");
-            return prev;
-          }
-        }
-      }
-
-      next.add(itemId);
       return next;
     });
   };
 
+  // ===== Select / unselect all items across all branches =====
+  const toggleAllItems = () => {
+    if (!cart || cart.items.length === 0) return;
+    if (allCartSelected) {
+      setSelectedItemIds(new Set());
+      return;
+    }
+    setSelectedItemIds(new Set(cart.items.map((item) => item.id)));
+  };
+
   // ===== Select / unselect all items in a branch group =====
-  const toggleBranchGroup = (branchId: string, groupItems: CartItem[]) => {
+  const toggleBranchGroup = (_branchId: string, groupItems: CartItem[]) => {
     if (!cart) return;
     const allGroupSelected =
       groupItems.every((it) => selectedItemIds.has(it.id)) && groupItems.length > 0;
 
-    if (allGroupSelected) {
-      // unselect all items in this group
-      setSelectedItemIds((prev) => {
-        const next = new Set(prev);
-        for (const it of groupItems) next.delete(it.id);
-        return next;
-      });
-      return;
-    }
-
-    // selecting all items in this branch — ensure no conflicting branch is selected
-    const otherBranchSelected = Array.from(selectedItemIds).some((id) => {
-      const it = cart.items.find((i) => i.id === id);
-      return it?.branchId && it.branchId !== branchId;
-    });
-    if (otherBranchSelected) {
-      toast.error("Tidak bisa checkout barang di branch yang berbeda.");
-      return;
-    }
-
     setSelectedItemIds((prev) => {
       const next = new Set(prev);
-      for (const it of groupItems) next.add(it.id);
+      if (allGroupSelected) {
+        for (const it of groupItems) next.delete(it.id);
+      } else {
+        for (const it of groupItems) next.add(it.id);
+      }
       return next;
     });
   };
 
   // ===== Proceed to checkout =====
-  // Before navigating, ask the server to confirm the selected items' branch is
-  // still active. If the branch was disabled (e.g. by an hq manager) while the
-  // items sat in the cart, the server removes all of that branch's items from
-  // the customer's cart and we show an error popup instead of proceeding.
   const handleCheckout = async () => {
     if (selectedItems.length === 0) {
       toast.error("Pilih minimal satu barang untuk di-checkout.");
-      return;
-    }
-    if (!selectedBranchId) {
-      toast.error("Tidak bisa checkout barang di branch yang berbeda.");
       return;
     }
 
@@ -306,28 +338,52 @@ export default function CartPage() {
 
       if (!data.success) {
         if (data.code === "BRANCH_INACTIVE") {
-          // Branch no longer active — server already removed its items.
-          setInactiveBranchName(data.branchName ?? null);
-          setRemovedItemCount(data.removedItemCount ?? 0);
+          const branchesList: InactiveBranchNotice[] = Array.isArray(
+            data.inactiveBranches
+          )
+            ? data.inactiveBranches
+            : [
+                {
+                  branchId: "unknown",
+                  branchName: data.branchName ?? null,
+                  removedItemCount: data.removedItemCount ?? 0,
+                },
+              ];
+          const inactiveIds = new Set(branchesList.map((b) => b.branchId));
+          setInactiveBranches(branchesList);
           setInactiveDialogOpen(true);
-          // Sync local state with the cleaned cart.
-          setSelectedItemIds(new Set());
+          setSelectedItemIds((prev) => {
+            const next = new Set<string>();
+            for (const id of prev) {
+              const item = cart?.items.find((it) => it.id === id);
+              if (item?.branchId && !inactiveIds.has(item.branchId)) {
+                next.add(id);
+              }
+            }
+            return next;
+          });
           await fetchCart();
           refreshCart();
           return;
         }
         if (data.code === "CHECKOUT_STOCK_ADJUSTED") {
-          // The server verified every selected item live and saved reductions.
-          // Keep available items selected; zero-stock items stay in cart only.
-          const adjustments: { cartItemId: string; productName: string; availableQuantity: number }[] = data.adjustments ?? [];
-          const unavailableIds = new Set(adjustments.filter((item) => item.availableQuantity === 0).map((item) => item.cartItemId));
-          setStockOutOfStock(adjustments.filter((item) => item.availableQuantity === 0).map((item) => ({ name: item.productName })));
-          setStockAdjusted(adjustments.filter((item) => item.availableQuantity > 0).map((item) => ({ name: item.productName, available: item.availableQuantity })));
+          const adjustments: StockAdjustmentNotice[] = data.adjustments ?? [];
+          const unavailableIds = new Set(
+            adjustments
+              .filter((item) => item.availableQuantity === 0)
+              .map((item) => item.cartItemId)
+          );
+          setStockAdjustments(adjustments);
           setStockDialogOpen(true);
-          const remainingIds = new Set([...selectedItemIds].filter((id) => !unavailableIds.has(id)));
+          const remainingIds = new Set(
+            [...selectedItemIds].filter((id) => !unavailableIds.has(id))
+          );
           setSelectedItemIds(remainingIds);
           try {
-            sessionStorage.setItem("checkoutSelectedItemIds", JSON.stringify([...remainingIds]));
+            sessionStorage.setItem(
+              "checkoutSelectedItemIds",
+              JSON.stringify([...remainingIds])
+            );
           } catch {
             // The current cart selection remains usable without sessionStorage.
           }
@@ -339,7 +395,7 @@ export default function CartPage() {
         return;
       }
 
-      // Branch and live stock verified — store selection and proceed to checkout.
+      // Branches and live stock verified — store selection and proceed to checkout.
       try {
         sessionStorage.setItem(
           "checkoutSelectedItemIds",
@@ -367,15 +423,43 @@ export default function CartPage() {
             </div>
             <div className="flex-1">
               <DialogTitle>Cabang tidak lagi tersedia</DialogTitle>
-              <DialogDescription className="mt-1.5">
-                Maaf, cabang{" "}
-                <span className="font-semibold text-foreground">
-                  {inactiveBranchName ?? "tersebut"}
-                </span>{" "}
-                sudah dinonaktifkan dan tidak dapat melayani pesanan.
-                {removedItemCount > 0
-                  ? ` ${removedItemCount} barang dari cabang ini telah dihapus otomatis dari keranjang Anda.`
-                  : ""}
+              <DialogDescription className="mt-1.5" asChild>
+                <div className="space-y-2 text-sm text-muted-foreground">
+                  {inactiveBranches.length <= 1 ? (
+                    <p>
+                      Maaf, cabang{" "}
+                      <span className="font-semibold text-foreground">
+                        {inactiveBranches[0]?.branchName ?? "tersebut"}
+                      </span>{" "}
+                      sudah dinonaktifkan dan tidak dapat melayani pesanan.
+                      {(inactiveBranches[0]?.removedItemCount ?? 0) > 0
+                        ? ` ${inactiveBranches[0].removedItemCount} barang dari cabang ini telah dihapus otomatis dari keranjang Anda.`
+                        : ""}
+                    </p>
+                  ) : (
+                    <>
+                      <p>
+                        Maaf, cabang berikut sudah dinonaktifkan dan barangnya
+                        telah dihapus otomatis dari keranjang Anda:
+                      </p>
+                      <ul className="list-disc pl-5 text-foreground space-y-1">
+                        {inactiveBranches.map((b) => (
+                          <li key={b.branchId}>
+                            <span className="font-semibold">
+                              {b.branchName ?? "Cabang"}
+                            </span>
+                            {b.removedItemCount > 0 ? (
+                              <span className="text-muted-foreground">
+                                {" "}
+                                ({b.removedItemCount} barang dihapus)
+                              </span>
+                            ) : null}
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                </div>
               </DialogDescription>
             </div>
           </div>
@@ -388,9 +472,6 @@ export default function CartPage() {
   );
 
   // ===== Insufficient-stock popup =====
-  // Shown when live stock excludes an item from checkout (kept in cart)
-  // or only partially covers demand (cart quantity lowered).
-  // Both sections can appear at once.
   const insufficientStockDialog = (
     <Dialog open={stockDialogOpen} onOpenChange={setStockDialogOpen}>
       <DialogContent className="max-w-md">
@@ -401,40 +482,46 @@ export default function CartPage() {
             </div>
             <div className="flex-1">
               <DialogTitle>Stok barang tidak mencukupi</DialogTitle>
-              <div className="mt-1.5 space-y-3 text-sm text-muted-foreground">
-                {stockOutOfStock.length > 0 && (
-                  <div>
-                    <p>
-                      Maaf, barang berikut sudah habis stoknya dan dikeluarkan
-                      dari pilihan checkout, tetapi tetap di keranjang Anda:
-                    </p>
-                    <ul className="mt-1.5 list-disc pl-5 text-foreground">
-                      {stockOutOfStock.map((item, idx) => (
-                        <li key={idx} className="font-medium">
-                          {item.name}
-                        </li>
-                      ))}
-                    </ul>
+              <div className="mt-2 space-y-4 text-sm text-muted-foreground">
+                {stockAdjustmentsByBranch.map((group) => (
+                  <div key={group.branchName} className="space-y-2">
+                    <h4 className="font-semibold text-foreground">
+                      {group.branchName}
+                    </h4>
+                    {group.outOfStock.length > 0 && (
+                      <div>
+                        <p>
+                          Barang berikut habis stoknya dan dikeluarkan dari
+                          pilihan checkout:
+                        </p>
+                        <ul className="mt-1 list-disc pl-5 text-foreground">
+                          {group.outOfStock.map((item) => (
+                            <li key={item.cartItemId} className="font-medium">
+                              {item.productName}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {group.adjusted.length > 0 && (
+                      <div>
+                        <p>
+                          Jumlah pesanan disesuaikan dengan stok tersedia:
+                        </p>
+                        <ul className="mt-1 list-disc pl-5 text-foreground">
+                          {group.adjusted.map((item) => (
+                            <li key={item.cartItemId} className="font-medium">
+                              {item.productName}{" "}
+                              <span className="text-muted-foreground font-normal">
+                                (sisa {item.availableQuantity})
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                   </div>
-                )}
-                {stockAdjusted.length > 0 && (
-                  <div>
-                    <p>
-                      Jumlah pesanan barang berikut telah kami sesuaikan dengan
-                      stok yang tersedia:
-                    </p>
-                    <ul className="mt-1.5 list-disc pl-5 text-foreground">
-                      {stockAdjusted.map((item, idx) => (
-                        <li key={idx} className="font-medium">
-                          {item.name}{" "}
-                          <span className="text-muted-foreground font-normal">
-                            (sisa {item.available})
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
+                ))}
               </div>
             </div>
           </div>
@@ -499,6 +586,18 @@ export default function CartPage() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         {/* Cart Items grouped by branch */}
         <div className="lg:col-span-2 space-y-6">
+          {branchGroups.length >= 2 && (
+            <label className="flex items-center gap-3 px-1 pb-3 border-b cursor-pointer select-none">
+              <Checkbox
+                checked={allCartSelected}
+                onCheckedChange={toggleAllItems}
+              />
+              <span className="text-sm font-semibold">Pilih semua</span>
+              <span className="ml-auto text-xs text-muted-foreground">
+                {cart.items.length} barang · {branchGroups.length} cabang
+              </span>
+            </label>
+          )}
           {branchGroups.map((group) => {
             const allGroupSelected =
               group.items.every((it) => selectedItemIds.has(it.id)) &&
@@ -643,30 +742,51 @@ export default function CartPage() {
 
               {selectedItems.length === 0 ? (
                 <p className="text-sm text-muted-foreground mb-6">
-                  Pilih barang yang ingin di-checkout dengan mencentang kotak di
-                  samping setiap produk. Barang yang di-checkout harus dari
-                  cabang yang sama.
+                  Pilih barang yang ingin di-checkout. Anda dapat memilih barang
+                  dari satu atau beberapa cabang sekaligus.
                 </p>
               ) : (
                 <>
-                  <div className="space-y-2 mb-4">
-                    {selectedItems.map((item) => (
-                      <div
-                        key={item.id}
-                        className="flex justify-between text-sm"
-                      >
-                        <span className="text-muted-foreground line-clamp-1 pr-2">
-                          {item.product.name} ×{item.quantity}
-                        </span>
-                        <span className="flex-shrink-0">
-                          Rp{" "}
-                          {(
-                            parseFloat(item.variant.price) * item.quantity
-                          ).toLocaleString("id-ID")}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
+                  <p className="text-sm font-medium text-foreground mb-3">
+                    {selectedItems.length} barang ·{" "}
+                    {selectedBranchSummaries.length} cabang
+                  </p>
+                  {selectedBranchSummaries.length >= 2 ? (
+                    <div className="space-y-2 mb-4">
+                      {selectedBranchSummaries.map((branch) => (
+                        <div
+                          key={branch.id}
+                          className="flex justify-between text-sm"
+                        >
+                          <span className="text-muted-foreground line-clamp-1 pr-2">
+                            {branch.name} ({branch.itemCount} barang)
+                          </span>
+                          <span className="flex-shrink-0 font-medium">
+                            Rp {branch.subtotal.toLocaleString("id-ID")}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="space-y-2 mb-4">
+                      {selectedItems.map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex justify-between text-sm"
+                        >
+                          <span className="text-muted-foreground line-clamp-1 pr-2">
+                            {item.product.name} ×{item.quantity}
+                          </span>
+                          <span className="flex-shrink-0">
+                            Rp{" "}
+                            {(
+                              parseFloat(item.variant.price) * item.quantity
+                            ).toLocaleString("id-ID")}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   <hr className="border-t border-dashed border-muted-foreground/30 my-4" />
                   <div className="space-y-2 mb-3 text-muted-foreground">
                     <div className="flex justify-between">
@@ -700,11 +820,7 @@ export default function CartPage() {
               <Button
                 className="w-full gap-2"
                 size="lg"
-                disabled={
-                  selectedItems.length === 0 ||
-                  !selectedBranchId ||
-                  validating
-                }
+                disabled={selectedItems.length === 0 || validating}
                 onClick={handleCheckout}
               >
                 {validating ? (

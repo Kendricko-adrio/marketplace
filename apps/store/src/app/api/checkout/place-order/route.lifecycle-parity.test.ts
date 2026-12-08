@@ -228,7 +228,28 @@ describe("place-order legacy and attempt orchestration parity", () => {
     state.contract = 1;
     const response = await submit(reviewedDelivery());
     expect(response.status).toBe(201);
-    expect(state.attemptInputs[0]).toMatchObject({ snapshot: { order: { fulfillmentMethod: "delivery", subtotal: "2000", shippingCost: "500", ppnAmount: "220", total: "2720", deliverySnapshot: { service: { shippingCost: 500 }, pricing: { total: "2720" } } }, createRequest: { originalShipmentCost: 500, shippingCost: 500, expectedProviderPayable: 2720 } } });
+    expect(state.attemptInputs[0]).toMatchObject({
+      lifecycleVersion: 3,
+      branchId: null,
+      snapshot: {
+        version: 2,
+        group: { subtotal: "2000", shippingCost: "500", ppnAmount: "220", total: "2720" },
+        branches: [
+          {
+            branchId: "branch",
+            order: {
+              fulfillmentMethod: "delivery",
+              subtotal: "2000",
+              shippingCost: "500",
+              ppnAmount: "220",
+              total: "2720",
+              deliverySnapshot: { service: { shippingCost: 500 }, pricing: { total: "2720" } },
+            },
+            createRequest: { originalShipmentCost: 500, shippingCost: 500, expectedProviderPayable: 2720 },
+          },
+        ],
+      },
+    });
   });
   it.each(["pickup", "delivery"])("preserves direct promo rejection for %s instead of generic repricing", async (method) => {
     state.contract = 1;
@@ -254,7 +275,12 @@ describe("place-order legacy and attempt orchestration parity", () => {
     expect(response.status).toBe(201);
     expect(state.writes.filter((write) => write.table === "address")).toEqual([]);
     expect(state.attemptInputs[0]).toMatchObject({
-      snapshot: { order: { addressId: "address", fulfillmentMethod: "delivery" }, addressToSave: null },
+      snapshot: {
+        version: 2,
+        group: { addressId: "address" },
+        branches: [{ order: { addressId: "address", fulfillmentMethod: "delivery" } }],
+        addressToSave: null,
+      },
     });
   });
   it("persists an approved legacy delivery snapshot and original quoted shipping", async () => {
@@ -350,6 +376,26 @@ describe("place-order legacy and attempt orchestration parity", () => {
     expect(await response.json()).toMatchObject({ success: true, orderId: "order", redirectUrl: "https://payment.invalid" });
     expect(state.events).toEqual([]);
     expect(state.attemptInputs).toHaveLength(1);
-    expect(state.attemptInputs[0]).toMatchObject({ clientId: "client", branchId: "branch", paymentStartedAt: new Date("2026-10-01T00:00:00Z"), expiresAt: new Date("2026-10-01T00:15:00Z"), snapshot: { order: { subtotal: "2000", total: "2220", providerContractVersion: 3 }, createRequest: { providerContractVersion: 3, items: [{ itemId: 101, price: 1000, quantity: 2, discAmount: 0, taxAmount: 220, taxId: -2 }] } } });
+    expect(state.attemptInputs[0]).toMatchObject({
+      clientId: "client",
+      branchId: null,
+      lifecycleVersion: 3,
+      paymentStartedAt: new Date("2026-10-01T00:00:00Z"),
+      expiresAt: new Date("2026-10-01T00:15:00Z"),
+      snapshot: {
+        version: 2,
+        group: { subtotal: "2000", total: "2220" },
+        branches: [
+          {
+            branchId: "branch",
+            order: { subtotal: "2000", total: "2220", providerContractVersion: 3 },
+            createRequest: {
+              providerContractVersion: 3,
+              items: [{ itemId: 101, price: 1000, quantity: 2, discAmount: 0, taxAmount: 220, taxId: -2 }],
+            },
+          },
+        ],
+      },
+    });
   });
 });

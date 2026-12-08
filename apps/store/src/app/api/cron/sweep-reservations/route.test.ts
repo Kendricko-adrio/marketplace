@@ -11,19 +11,28 @@ import { NextRequest } from "next/server";
 // Jubelio/Midtrans traffic is possible from here.
 // =========================================================
 
-const h = vi.hoisted(() => ({ env: {} as Record<string, string | undefined> }));
+const h = vi.hoisted(() => ({
+  env: {} as Record<string, string | undefined>,
+  dueGroups: [] as Array<{ id: string }>,
+}));
 
-vi.mock("@/db", () => {
-  const ORDERS = "orders-table";
-  const OPS = "ops-table";
+vi.mock("@/db", async () => {
+  const schema = await import("@marketplace/db/src/schema");
+  const { getTableName } = await import("drizzle-orm");
   const makeDb = () => ({
     select: () => ({
-      from: (table: unknown) => ({
-        where: () => ({
-          limit: async () => (table === ORDERS ? [] : []),
-          orderBy: () => ({ limit: async () => [] }),
-        }),
-      }),
+      from: (table: Parameters<typeof getTableName>[0]) => {
+        const name = getTableName(table);
+        return {
+          where: () => ({
+            limit: async () => [],
+            orderBy: () => ({
+              limit: async () =>
+                name === "order_group" ? h.dueGroups : [],
+            }),
+          }),
+        };
+      },
     }),
     update: () => ({
       set: () => ({
@@ -39,7 +48,7 @@ vi.mock("@/db", () => {
       throw new Error("no transactions in this test");
     },
   });
-  return { db: makeDb(), orders: ORDERS, jubelioSalesOperations: OPS };
+  return { ...schema, db: makeDb() };
 });
 
 vi.mock("@/lib/midtrans", () => ({
@@ -112,6 +121,7 @@ function cronRequest(secret?: string): NextRequest {
 describe("sweep cron HTTP boundary (channel mirror included)", () => {
   beforeEach(() => {
     h.env.CRON_SECRET = process.env.CRON_SECRET;
+    h.dueGroups = [];
     process.env.CRON_SECRET = "test-cron-secret";
     vi.mocked(console.log, true);
   });
@@ -284,5 +294,22 @@ describe("sweep cron payment reconciliation wiring (TX-01)", () => {
     });
     // One poison order never stops the batch.
     expect(paymentReconcileMock.reconcilePendingPayment).toHaveBeenCalledTimes(4);
+  });
+
+  it("delegates due order_group rows to reconcilePendingPayment", async () => {
+    h.dueGroups = [{ id: "group-stale" }];
+    paymentReconcileMock.reconcilePendingPayment.mockResolvedValueOnce({
+      kind: "expired",
+    });
+
+    const { POST } = await import("./route");
+    const response = await POST(cronRequest("test-cron-secret"));
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(paymentReconcileMock.reconcilePendingPayment).toHaveBeenCalledWith({
+      orderId: "group-stale",
+    });
+    expect(body).toMatchObject({ scanned: 1, failed: 1 });
   });
 });

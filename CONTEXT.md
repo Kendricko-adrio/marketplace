@@ -205,3 +205,13 @@ _Avoid_: additional coupon slot, permanent product price
 **Manual Promo Code**:
 Offer yang diaktifkan dengan memasukkan kode, bukan memilih Coupon yang ditampilkan. Manual Promo Code berbagi satu slot order dengan Coupon; pada fase awal, benefit barang berlaku general untuk seluruh barang order dengan harga setelah Markdown, tanpa targeting produk/kategori/brand, tetapi persyaratan offer lainnya tetap berlaku.
 _Avoid_: separate stacking slot, proof of customer identity
+
+### Multi-Branch Checkout
+
+**Order Group**:
+Satu sesi checkout dan pembayaran tunggal milik customer yang menaungi satu atau lebih Branch Order (baik satu cabang maupun lintas cabang). Memegang satu tagihan pembayaran, satu ringkasan transaksi/invoice customer, dan paling banyak satu Redemption promo; status pemenuhannya diturunkan dari seluruh Branch Order di dalamnya, bukan status terpisah yang disimpan ulang.
+_Avoid_: master sub-order, multi-payment transaction
+
+**Branch Order**:
+Satuan pesanan operasional milik satu cabang di dalam sebuah Order Group. Memiliki metode pemenuhan (Pickup atau Delivery), ongkos kirim, alokasi diskon proporsional, reservasi stok, dokumen penjualan/faktur/pembayaran provider, pengiriman, dan status pemenuhan yang independen dari Branch Order lain dalam Order Group yang sama.
+_Avoid_: partial cart, shared shipment order

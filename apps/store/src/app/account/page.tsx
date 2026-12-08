@@ -40,6 +40,18 @@ interface OrderItem {
   imageUrl: string | null;
 }
 
+interface OrderBranchSummary {
+  orderId: string;
+  branchId: string | null;
+  branchName: string;
+  city: string | null;
+  status: string;
+  fulfillmentMethod: string;
+  fulfillmentBlockedReason: string | null;
+  itemCount: number;
+  total: string;
+}
+
 interface Order {
   id: string;
   userId: string;
@@ -51,7 +63,9 @@ interface Order {
   discount: string;
   serviceFee: string;
   total: string;
+  snapRedirectUrl?: string | null;
   createdAt: string;
+  branches?: OrderBranchSummary[];
   items: OrderItem[];
 }
 
@@ -59,10 +73,18 @@ const ORDER_STATUS_LABELS: Record<string, string> = {
   pending_payment: "Pending Payment",
   processing: "Processing",
   ready_for_pickup: "Ready for Pickup",
+  partially_completed: "Sebagian Selesai",
+  paid_blocked: "Menunggu Verifikasi",
   completed: "Completed",
   cancelled: "Cancelled",
   failed_payment: "Payment Failed",
 };
+
+function resolveOrderTone(status: string) {
+  if (status === "partially_completed") return "info" as const;
+  if (status === "paid_blocked") return "progress" as const;
+  return getStatusTone("order", status);
+}
 
 /** Status asing/kosong tidak pernah ditampilkan sebagai identifier mentah. */
 const UNKNOWN_ORDER_STATUS_LABEL = "Status pesanan belum tersedia";
@@ -323,9 +345,12 @@ function AccountContent() {
                     const statusLabel =
                       ORDER_STATUS_LABELS[order.status] ??
                       UNKNOWN_ORDER_STATUS_LABEL;
-                    const statusTone = getStatusTone("order", order.status);
+                    const statusTone = resolveOrderTone(order.status);
                     const firstItem = order.items[0];
                     const otherCount = order.items.length - 1;
+                    const isMultiBranch =
+                      Array.isArray(order.branches) &&
+                      order.branches.length >= 2;
 
                     return (
                       <Card key={order.id} className="overflow-hidden">
@@ -342,32 +367,61 @@ function AccountContent() {
                         </CardHeader>
                         <CardContent className="p-6">
                           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-                            <div className="flex gap-4">
-                              <div className="h-16 w-16 bg-muted rounded-md overflow-hidden flex items-center justify-center text-muted-foreground shrink-0">
-                                {firstItem?.imageUrl ? (
-                                  <Image
-                                    src={firstItem.imageUrl}
-                                    alt={firstItem.productName}
-                                    width={64}
-                                    height={64}
-                                    className="object-cover w-full h-full"
-                                  />
-                                ) : (
-                                  <Package className="h-6 w-6" />
-                                )}
+                            {isMultiBranch ? (
+                              <div className="w-full sm:flex-1 space-y-2">
+                                {order.branches!.map((branch) => {
+                                  const branchLabel =
+                                    ORDER_STATUS_LABELS[branch.status] ??
+                                    UNKNOWN_ORDER_STATUS_LABEL;
+                                  const branchTone = branch.fulfillmentBlockedReason
+                                    ? ("progress" as const)
+                                    : resolveOrderTone(branch.status);
+                                  return (
+                                    <div
+                                      key={branch.orderId}
+                                      className="flex flex-wrap items-center justify-between gap-2 text-sm"
+                                    >
+                                      <span className="font-medium">
+                                        {branch.branchName} · {branch.itemCount}{" "}
+                                        barang
+                                      </span>
+                                      <StatusBadge tone={branchTone}>
+                                        {branch.fulfillmentBlockedReason
+                                          ? "Menunggu Verifikasi"
+                                          : branchLabel}
+                                      </StatusBadge>
+                                    </div>
+                                  );
+                                })}
                               </div>
-                              <div>
-                                <h4 className="font-medium">
-                                  {firstItem?.productName ?? "Produk"}
-                                </h4>
-                                {otherCount > 0 && (
-                                  <p className="text-sm text-muted-foreground">
-                                    + {otherCount} barang lainnya
-                                  </p>
-                                )}
+                            ) : (
+                              <div className="flex gap-4">
+                                <div className="h-16 w-16 bg-muted rounded-md overflow-hidden flex items-center justify-center text-muted-foreground shrink-0">
+                                  {firstItem?.imageUrl ? (
+                                    <Image
+                                      src={firstItem.imageUrl}
+                                      alt={firstItem.productName}
+                                      width={64}
+                                      height={64}
+                                      className="object-cover w-full h-full"
+                                    />
+                                  ) : (
+                                    <Package className="h-6 w-6" />
+                                  )}
+                                </div>
+                                <div>
+                                  <h4 className="font-medium">
+                                    {firstItem?.productName ?? "Produk"}
+                                  </h4>
+                                  {otherCount > 0 && (
+                                    <p className="text-sm text-muted-foreground">
+                                      + {otherCount} barang lainnya
+                                    </p>
+                                  )}
+                                </div>
                               </div>
-                            </div>
-                            <div className="text-right">
+                            )}
+                            <div className="text-right shrink-0">
                               <p className="text-sm text-muted-foreground">
                                 Total Belanja
                               </p>
@@ -377,6 +431,18 @@ function AccountContent() {
                             </div>
                           </div>
                           <div className="flex justify-end gap-3 mt-6">
+                            {order.status === "pending_payment" &&
+                              order.snapRedirectUrl && (
+                                <Button
+                                  size="sm"
+                                  onClick={() => {
+                                    window.location.href =
+                                      order.snapRedirectUrl!;
+                                  }}
+                                >
+                                  Bayar Sekarang
+                                </Button>
+                              )}
                             <Button
                               variant="outline"
                               size="sm"

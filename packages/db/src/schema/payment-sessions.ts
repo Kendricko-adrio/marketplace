@@ -9,7 +9,7 @@ import {
   uniqueIndex,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
-import { orders } from "./orders";
+import { orders, orderGroups } from "./orders";
 
 /**
  * Spec TX-02 §8/§12.1 — ledger payment session milik ORDER, bukan job queue.
@@ -59,8 +59,9 @@ export const orderPaymentSessions = pgTable(
   {
     id: text("id").primaryKey(),
     orderId: text("order_id")
-      .notNull()
       .references(() => orders.id, { onDelete: "restrict" }),
+    orderGroupId: text("order_group_id")
+      .references(() => orderGroups.id, { onDelete: "restrict" }),
     /** Immutable provider order reference (same value the order id uses). */
     providerReference: text("provider_reference").notNull(),
     provenance: text("provenance").notNull(),
@@ -89,7 +90,12 @@ export const orderPaymentSessions = pgTable(
   },
   (t) => [
     uniqueIndex("order_payment_session_order_unique").on(t.orderId),
+    uniqueIndex("order_payment_session_order_group_unique").on(t.orderGroupId),
     uniqueIndex("order_payment_session_reference_unique").on(t.providerReference),
+    check(
+      "order_payment_session_owner_exclusive",
+      sql`(${t.orderId} is not null and ${t.orderGroupId} is null) or (${t.orderId} is null and ${t.orderGroupId} is not null)`
+    ),
     index("idx_order_payment_session_state").on(t.state, t.expiresAt),
     check(
       "order_payment_session_state_valid",

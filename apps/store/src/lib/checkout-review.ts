@@ -216,6 +216,108 @@ export function buildCheckoutReviewContextFingerprint(
   );
 }
 
+export interface MultiBranchCheckoutReviewBranchContext {
+  branchId: string;
+  fulfillmentMethod: "pickup" | "delivery";
+  pickupDate: string | null;
+  pickupTime: string | null;
+  courierId: number | null;
+  serviceId: number | null;
+  shippingBeforeSubsidy: string;
+}
+
+export interface MultiBranchCheckoutReviewContext {
+  clientId: string;
+  contactPhone: string;
+  contactEmail: string;
+  addressId: string | null;
+  branches: readonly MultiBranchCheckoutReviewBranchContext[];
+  promo: CheckoutReviewPromo;
+  pricing: CheckoutReviewPricing;
+  lines: readonly CheckoutReviewSelectionLine[];
+}
+
+export function buildMultiBranchCheckoutReviewContextFingerprint(
+  context: MultiBranchCheckoutReviewContext
+): string {
+  const selection = [...context.lines]
+    .sort((a, b) =>
+      a.cartItemId < b.cartItemId ? -1 : a.cartItemId > b.cartItemId ? 1 : 0
+    )
+    .map((line) => ({
+      cartItemId: line.cartItemId,
+      variantId: line.variantId,
+      branchId: line.branchId,
+      quantity: line.quantity,
+      sourceUnitPrice: line.sourceUnitPrice,
+    }));
+
+  const branches = [...context.branches]
+    .sort((a, b) => (a.branchId < b.branchId ? -1 : a.branchId > b.branchId ? 1 : 0))
+    .map((b) => ({
+      branchId: b.branchId,
+      fulfillmentMethod: b.fulfillmentMethod,
+      pickupDate: b.pickupDate,
+      pickupTime: b.pickupTime,
+      courierId: b.courierId,
+      serviceId: b.serviceId,
+      shippingBeforeSubsidy: b.shippingBeforeSubsidy,
+    }));
+
+  return sha256Hex(
+    JSON.stringify({
+      contextVersion: CHECKOUT_REVIEW_CONTEXT_VERSION,
+      multiBranch: true,
+      client: sha256Hex(context.clientId),
+      contact: contactDigest(context.contactPhone, context.contactEmail),
+      addressId: context.addressId,
+      branches,
+      promo:
+        context.promo.kind === "none"
+          ? { kind: "none" }
+          : context.promo.kind === "manual"
+            ? {
+                kind: "manual",
+                offerId: context.promo.offerId,
+                codeId: context.promo.codeId,
+                revisionId: context.promo.revisionId,
+                benefitId: context.promo.benefitId,
+                benefitAmount: context.promo.benefitAmount,
+              }
+            : {
+                kind: "public",
+                offerId: context.promo.offerId,
+                revisionId: context.promo.revisionId,
+                benefitId: context.promo.benefitId,
+                benefitAmount: context.promo.benefitAmount,
+              },
+      pricing: {
+        pricingContractVersion: context.pricing.pricingContractVersion,
+        pricingEngineVersion: context.pricing.pricingEngineVersion,
+        providerContractVersion: context.pricing.providerContractVersion,
+        currency: context.pricing.currency,
+        subtotal: context.pricing.subtotal,
+        discount: context.pricing.discount,
+        taxableBase: context.pricing.taxableBase,
+        shippingBeforeSubsidy: context.pricing.shippingBeforeSubsidy,
+        shippingSubsidy: context.pricing.shippingSubsidy,
+        shippingCost: context.pricing.shippingCost,
+        serviceFee: context.pricing.serviceFee,
+        ppnRatePercent: context.pricing.ppnRatePercent,
+        ppnAmount: context.pricing.ppnAmount,
+        total: context.pricing.total,
+        providerTax: context.pricing.providerTax
+          ? {
+              taxId: context.pricing.providerTax.taxId,
+              ratePercent: context.pricing.providerTax.ratePercent,
+            }
+          : null,
+      },
+      selection,
+    })
+  );
+}
+
 export class CheckoutReviewRequiredError extends Error {
   readonly code = "CHECKOUT_REVIEW_REQUIRED";
   constructor(

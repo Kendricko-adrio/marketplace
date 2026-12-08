@@ -217,6 +217,104 @@ export const addresses = pgTable("address", {
     .where(sql`${t.isDefault} = true`),
 ]);
 
+export interface OrderGroupPricingSnapshot {
+  pricingContractVersion: 1;
+  currency: "IDR";
+  subtotal: string;
+  goodsDiscount: string;
+  netGoods: string;
+  shippingBeforeSubsidy: string;
+  shippingSubsidy: string;
+  shippingCost: string;
+  ppnRatePercent: string;
+  ppnAmount: string;
+  total: string;
+  branches: Array<{
+    branchId: string;
+    fulfillmentMethod: "pickup" | "delivery";
+    subtotal: string;
+    goodsDiscount: string;
+    shippingCost: string;
+    ppnAmount: string;
+    total: string;
+  }>;
+}
+
+// Order Groups table (belongs to store clients).
+// Wrapper for multi-branch (and new single-branch) checkout transactions.
+// Fulfillment status is NEVER stored here — it is always derived deterministically
+// from the child Branch Orders (`orders`).
+export const orderGroups = pgTable("order_group", {
+  id: text("id").primaryKey(),
+  userId: text("user_id")
+    .notNull()
+    .references(() => clients.id, { onDelete: "restrict" }),
+  contactPhone: text("contact_phone").notNull(),
+  contactEmail: text("contact_email").notNull(),
+  addressId: text("address_id").references(() => addresses.id, {
+    onDelete: "set null",
+  }),
+  paymentStatus: text("payment_status")
+    .notNull()
+    .default("pending"), // pending | paid | failed
+  paymentMethod: text("payment_method"),
+  paymentFailureReason: text("payment_failure_reason"),
+  midtransFailureStatus: text("midtrans_failure_status"),
+  midtransTransactionId: text("midtrans_transaction_id"),
+  snapRedirectUrl: text("snap_redirect_url"),
+  subtotal: numeric("subtotal", { precision: 15, scale: 2 }).notNull(),
+  shippingCost: numeric("shipping_cost", { precision: 15, scale: 2 })
+    .notNull()
+    .default("0"),
+  discount: numeric("discount", { precision: 15, scale: 2 })
+    .notNull()
+    .default("0"),
+  shippingBeforeSubsidy: numeric("shipping_before_subsidy", { precision: 15, scale: 2 })
+    .notNull()
+    .default("0"),
+  shippingSubsidy: numeric("shipping_subsidy", { precision: 15, scale: 2 })
+    .notNull()
+    .default("0"),
+  merchantFunding: numeric("merchant_funding", { precision: 15, scale: 2 })
+    .notNull()
+    .default("0"),
+  serviceFee: numeric("service_fee", { precision: 15, scale: 2 })
+    .notNull()
+    .default("0"),
+  ppnRate: numeric("ppn_rate", { precision: 9, scale: 6 })
+    .notNull()
+    .default("0"),
+  ppnAmount: numeric("ppn_amount", { precision: 15, scale: 2 })
+    .notNull()
+    .default("0"),
+  total: numeric("total", { precision: 15, scale: 2 }).notNull(),
+  pricingContractVersion: integer("pricing_contract_version").notNull().default(1),
+  pricingSnapshot: jsonb("pricing_snapshot").$type<OrderGroupPricingSnapshot>(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique("order_group_id_user_id_unique").on(t.id, t.userId),
+  index("idx_order_group_user_created_at").on(t.userId, t.createdAt),
+  index("idx_order_group_payment_status_expires").on(t.paymentStatus, t.expiresAt),
+  check(
+    "order_group_payment_status_valid",
+    sql`${t.paymentStatus} in ('pending', 'paid', 'failed')`
+  ),
+  check(
+    "order_group_amounts_nonnegative",
+    sql`${t.subtotal} >= 0 and ${t.shippingCost} >= 0 and ${t.discount} >= 0 and ${t.shippingBeforeSubsidy} >= 0 and ${t.shippingSubsidy} >= 0 and ${t.merchantFunding} >= 0 and ${t.serviceFee} >= 0 and ${t.ppnAmount} >= 0 and ${t.total} >= 0`
+  ),
+  check(
+    "order_group_ppn_rate_valid",
+    sql`${t.ppnRate} >= 0 and ${t.ppnRate} <= 100`
+  ),
+  check(
+    "order_group_pricing_snapshot_size",
+    sql`${t.pricingSnapshot} is null or octet_length(${t.pricingSnapshot}::text) <= 262144`
+  ),
+]);
+
 // Orders table (belongs to store clients).
 // Retained transaction history: deleting a client must not erase its orders.
 // Phase 1 (pickup-in-store) uses English statuses and pickup fields.
@@ -224,6 +322,9 @@ export const addresses = pgTable("address", {
 // nullable for future Phase 2 shipping support.
 export const orders = pgTable("orders", {
   id: text("id").primaryKey(),
+  orderGroupId: text("order_group_id").references(() => orderGroups.id, {
+    onDelete: "restrict",
+  }),
   userId: text("user_id")
     .notNull()
     .references(() => clients.id, { onDelete: "restrict" }),
@@ -373,6 +474,11 @@ export const orders = pgTable("orders", {
   branchCreatedAtIdx: index("idx_orders_branch_created_at").on(
     t.branchId,
     t.createdAt
+  ),
+  orderGroupIdx: index("idx_orders_order_group").on(t.orderGroupId),
+  orderGroupBranchUnique: uniqueIndex("orders_order_group_branch_unique").on(
+    t.orderGroupId,
+    t.branchId
   ),
   pickupCodeUniqueIdx: uniqueIndex("orders_pickup_code_unique").on(t.pickupCode),
   statusCheck: check(
@@ -611,9 +717,26 @@ export const addressesRelations = relations(addresses, ({ one, many }) => ({
     references: [clients.id],
   }),
   orders: many(orders),
+  orderGroups: many(orderGroups),
+}));
+
+export const orderGroupsRelations = relations(orderGroups, ({ one, many }) => ({
+  user: one(clients, {
+    fields: [orderGroups.userId],
+    references: [clients.id],
+  }),
+  address: one(addresses, {
+    fields: [orderGroups.addressId],
+    references: [addresses.id],
+  }),
+  orders: many(orders),
 }));
 
 export const ordersRelations = relations(orders, ({ one, many }) => ({
+  orderGroup: one(orderGroups, {
+    fields: [orders.orderGroupId],
+    references: [orderGroups.id],
+  }),
   user: one(clients, {
     fields: [orders.userId],
     references: [clients.id],

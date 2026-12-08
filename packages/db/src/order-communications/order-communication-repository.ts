@@ -23,6 +23,7 @@ import {
   notifications,
   orderCommunicationEvents,
   orderEmailJobs,
+  orderGroups,
   orders,
   jubelioSalesOperations,
   deliveryShipments,
@@ -69,25 +70,81 @@ function safeErrorCode(code: string | null | undefined): string | null {
 // Event (fakta)
 // ---------------------------------------------------------------------------
 
+export type RecordOrderCommunicationEventInput =
+  | {
+      orderId: string;
+      orderGroupId?: never;
+      kind: OrderCommunicationKind;
+      source: string;
+      occurredAt: Date | null;
+      receivedAt: Date;
+    }
+  | {
+      orderGroupId: string;
+      orderId?: never;
+      kind: "payment_failed";
+      source: string;
+      occurredAt: Date | null;
+      receivedAt: Date;
+    };
+
 /**
- * Catat fakta komunikasi SEKALI per `(orderId, kind)`. Aman untuk replay dan
- * untuk pemanggil yang sudah berada di dalam transaksi bisnis.
+ * Catat fakta komunikasi SEKALI per `(orderId, kind)` atau `(orderGroupId, kind)`.
+ * Aman untuk replay dan untuk pemanggil yang sudah berada di dalam transaksi bisnis.
  */
 export async function recordOrderCommunicationEvent(
   tx: OrderCommunicationExecutor,
-  input: {
-    orderId: string;
-    kind: OrderCommunicationKind;
-    source: string;
-    occurredAt: Date | null;
-    receivedAt: Date;
-  }
+  input: RecordOrderCommunicationEventInput
 ): Promise<{ eventId: string; created: boolean }> {
+  if ("orderGroupId" in input && input.orderGroupId) {
+    const inserted = await tx
+      .insert(orderCommunicationEvents)
+      .values({
+        id: crypto.randomUUID(),
+        orderId: null,
+        orderGroupId: input.orderGroupId,
+        kind: input.kind,
+        source: input.source,
+        occurredAt: input.occurredAt,
+        receivedAt: input.receivedAt,
+      })
+      .onConflictDoNothing({
+        target: [
+          orderCommunicationEvents.orderGroupId,
+          orderCommunicationEvents.kind,
+        ],
+      })
+      .returning({ id: orderCommunicationEvents.id });
+    if (inserted.length > 0) {
+      return { eventId: inserted[0].id, created: true };
+    }
+    const existing = await tx
+      .select({ id: orderCommunicationEvents.id })
+      .from(orderCommunicationEvents)
+      .where(
+        and(
+          eq(orderCommunicationEvents.orderGroupId, input.orderGroupId),
+          eq(orderCommunicationEvents.kind, input.kind)
+        )
+      )
+      .limit(1);
+    if (!existing[0]) {
+      throw new Error("Order communication event could not be recorded");
+    }
+    return { eventId: existing[0].id, created: false };
+  }
+
+  const orderId = input.orderId;
+  if (!orderId) {
+    throw new Error("Order communication event requires orderId or orderGroupId");
+  }
+
   const inserted = await tx
     .insert(orderCommunicationEvents)
     .values({
       id: crypto.randomUUID(),
-      orderId: input.orderId,
+      orderId,
+      orderGroupId: null,
       kind: input.kind,
       source: input.source,
       occurredAt: input.occurredAt,
@@ -108,7 +165,7 @@ export async function recordOrderCommunicationEvent(
     .from(orderCommunicationEvents)
     .where(
       and(
-        eq(orderCommunicationEvents.orderId, input.orderId),
+        eq(orderCommunicationEvents.orderId, orderId),
         eq(orderCommunicationEvents.kind, input.kind)
       )
     )
@@ -218,7 +275,9 @@ export async function readOrderCommunicationState(
     .where(eq(orders.id, orderId))
     .limit(1);
   const order = orderRows[0];
-  if (!order) return null;
+  if (!order) {
+    return readOrderGroupCommunicationState(db, orderId);
+  }
 
   const [verifiedLedger, shipmentRows, eventRows, jobRows] = await Promise.all([
     readVerifiedLedger(db, orderId),
@@ -272,9 +331,72 @@ export async function readOrderCommunicationState(
   };
 }
 
+async function readOrderGroupCommunicationState(
+  db: OrderCommunicationExecutor,
+  orderGroupId: string
+): Promise<OrderCommunicationState | null> {
+  const groupRows = await db
+    .select({
+      id: orderGroups.id,
+      paymentStatus: orderGroups.paymentStatus,
+    })
+    .from(orderGroups)
+    .where(eq(orderGroups.id, orderGroupId))
+    .limit(1);
+  const group = groupRows[0];
+  if (!group) return null;
+
+  const [childOrders, eventRows, jobRows] = await Promise.all([
+    db
+      .select({
+        status: orders.status,
+        orderCommunicationVersion: orders.orderCommunicationVersion,
+      })
+      .from(orders)
+      .where(eq(orders.orderGroupId, orderGroupId)),
+    db
+      .select()
+      .from(orderCommunicationEvents)
+      .where(eq(orderCommunicationEvents.orderGroupId, orderGroupId)),
+    db
+      .select()
+      .from(orderEmailJobs)
+      .where(eq(orderEmailJobs.orderGroupId, orderGroupId)),
+  ]);
+
+  const orderCommunicationVersion =
+    childOrders.length > 0 &&
+    childOrders.every((child) => child.orderCommunicationVersion === 0)
+      ? 0
+      : 1;
+  const orderStatus =
+    group.paymentStatus === "failed" &&
+    (childOrders.length === 0 ||
+      childOrders.some((child) => child.status === "failed_payment"))
+      ? "failed_payment"
+      : (childOrders[0]?.status ?? "pending_payment");
+
+  return {
+    orderId: group.id,
+    orderCommunicationVersion,
+    stage: {
+      fulfillmentMethod: null,
+      orderStatus,
+      paymentStatus: group.paymentStatus,
+      ready: false,
+      inTransit: false,
+      delivered: false,
+      closedManually: false,
+    },
+    events: eventRows.map(toEventSnapshot),
+    emailJobs: jobRows.map(toJobSnapshot),
+  };
+}
+
 /**
  * Event committed yang masih punya efek belum diproduksi, dibatasi `limit` dan
- * hanya untuk order bermarker versi 1. Oldest first supaya batch selalu maju.
+ * hanya untuk order bermarker versi 1 (atau event `orderGroupId`). Oldest first
+ * supaya batch selalu maju.
  */
 export async function listProjectableOrderCommunications(
   db: OrderCommunicationExecutor,
@@ -291,16 +413,27 @@ export async function listProjectableOrderCommunications(
     )
   ) as SQL;
   const conditions: SQL[] = [
-    sql`${orders.orderCommunicationVersion} >= 1`,
+    or(
+      sql`${orders.orderCommunicationVersion} >= 1`,
+      sql`${orderCommunicationEvents.orderGroupId} is not null`
+    ) as SQL,
     pendingEffect,
   ];
   if (input.orderId) {
-    conditions.push(eq(orderCommunicationEvents.orderId, input.orderId));
+    conditions.push(
+      or(
+        eq(orderCommunicationEvents.orderId, input.orderId),
+        eq(orderCommunicationEvents.orderGroupId, input.orderId)
+      ) as SQL
+    );
   }
   const rows = await db
-    .select({ orderId: orderCommunicationEvents.orderId })
+    .select({
+      orderId: orderCommunicationEvents.orderId,
+      orderGroupId: orderCommunicationEvents.orderGroupId,
+    })
     .from(orderCommunicationEvents)
-    .innerJoin(orders, eq(orders.id, orderCommunicationEvents.orderId))
+    .leftJoin(orders, eq(orders.id, orderCommunicationEvents.orderId))
     .where(and(...conditions))
     .orderBy(asc(orderCommunicationEvents.receivedAt))
     .limit(Math.max(1, input.limit));
@@ -308,9 +441,10 @@ export async function listProjectableOrderCommunications(
   const states: OrderCommunicationState[] = [];
   const seen = new Set<string>();
   for (const row of rows) {
-    if (seen.has(row.orderId)) continue;
-    seen.add(row.orderId);
-    const state = await readOrderCommunicationState(db, row.orderId);
+    const targetId = row.orderId ?? row.orderGroupId;
+    if (!targetId || seen.has(targetId)) continue;
+    seen.add(targetId);
+    const state = await readOrderCommunicationState(db, targetId);
     if (state) states.push(state);
   }
   return states;
@@ -322,13 +456,42 @@ export async function listProjectableOrderCommunications(
 
 async function ensureEmailJob(
   db: OrderCommunicationExecutor,
-  input: { eventId: string; orderId: string; kind: OrderEmailKind; now: Date }
+  input: {
+    eventId: string;
+    orderId: string | null;
+    orderGroupId: string | null;
+    kind: OrderEmailKind;
+    now: Date;
+  }
 ): Promise<boolean> {
+  if (input.orderGroupId) {
+    const inserted = await db
+      .insert(orderEmailJobs)
+      .values({
+        id: crypto.randomUUID(),
+        orderId: null,
+        orderGroupId: input.orderGroupId,
+        kind: input.kind,
+        eventId: input.eventId,
+        status: "pending",
+        attemptCount: 0,
+        nextAttemptAt: input.now,
+        createdAt: input.now,
+        updatedAt: input.now,
+      })
+      .onConflictDoNothing({
+        target: [orderEmailJobs.orderGroupId, orderEmailJobs.kind],
+      })
+      .returning({ id: orderEmailJobs.id });
+    return inserted.length > 0;
+  }
+  if (!input.orderId) return false;
   const inserted = await db
     .insert(orderEmailJobs)
     .values({
       id: crypto.randomUUID(),
       orderId: input.orderId,
+      orderGroupId: null,
       kind: input.kind,
       eventId: input.eventId,
       status: "pending",
@@ -364,11 +527,14 @@ export async function materializeOrderCommunicationEffects(
   const event = eventRows[0];
   if (!event) return { emailJobCreated: false, notificationCreated: false };
 
+  const targetId = event.orderId ?? event.orderGroupId;
+  if (!targetId) return { emailJobCreated: false, notificationCreated: false };
+
   // Keadaan authoritative dibaca SEKALI: efek apa pun (job email maupun
   // notifikasi) hanya diproduksi bila tahapnya masih tahap terakhir. Kondisi
   // terbaru selalu mengalahkan email/notifikasi lama, dan order versi 0 tidak
   // pernah menghasilkan efek.
-  const state = await readOrderCommunicationState(db, event.orderId);
+  const state = await readOrderCommunicationState(db, targetId);
 
   let emailJobCreated = false;
   if (isOrderEmailKind(event.kind) && event.emailJobCreatedAt == null) {
@@ -379,6 +545,7 @@ export async function materializeOrderCommunicationEffects(
       emailJobCreated = await ensureEmailJob(db, {
         eventId: event.id,
         orderId: event.orderId,
+        orderGroupId: event.orderGroupId,
         kind: event.kind,
         now: input.now,
       });
@@ -396,6 +563,7 @@ export async function materializeOrderCommunicationEffects(
 
   let notificationCreated = false;
   if (
+    event.orderId != null &&
     event.kind === "delivery_ready" &&
     event.notificationCreatedAt == null
   ) {
@@ -524,6 +692,7 @@ export async function claimDueOrderEmailJobs(
         .returning({
           id: orderEmailJobs.id,
           orderId: orderEmailJobs.orderId,
+          orderGroupId: orderEmailJobs.orderGroupId,
           kind: orderEmailJobs.kind,
           eventId: orderEmailJobs.eventId,
           attemptCount: orderEmailJobs.attemptCount,
@@ -534,9 +703,11 @@ export async function claimDueOrderEmailJobs(
       if (!row || row.claimToken !== claimToken || row.leaseUntil == null) {
         continue;
       }
+      const targetId = row.orderId ?? row.orderGroupId;
+      if (!targetId) continue;
       claimed.push({
         id: row.id,
-        orderId: row.orderId,
+        orderId: targetId,
         kind: row.kind as OrderEmailKind,
         eventId: row.eventId,
         attemptCount: row.attemptCount,

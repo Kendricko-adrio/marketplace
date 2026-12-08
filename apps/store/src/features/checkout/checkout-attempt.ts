@@ -1,18 +1,30 @@
-import type { CheckoutAttemptState, CheckoutFailureCode, CheckoutAttemptSnapshot } from "@marketplace/db/src/schema/checkout";
+import type {
+  CheckoutAttemptState,
+  CheckoutFailureCode,
+  CheckoutAttemptSnapshot,
+  CheckoutAttemptSnapshotV2,
+} from "@marketplace/db/src/schema/checkout";
 import type { PublicOfferCandidate } from "@/lib/discount-selection";
-export type { CheckoutAttemptState, CheckoutFailureCode, CheckoutAttemptSnapshot } from "@marketplace/db/src/schema/checkout";
+export type {
+  CheckoutAttemptState,
+  CheckoutFailureCode,
+  CheckoutAttemptSnapshot,
+  CheckoutAttemptSnapshotV2,
+} from "@marketplace/db/src/schema/checkout";
 
 export interface ReserveCheckoutAttemptInput {
   attemptId: string;
   clientId: string;
-  branchId: string;
+  branchId: string | null;
+  lifecycleVersion?: 2 | 3;
   requestKey: string;
   fingerprint: string;
   reservedOrderId: string;
-  snapshot: CheckoutAttemptSnapshot;
+  snapshot: CheckoutAttemptSnapshot | CheckoutAttemptSnapshotV2;
   paymentStartedAt: Date;
   expiresAt: Date;
   stockObservedAt: Date;
+  stockObservedAtByBranch?: Record<string, Date>;
   offerCandidate: PublicOfferCandidate | null;
   now?: Date;
 }

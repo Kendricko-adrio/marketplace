@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   buildCheckoutReviewContextFingerprint,
+  buildMultiBranchCheckoutReviewContextFingerprint,
   createCheckoutReviewToken,
   promoSelectionDigest,
   verifyCheckoutReviewToken,
@@ -200,5 +201,88 @@ describe("verifyCheckoutReviewToken — expiry", () => {
     expect(() =>
       verifyCheckoutReviewToken(issued.reviewToken, new Date(exp * 1000))
     ).toThrowError(/Periksa kembali/);
+  });
+});
+
+describe("buildMultiBranchCheckoutReviewContextFingerprint", () => {
+  it("produces deterministic SHA-256 fingerprint independent of branch/line order and sensitive to branch fulfillment changes", () => {
+    const baseInput = {
+      clientId: "client-1",
+      contactPhone: "08123456789",
+      contactEmail: "customer@example.test",
+      addressId: "addr-1",
+      branches: [
+        {
+          branchId: "branch-b",
+          fulfillmentMethod: "delivery" as const,
+          pickupDate: null,
+          pickupTime: null,
+          courierId: 13,
+          serviceId: 1327,
+          shippingBeforeSubsidy: "20000",
+        },
+        {
+          branchId: "branch-a",
+          fulfillmentMethod: "pickup" as const,
+          pickupDate: "2026-12-10",
+          pickupTime: "10:00",
+          courierId: null,
+          serviceId: null,
+          shippingBeforeSubsidy: "0",
+        },
+      ],
+      promo: { kind: "none" } as const,
+      pricing: {
+        subtotal: "300000",
+        discount: "0",
+        taxableBase: "300000",
+        shippingBeforeSubsidy: "20000",
+        shippingSubsidy: "0",
+        shippingCost: "20000",
+        serviceFee: "0",
+        ppnRatePercent: "11",
+        ppnAmount: "33000",
+        total: "353000",
+        currency: "IDR",
+        pricingContractVersion: 1,
+        pricingEngineVersion: 1,
+        providerContractVersion: 3,
+        providerTax: { taxId: -2, ratePercent: "11" },
+      },
+      lines: [
+        {
+          cartItemId: "item-2",
+          variantId: "var-2",
+          branchId: "branch-b",
+          quantity: 1,
+          sourceUnitPrice: "100000",
+        },
+        {
+          cartItemId: "item-1",
+          variantId: "var-1",
+          branchId: "branch-a",
+          quantity: 1,
+          sourceUnitPrice: "200000",
+        },
+      ],
+    };
+
+    const fp1 = buildMultiBranchCheckoutReviewContextFingerprint(baseInput);
+    const fp2 = buildMultiBranchCheckoutReviewContextFingerprint({
+      ...baseInput,
+      branches: [...baseInput.branches].reverse(),
+      lines: [...baseInput.lines].reverse(),
+    });
+    expect(fp1).toMatch(/^[a-f0-9]{64}$/);
+    expect(fp2).toBe(fp1);
+
+    const changedCourier = buildMultiBranchCheckoutReviewContextFingerprint({
+      ...baseInput,
+      branches: [
+        { ...baseInput.branches[0], serviceId: 9999 },
+        baseInput.branches[1],
+      ],
+    });
+    expect(changedCourier).not.toBe(fp1);
   });
 });

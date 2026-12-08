@@ -16,7 +16,7 @@ import {
 import { relations, sql } from "drizzle-orm";
 
 import { clients, users } from "./auth";
-import { orderItems, orders } from "./orders";
+import { orderItems, orders, orderGroups } from "./orders";
 import { checkoutAttempts } from "./checkout";
 import type { DiscountDraftConfiguration } from "../discount-draft";
 
@@ -565,6 +565,7 @@ export const discountRedemptions = pgTable(
   {
     id: text("id").primaryKey(),
     orderId: text("order_id"),
+    orderGroupId: text("order_group_id"),
     checkoutAttemptId: text("checkout_attempt_id"),
     clientId: text("client_id").notNull(),
     offerId: text("offer_id").notNull(),
@@ -603,23 +604,34 @@ export const discountRedemptions = pgTable(
       .defaultNow(),
   },
   (t) => [
-    // ONE Redemption per order — for every status, released included.
+    // ONE Redemption per order or order_group — for every status, released included.
     uniqueIndex("discount_redemption_order_unique").on(t.orderId),
+    uniqueIndex("discount_redemption_order_group_unique").on(t.orderGroupId),
     uniqueIndex("discount_redemption_attempt_unique").on(t.checkoutAttemptId),
     foreignKey({ name: "discount_redemption_attempt_owner_fk", columns: [t.checkoutAttemptId, t.clientId],
       foreignColumns: [checkoutAttempts.id, checkoutAttempts.clientId] }).onDelete("restrict").onUpdate("restrict"),
     foreignKey({ name: "discount_redemption_attempt_order_fk", columns: [t.checkoutAttemptId, t.orderId],
       foreignColumns: [checkoutAttempts.id, checkoutAttempts.orderId] }).onDelete("restrict").onUpdate("restrict"),
-    check("discount_redemption_owner_required", sql`${t.orderId} IS NOT NULL OR ${t.checkoutAttemptId} IS NOT NULL`),
-    check("discount_redemption_consumed_order_required", sql`${t.status} <> 'consumed' OR ${t.orderId} IS NOT NULL`),
+    foreignKey({ name: "discount_redemption_attempt_group_fk", columns: [t.checkoutAttemptId, t.orderGroupId],
+      foreignColumns: [checkoutAttempts.id, checkoutAttempts.orderGroupId] }).onDelete("restrict").onUpdate("restrict"),
+    check("discount_redemption_owner_required", sql`${t.orderId} IS NOT NULL OR ${t.orderGroupId} IS NOT NULL OR ${t.checkoutAttemptId} IS NOT NULL`),
+    check("discount_redemption_consumed_order_required", sql`${t.status} <> 'consumed' OR ${t.orderId} IS NOT NULL OR ${t.orderGroupId} IS NOT NULL`),
+    check("discount_redemption_order_group_exclusive", sql`not (${t.orderId} is not null and ${t.orderGroupId} is not null)`),
     // Composite ownership targets for `order_discount_allocation`.
     unique("discount_redemption_order_id_unique").on(t.orderId, t.id),
     unique("discount_redemption_id_benefit_unique").on(t.id, t.benefitId),
-    // Redemption owner is the order owner (composite FK to orders(id,user_id)).
+    // Redemption owner is the order or order_group owner.
     foreignKey({
       name: "discount_redemption_order_owner_fk",
       columns: [t.orderId, t.clientId],
       foreignColumns: [orders.id, orders.userId],
+    })
+      .onDelete("restrict")
+      .onUpdate("restrict"),
+    foreignKey({
+      name: "discount_redemption_group_owner_fk",
+      columns: [t.orderGroupId, t.clientId],
+      foreignColumns: [orderGroups.id, orderGroups.userId],
     })
       .onDelete("restrict")
       .onUpdate("restrict"),
@@ -787,9 +799,9 @@ export const orderDiscountAllocations = pgTable(
     uniqueIndex("order_discount_allocation_item_component_unique")
       .on(t.orderId, t.orderItemId, t.component)
       .where(sql`${t.component} in ('markdown', 'offer_goods')`),
-    // At most one shipping subsidy allocation per Redemption.
+    // At most one shipping subsidy allocation per (Redemption, Branch Order).
     uniqueIndex("order_discount_allocation_shipping_unique")
-      .on(t.redemptionId)
+      .on(t.redemptionId, t.orderId)
       .where(sql`${t.component} = 'offer_shipping'`),
     foreignKey({
       name: "order_discount_allocation_order_fk",
@@ -803,14 +815,6 @@ export const orderDiscountAllocations = pgTable(
       name: "order_discount_allocation_item_ownership_fk",
       columns: [t.orderId, t.orderItemId],
       foreignColumns: [orderItems.orderId, orderItems.id],
-    })
-      .onDelete("restrict")
-      .onUpdate("restrict"),
-    // The Redemption belongs to the same order.
-    foreignKey({
-      name: "order_discount_allocation_redemption_ownership_fk",
-      columns: [t.orderId, t.redemptionId],
-      foreignColumns: [discountRedemptions.orderId, discountRedemptions.id],
     })
       .onDelete("restrict")
       .onUpdate("restrict"),
@@ -918,6 +922,10 @@ export const discountRedemptionsRelations = relations(
     order: one(orders, {
       fields: [discountRedemptions.orderId],
       references: [orders.id],
+    }),
+    orderGroup: one(orderGroups, {
+      fields: [discountRedemptions.orderGroupId],
+      references: [orderGroups.id],
     }),
     client: one(clients, {
       fields: [discountRedemptions.clientId],

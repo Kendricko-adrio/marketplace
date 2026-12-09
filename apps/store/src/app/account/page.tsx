@@ -1,7 +1,6 @@
 "use client";
 import { Suspense, useState, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import Image from "next/image";
 import {
   User,
   Package,
@@ -11,6 +10,10 @@ import {
   PackageOpen,
 } from "lucide-react";
 import { AddressBookPanel } from "@/components/account/AddressBookPanel";
+import {
+  OrderHistoryCard,
+  type OrderHistoryEntry,
+} from "@/components/orders/OrderHistoryCard";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -20,86 +23,10 @@ import {
   CardDescription,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { StatusBadge } from "@/components/ui/status-badge";
-import { getStatusTone } from "@marketplace/ui/src/lib/status-presentation";
 import { getStatusToneClassName } from "@marketplace/ui/src/lib/status-styles";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { useSession, authClient, signOut } from "@/lib/auth-client";
 import type { User as AuthUser } from "@/lib/auth";
-
-interface OrderItem {
-  id: string;
-  orderId: string;
-  variantId: string;
-  productName: string;
-  variantInfo: string | null;
-  price: string;
-  quantity: number;
-  createdAt: string;
-  productId: string;
-  imageUrl: string | null;
-}
-
-interface OrderBranchSummary {
-  orderId: string;
-  branchId: string | null;
-  branchName: string;
-  city: string | null;
-  status: string;
-  fulfillmentMethod: string;
-  fulfillmentBlockedReason: string | null;
-  itemCount: number;
-  total: string;
-}
-
-interface Order {
-  id: string;
-  userId: string;
-  status: string;
-  paymentMethod: string | null;
-  paymentStatus: string;
-  subtotal: string;
-  shippingCost: string;
-  discount: string;
-  serviceFee: string;
-  total: string;
-  snapRedirectUrl?: string | null;
-  createdAt: string;
-  branches?: OrderBranchSummary[];
-  items: OrderItem[];
-}
-
-const ORDER_STATUS_LABELS: Record<string, string> = {
-  pending_payment: "Pending Payment",
-  processing: "Processing",
-  ready_for_pickup: "Ready for Pickup",
-  partially_completed: "Sebagian Selesai",
-  paid_blocked: "Menunggu Verifikasi",
-  completed: "Completed",
-  cancelled: "Cancelled",
-  failed_payment: "Payment Failed",
-};
-
-function resolveOrderTone(status: string) {
-  if (status === "partially_completed") return "info" as const;
-  if (status === "paid_blocked") return "progress" as const;
-  return getStatusTone("order", status);
-}
-
-/** Status asing/kosong tidak pernah ditampilkan sebagai identifier mentah. */
-const UNKNOWN_ORDER_STATUS_LABEL = "Status pesanan belum tersedia";
-
-function formatDate(dateStr: string) {
-  return new Date(dateStr).toLocaleDateString("id-ID", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
-}
-
-function formatRupiah(value: string) {
-  return `Rp ${parseFloat(value).toLocaleString("id-ID")}`;
-}
 
 function validatePhone(phone: string): string | null {
   if (!phone) return "Nomor telepon wajib diisi.";
@@ -123,7 +50,7 @@ function AccountContent() {
         ? "addresses"
         : "profile";
   const { data: session } = useSession();
-  const [orders, setOrders] = useState<Order[]>([]);
+  const [orders, setOrders] = useState<OrderHistoryEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [ordersRetryKey, setOrdersRetryKey] = useState(0);
@@ -309,8 +236,40 @@ function AccountContent() {
 
               {/* Loading */}
               {loading && (
-                <div className="flex items-center justify-center py-16">
-                  <Loader2 className="h-8 w-8 animate-spin text-primary" />
+                <div className="space-y-4" role="status" aria-live="polite">
+                  <div className="flex items-center gap-2 text-muted-foreground">
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                    <span className="text-sm font-medium">
+                      Memuat riwayat pesanan…
+                    </span>
+                  </div>
+                  <div className="animate-pulse space-y-4" aria-hidden>
+                    {[0, 1].map((idx) => (
+                      <Card key={idx} className="overflow-hidden">
+                        <div className="border-b px-5 py-3 flex items-center justify-between">
+                          <div className="h-4 w-44 rounded bg-border" />
+                          <div className="h-5 w-28 rounded-full bg-border" />
+                        </div>
+                        <div className="p-5 space-y-4">
+                          <div className="h-4 w-48 rounded bg-border" />
+                          <div className="flex gap-3">
+                            <div className="h-14 w-14 rounded-md bg-border shrink-0" />
+                            <div className="flex-1 space-y-2">
+                              <div className="h-4 w-2/3 rounded bg-border" />
+                              <div className="h-3 w-1/3 rounded bg-border" />
+                            </div>
+                          </div>
+                        </div>
+                        <div className="border-t px-5 py-3.5 flex items-center justify-between">
+                          <div className="space-y-1.5">
+                            <div className="h-3 w-28 rounded bg-border" />
+                            <div className="h-5 w-32 rounded bg-border" />
+                          </div>
+                          <div className="h-8 w-24 rounded-md bg-border" />
+                        </div>
+                      </Card>
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -341,122 +300,18 @@ function AccountContent() {
               {/* Order List */}
               {!loading && !error && orders.length > 0 && (
                 <div className="space-y-4">
-                  {orders.map((order) => {
-                    const statusLabel =
-                      ORDER_STATUS_LABELS[order.status] ??
-                      UNKNOWN_ORDER_STATUS_LABEL;
-                    const statusTone = resolveOrderTone(order.status);
-                    const firstItem = order.items[0];
-                    const otherCount = order.items.length - 1;
-                    const isMultiBranch =
-                      Array.isArray(order.branches) &&
-                      order.branches.length >= 2;
-
-                    return (
-                      <Card key={order.id} className="overflow-hidden">
-                        <CardHeader className="bg-muted/30 py-3 px-6 flex flex-row items-center justify-between space-y-0">
-                          <div className="flex items-center gap-4 text-sm">
-                            <span className="font-semibold">
-                              {formatDate(order.createdAt)}
-                            </span>
-                            <span className="text-muted-foreground font-mono text-xs">
-                              {order.id.slice(0, 8)}...
-                            </span>
-                          </div>
-                          <StatusBadge tone={statusTone}>{statusLabel}</StatusBadge>
-                        </CardHeader>
-                        <CardContent className="p-6">
-                          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-                            {isMultiBranch ? (
-                              <div className="w-full sm:flex-1 space-y-2">
-                                {order.branches!.map((branch) => {
-                                  const branchLabel =
-                                    ORDER_STATUS_LABELS[branch.status] ??
-                                    UNKNOWN_ORDER_STATUS_LABEL;
-                                  const branchTone = branch.fulfillmentBlockedReason
-                                    ? ("progress" as const)
-                                    : resolveOrderTone(branch.status);
-                                  return (
-                                    <div
-                                      key={branch.orderId}
-                                      className="flex flex-wrap items-center justify-between gap-2 text-sm"
-                                    >
-                                      <span className="font-medium">
-                                        {branch.branchName} · {branch.itemCount}{" "}
-                                        barang
-                                      </span>
-                                      <StatusBadge tone={branchTone}>
-                                        {branch.fulfillmentBlockedReason
-                                          ? "Menunggu Verifikasi"
-                                          : branchLabel}
-                                      </StatusBadge>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            ) : (
-                              <div className="flex gap-4">
-                                <div className="h-16 w-16 bg-muted rounded-md overflow-hidden flex items-center justify-center text-muted-foreground shrink-0">
-                                  {firstItem?.imageUrl ? (
-                                    <Image
-                                      src={firstItem.imageUrl}
-                                      alt={firstItem.productName}
-                                      width={64}
-                                      height={64}
-                                      className="object-cover w-full h-full"
-                                    />
-                                  ) : (
-                                    <Package className="h-6 w-6" />
-                                  )}
-                                </div>
-                                <div>
-                                  <h4 className="font-medium">
-                                    {firstItem?.productName ?? "Produk"}
-                                  </h4>
-                                  {otherCount > 0 && (
-                                    <p className="text-sm text-muted-foreground">
-                                      + {otherCount} barang lainnya
-                                    </p>
-                                  )}
-                                </div>
-                              </div>
-                            )}
-                            <div className="text-right shrink-0">
-                              <p className="text-sm text-muted-foreground">
-                                Total Belanja
-                              </p>
-                              <p className="font-bold text-lg">
-                                {formatRupiah(order.total)}
-                              </p>
-                            </div>
-                          </div>
-                          <div className="flex justify-end gap-3 mt-6">
-                            {order.status === "pending_payment" &&
-                              order.snapRedirectUrl && (
-                                <Button
-                                  size="sm"
-                                  onClick={() => {
-                                    window.location.href =
-                                      order.snapRedirectUrl!;
-                                  }}
-                                >
-                                  Bayar Sekarang
-                                </Button>
-                              )}
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() =>
-                                router.push(`/account/orders/${order.id}`)
-                              }
-                            >
-                              Lihat Detail
-                            </Button>
-                          </div>
-                        </CardContent>
-                      </Card>
-                    );
-                  })}
+                  {orders.map((order) => (
+                    <OrderHistoryCard
+                      key={order.id}
+                      order={order}
+                      onViewDetail={(orderId) =>
+                        router.push(`/account/orders/${orderId}`)
+                      }
+                      onPayNow={(redirectUrl) => {
+                        window.location.href = redirectUrl;
+                      }}
+                    />
+                  ))}
                 </div>
               )}
             </div>

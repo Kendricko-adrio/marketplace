@@ -22,11 +22,9 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { StatusBadge } from "@/components/ui/status-badge";
-import {
-  getStatusTone,
-  type StatusTone,
-} from "@marketplace/ui/src/lib/status-presentation";
+import type { StatusTone } from "@marketplace/ui/src/lib/status-presentation";
 import { getStatusToneClassName } from "@marketplace/ui/src/lib/status-styles";
+import { resolveOrderStatusPresentation } from "@/components/orders/order-history-presentation";
 import { OrderFulfillmentPanel } from "@/components/orders/OrderFulfillmentPanel";
 import { OrderPaymentSummary } from "@/components/orders/OrderPaymentSummary";
 import type {
@@ -40,17 +38,6 @@ import {
   formatTrackingTime,
 } from "@/components/orders/order-detail-format";
 import { useCopyFeedback } from "@/components/orders/use-copy-feedback";
-
-const ORDER_STATUS_LABELS: Record<string, string> = {
-  pending_payment: "Menunggu pembayaran",
-  processing: "Pesanan diproses",
-  ready_for_pickup: "Siap diambil",
-  partially_completed: "Sebagian selesai",
-  paid_blocked: "Menunggu verifikasi",
-  completed: "Pesanan selesai",
-  cancelled: "Pesanan dibatalkan",
-  failed_payment: "Pembayaran gagal",
-};
 
 interface OrderBranchDetail {
   orderId: string;
@@ -74,14 +61,6 @@ interface OrderBranchDetail {
 type MultiBranchOrderDetail = OrderDetail & {
   branches?: OrderBranchDetail[];
 };
-
-function resolveOrderStatusTone(status: string): StatusTone {
-  if (status === "partially_completed") return "info";
-  if (status === "paid_blocked") return "progress";
-  return getStatusTone("order", status);
-}
-
-const UNKNOWN_STATUS_LABEL = "Status pesanan belum tersedia";
 
 const LOAD_ERROR_MESSAGE =
   "Detail pesanan belum dapat dimuat. Silakan coba lagi.";
@@ -235,7 +214,10 @@ export default function OrderDetailPage() {
     }
   }, [orderId]);
 
-  const goToHistory = useCallback(() => router.push("/account"), [router]);
+  const goToHistory = useCallback(
+    () => router.push("/account?tab=orders"),
+    [router]
+  );
 
   if (initialLoading) {
     return (
@@ -313,9 +295,10 @@ export default function OrderDetailPage() {
     );
   }
 
-  const knownStatus = Boolean(ORDER_STATUS_LABELS[order.status]);
-  const statusLabel = ORDER_STATUS_LABELS[order.status] ?? UNKNOWN_STATUS_LABEL;
-  const statusToneKey: StatusTone = resolveOrderStatusTone(order.status);
+  const orderStatusPresentation = resolveOrderStatusPresentation(order.status);
+  const knownStatus = orderStatusPresentation.known;
+  const statusLabel = orderStatusPresentation.label;
+  const statusToneKey: StatusTone = orderStatusPresentation.tone;
   const isMultiBranch =
     Array.isArray(order.branches) && order.branches.length >= 2;
   const isBlocked =
@@ -684,11 +667,10 @@ export default function OrderDetailPage() {
                 branchItem.fulfillmentMethod === "delivery"
                   ? "Pengiriman"
                   : "Ambil di cabang";
-              const branchStatusLabel =
-                ORDER_STATUS_LABELS[branchItem.status] ?? UNKNOWN_STATUS_LABEL;
-              const branchTone = branchItem.fulfillmentBlockedReason
-                ? ("progress" as const)
-                : resolveOrderStatusTone(branchItem.status);
+              const branchPresentation = resolveOrderStatusPresentation(
+                branchItem.status,
+                { blocked: Boolean(branchItem.fulfillmentBlockedReason) }
+              );
               const isBranchPickupReady =
                 branchItem.fulfillmentMethod !== "delivery" &&
                 branchItem.status === "ready_for_pickup" &&
@@ -708,10 +690,8 @@ export default function OrderDetailPage() {
                         {branchMethodLabel}
                       </p>
                     </div>
-                    <StatusBadge tone={branchTone}>
-                      {branchItem.fulfillmentBlockedReason
-                        ? "Sedang diverifikasi"
-                        : branchStatusLabel}
+                    <StatusBadge tone={branchPresentation.tone}>
+                      {branchPresentation.label}
                     </StatusBadge>
                   </CardHeader>
                   <CardContent className="space-y-4 text-sm">

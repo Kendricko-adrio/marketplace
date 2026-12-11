@@ -40,7 +40,7 @@ async function validatePickupStep(request: NextRequest): Promise<Response> {
 
     if (!parsed.success) {
       return NextResponse.json(
-        { success: false, error: "Invalid request body" },
+        { success: false, error: "Data yang dikirim tidak valid. Silakan periksa kembali." },
         { status: 400 }
       );
     }
@@ -56,14 +56,14 @@ async function validatePickupStep(request: NextRequest): Promise<Response> {
 
     if (branch.length === 0) {
       return NextResponse.json(
-        { success: false, error: "Branch not found" },
+        { success: false, error: "Cabang tidak ditemukan." },
         { status: 404 }
       );
     }
 
     if (branch[0].status !== "aktif") {
       return NextResponse.json(
-        { success: false, error: "Branch is not available" },
+        { success: false, error: "Cabang tidak tersedia." },
         { status: 400 }
       );
     }
@@ -91,7 +91,7 @@ async function validatePickupStep(request: NextRequest): Promise<Response> {
       new ValidateStep2LogError()
     );
     return NextResponse.json(
-      { success: false, error: "Failed to validate pickup slot" },
+      { success: false, error: "Gagal memeriksa jadwal pengambilan." },
       { status: 500 }
     );
   }

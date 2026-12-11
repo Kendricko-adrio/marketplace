@@ -1,4 +1,4 @@
-import { and, asc, eq, lt } from "drizzle-orm";
+import { and, asc, eq, isNull, lt } from "drizzle-orm";
 import { db, orderPaymentSessions, orders } from "@/db";
 
 /**
@@ -101,7 +101,7 @@ export async function listDuePendingPaymentOrders(
   return database
     .select({ id: orders.id })
     .from(orders)
-    .where(and(eq(orders.status, "pending_payment"), lt(orders.expiresAt, input.now)))
+    .where(and(eq(orders.status, "pending_payment"), lt(orders.expiresAt, input.now), isNull(orders.orderGroupId)))
     .orderBy(asc(orders.expiresAt), asc(orders.id))
     .limit(limit);
 }

@@ -47,7 +47,7 @@ async function getBranch(
 
     if (branch.length === 0) {
       return NextResponse.json(
-        { success: false, error: "Branch not found" },
+        { success: false, error: "Cabang tidak ditemukan." },
         { status: 404 }
       );
     }
@@ -62,7 +62,7 @@ async function getBranch(
       new BranchDetailLogError()
     );
     return NextResponse.json(
-      { success: false, error: "Failed to fetch branch" },
+      { success: false, error: "Gagal memuat data cabang." },
       { status: 500 }
     );
   }

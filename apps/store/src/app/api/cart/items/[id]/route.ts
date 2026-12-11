@@ -44,7 +44,7 @@ async function updateCartItem(
 
     if (!parsed.success) {
       return NextResponse.json(
-        { success: false, error: "Invalid request body" },
+        { success: false, error: "Data yang dikirim tidak valid. Silakan periksa kembali." },
         { status: 400 }
       );
     }
@@ -60,7 +60,7 @@ async function updateCartItem(
 
     if (cart.length === 0) {
       return NextResponse.json(
-        { success: false, error: "Cart not found" },
+        { success: false, error: "Keranjang belanja tidak ditemukan." },
         { status: 404 }
       );
     }
@@ -74,7 +74,7 @@ async function updateCartItem(
 
     if (item.length === 0) {
       return NextResponse.json(
-        { success: false, error: "Cart item not found" },
+        { success: false, error: "Produk tidak ditemukan di keranjang." },
         { status: 404 }
       );
     }
@@ -122,7 +122,7 @@ async function updateCartItem(
       new RouteLogError("cart item update failed")
     );
     return NextResponse.json(
-      { success: false, error: "Failed to update cart item" },
+      { success: false, error: "Gagal memperbarui jumlah produk." },
       { status: 500 }
     );
   }
@@ -148,7 +148,7 @@ async function removeCartItem(
 
     if (cart.length === 0) {
       return NextResponse.json(
-        { success: false, error: "Cart not found" },
+        { success: false, error: "Keranjang belanja tidak ditemukan." },
         { status: 404 }
       );
     }
@@ -169,7 +169,7 @@ async function removeCartItem(
       new RouteLogError("cart item remove failed")
     );
     return NextResponse.json(
-      { success: false, error: "Failed to remove cart item" },
+      { success: false, error: "Gagal menghapus produk dari keranjang." },
       { status: 500 }
     );
   }

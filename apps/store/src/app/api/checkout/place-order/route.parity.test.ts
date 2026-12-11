@@ -92,7 +92,7 @@ describe("place-order POST parity before structural extraction", () => {
   it.each([pickup, delivery])("reaches the same empty-cart outcome for valid method-aware input %#", async (body) => {
     const response = await submit(body);
     expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ success: false, error: "Cart is empty" });
+    expect(await response.json()).toEqual({ success: false, error: "Keranjang belanja Anda masih kosong." });
     expect(state.reads).toEqual(["pause", "contract", "cart"]);
   });
   it.each([
@@ -105,7 +105,7 @@ describe("place-order POST parity before structural extraction", () => {
   ])("rejects invalid input before any config or DB access %#", async (body) => {
     const response = await submit(body);
     expect(response.status).toBe(400);
-    expect(await response.json()).toMatchObject({ success: false, error: "Invalid request body", details: expect.any(Array) });
+    expect(await response.json()).toMatchObject({ success: false, error: "Data yang dikirim tidak valid. Silakan periksa kembali.", details: expect.any(Array) });
     expect(state.reads).toEqual([]);
   });
   it.each(["true", " TRUE "])("keeps emergency pause fail-closed (%s)", async (paused) => {
@@ -123,7 +123,7 @@ describe("place-order POST parity before structural extraction", () => {
   it("rejects versioned selection under contract 0", async () => {
     const response = await submit({ ...pickup, promoSelection: { kind: "none" } });
     expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ success: false, code: "UNSUPPORTED_VERSION", error: "Checkout berversi belum aktif." });
+    expect(await response.json()).toEqual({ success: false, code: "UNSUPPORTED_VERSION", error: "Layanan checkout sedang tidak tersedia. Silakan coba beberapa saat lagi." });
     expect(state.reads).toEqual(["pause", "contract"]);
   });
   it("requires review under contract 1 before reading cart", async () => {
@@ -137,11 +137,11 @@ describe("place-order POST parity before structural extraction", () => {
   it.each([
     { error: new CheckoutInputError("Too large", 413), status: 413, body: { success: false, error: "Too large" }, cache: null, retry: null },
     { error: new PricingContractError("PRICING_INPUT_INVALID", "Source changed"), status: 400, body: { success: false, error: "Data harga atau keranjang tidak valid.", code: "PRICING_INPUT_INVALID" }, cache: null, retry: null },
-    { error: new CheckoutReviewUnavailableError("No secret"), status: 503, body: { success: false, code: "PRICING_UNAVAILABLE", error: "Review checkout belum tersedia.", requestId: "canonical-request" }, cache: "no-store", retry: null },
+    { error: new CheckoutReviewUnavailableError("No secret"), status: 503, body: { success: false, code: "PRICING_UNAVAILABLE", error: "Ringkasan pesanan belum tersedia.", requestId: "canonical-request" }, cache: "no-store", retry: null },
     { error: new RedemptionReviewChangedError(), status: 409, body: { success: false, code: "CHECKOUT_REVIEW_REQUIRED", error: "Pilihan promo berubah. Periksa kembali pesanan.", requestId: "canonical-request" }, cache: "no-store", retry: null },
     { error: new CheckoutAdmissionError(503, "POLICY_UNAVAILABLE", 7), status: 503, body: { success: false, code: "POLICY_UNAVAILABLE", error: "Checkout belum tersedia. Coba beberapa saat lagi.", requestId: "canonical-request" }, cache: "no-store", retry: "7" },
     { error: new CheckoutReviewRequiredError("promo_increase"), status: 409, body: { success: false, code: "CHECKOUT_REVIEW_REQUIRED", error: "Konfirmasi kenaikan total setelah mengganti promo diperlukan.", requestId: "canonical-request", data: { requiresAcknowledgement: "promo_increase" } }, cache: "no-store", retry: null },
-    { error: new Error("Private provider response"), status: 500, body: { success: false, error: "Failed to place order" }, cache: null, retry: null },
+    { error: new Error("Private provider response"), status: 500, body: { success: false, error: "Gagal membuat pesanan. Silakan coba lagi." }, cache: null, retry: null },
   ])("preserves workflow error status/body/headers ($status, $body.code)", async ({ error, status, body, cache, retry }) => {
     state.accessError = error;
     const response = await submit();

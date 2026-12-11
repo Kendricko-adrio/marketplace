@@ -15,7 +15,7 @@ async function assertNoHorizontalOverflow(page: Page) {
   await page.setViewportSize({ width: 1280, height: 800 });
 }
 
-async function setupMultiBranchCart(page: Page) {
+async function setupMultiBranchCart(page: Page, sameVariant = false) {
   if (process.env.E2E_PROVIDER_MOCKS !== "true") {
     throw new Error("Multi-branch checkout mock requires E2E_PROVIDER_MOCKS=true");
   }
@@ -50,7 +50,7 @@ async function setupMultiBranchCart(page: Page) {
         data: {
           id: "cart-1",
           itemCount: 2,
-          subtotal: 300000,
+          subtotal: sameVariant ? 400000 : 300000,
           ppnRatePercent: 0,
           items: [
             {
@@ -83,14 +83,14 @@ async function setupMultiBranchCart(page: Page) {
               id: "item-bdg",
               quantity: 1,
               available: 4,
-              variantId: "var-bdg",
+              variantId: sameVariant ? "var-jkt" : "var-bdg",
               branchId: "branch-bdg",
               variant: {
-                id: "var-bdg",
-                sku: "SKU-BDG",
-                color: "Putih",
-                size: "M",
-                price: "100000",
+                id: sameVariant ? "var-jkt" : "var-bdg",
+                sku: sameVariant ? "SKU-JKT" : "SKU-BDG",
+                color: sameVariant ? "Hitam" : "Putih",
+                size: sameVariant ? "42" : "M",
+                price: sameVariant ? "200000" : "100000",
               },
               branch: {
                 id: "branch-bdg",
@@ -148,6 +148,14 @@ async function setupMultiBranchCart(page: Page) {
 }
 
 test.describe("Multi-branch /cart selection & validation", () => {
+  test("varian sama dari dua cabang tetap tampil dan subtotal digabung", async ({ page }) => {
+    await setupMultiBranchCart(page, true);
+    await page.goto("/cart");
+    await page.getByRole("checkbox", { name: /Pilih semua/i }).click();
+    await expect(page.getByText("Cabang Jakarta (1 barang)")).toBeVisible();
+    await expect(page.getByText("Cabang Bandung (1 barang)")).toBeVisible();
+    await expect(page.getByText("Rp 400.000").last()).toBeVisible();
+  });
   test("customer dapat memilih item dari 2 cabang via Pilih semua dan lanjut ke /checkout", async ({
     page,
   }) => {
@@ -215,6 +223,7 @@ test.describe("Multi-branch /checkout Step 1-2", () => {
     expect(signIn.ok()).toBe(true);
 
     const previewPayloads: Array<Record<string, unknown>> = [];
+    const promoPayloads: Array<Record<string, unknown>> = [];
 
     await page.route("**/api/**", async (route) => {
       const url = new URL(route.request().url());
@@ -338,10 +347,15 @@ test.describe("Multi-branch /checkout Step 1-2", () => {
       } else if (path === "/api/checkout/validate-step-2") {
         body = { success: true };
       } else if (path === "/api/discounts/available") {
+        promoPayloads.push(route.request().postDataJSON() as Record<string, unknown>);
         body = {
           success: true,
-          data: { page: 1, pageCount: 1, items: [], selectedOffer: null },
+          data: { page: 1, pageSize: 10, totalItems: 1, totalPages: 1, selectedOffer: null, selectedOfferUnavailable: false,
+            items: [{ offerId: "offer-1", name: "Promo gabungan", benefitAmount: "25000", benefitKind: "fixed_goods", rate: null, capAmount: null, minSubtotal: "250000", endsAt: null, eligible: true, reason: null, reasonMessage: null, estimatedSavings: "25000", estimatedTotal: "295000", recommended: true }] },
         };
+      } else if (path === "/api/checkout/place-order") {
+        status = 409;
+        body = { success: false, code: "CHECKOUT_STOCK_ADJUSTED", error: "Stok berubah. Periksa kembali pesanan.", adjustments: [{ cartItemId: "item-bdg", productName: "Kaos Lari Bandung", requestedQuantity: 2, availableQuantity: 1, branchId: "branch-bdg", branchName: "Cabang Bandung" }] };
       } else if (path === "/api/checkout/preview") {
         previewPayloads.push(route.request().postDataJSON() as Record<string, unknown>);
         body = {
@@ -408,6 +422,19 @@ test.describe("Multi-branch /checkout Step 1-2", () => {
     await expect(page.getByText("Ringkasan Pesanan per Cabang")).toBeVisible();
     await expect(page.getByText("Rp 320.000").last()).toBeVisible();
     expect(previewPayloads).toHaveLength(1);
+    await page.getByRole("button", { name: "Pilih promo", exact: true }).click();
+    const promoDialog = page.getByRole("dialog");
+    await expect(promoDialog.getByText("Promo gabungan")).toBeVisible();
+    expect(promoPayloads.some((payload) =>
+      JSON.stringify(payload.selectedItemIds) === JSON.stringify(["item-jkt", "item-bdg"]) &&
+      payload.fulfillmentMethod === "delivery" && payload.shippingBeforeSubsidy === "20000"
+    )).toBe(true);
+    await page.keyboard.press("Escape");
+    await page.locator("#checkout-confirm").check();
+    await page.getByRole("button", { name: /Bayar Sekarang/i }).click();
+    await expect(page.getByText("Stok berubah. Periksa kembali pesanan.")).toBeVisible();
+    await expect(bandungCard.getByRole("radio", { name: /JNE REG/i })).not.toBeChecked();
+    await expect(page.getByRole("button", { name: /Lanjut ke Pembayaran/i })).toBeDisabled();
     await assertNoHorizontalOverflow(page);
   });
 });

@@ -43,6 +43,7 @@ import {
   pickupReadyEmailText,
 } from "@/lib/email-templates-order";
 import { createModuleLogger } from "@/lib/logger";
+import { formatCustomerPaymentFailureReason } from "@/lib/customer-order-errors";
 import {
   renderDeliveryOrderEmail,
   type DeliveryEmailOrder,
@@ -372,7 +373,9 @@ async function buildOrderEmailContent(
     };
   }
 
-  const reason = order.paymentFailureReason ?? "Pembayaran tidak dapat diselesaikan";
+  const reason =
+    formatCustomerPaymentFailureReason(order.paymentFailureReason) ??
+    "Pembayaran tidak dapat diselesaikan.";
   return {
     ok: true,
     content: {

@@ -370,7 +370,7 @@ export default function DeliveryQuotePanel({
   );
 
   return (
-    <section aria-label="Quote Pengiriman" className="space-y-4">
+    <section aria-label="Pilihan Pengiriman" className="space-y-4">
       <div>
         <h3 className="mb-3 text-base font-semibold">Alamat Pengiriman</h3>
         {addresses === null && !addressLoadError && (

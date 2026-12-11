@@ -239,34 +239,44 @@ function mapPickupSlotError(raw: string | undefined): {
   field: "date" | "time";
   message: string;
 } {
-  const range = raw?.match(/^Pickup time must be between (\d{2}:\d{2}) and (\d{2}:\d{2})/);
+  const range =
+    raw?.match(/^Jam pengambilan harus antara (\d{2}:\d{2}) dan (\d{2}:\d{2})/) ??
+    raw?.match(/^Pickup time must be between (\d{2}:\d{2}) and (\d{2}:\d{2})/);
   if (range) {
     return {
       field: "time",
-      message: `Waktu pickup harus antara ${range[1]} dan ${range[2]}.`,
+      message: `Jam pengambilan harus antara ${range[1]} dan ${range[2]}.`,
     };
   }
   switch (raw) {
+    case "Tanggal pengambilan wajib diisi.":
     case "Pickup date is required.":
-      return { field: "date", message: "Pilih tanggal pickup." };
+      return { field: "date", message: "Pilih tanggal pengambilan." };
+    case "Jam pengambilan wajib diisi.":
     case "Pickup time is required.":
-      return { field: "time", message: "Pilih jam pickup." };
+      return { field: "time", message: "Pilih jam pengambilan." };
+    case "Tanggal pengambilan tidak valid.":
     case "Invalid pickup date.":
-      return { field: "date", message: "Tanggal pickup tidak valid. Pilih tanggal lain." };
+      return { field: "date", message: "Tanggal pengambilan tidak valid. Pilih tanggal lain." };
+    case "Jam pengambilan tidak valid.":
     case "Invalid pickup time.":
-      return { field: "time", message: "Jam pickup tidak valid. Pilih jam lain." };
+      return { field: "time", message: "Jam pengambilan tidak valid. Pilih jam lain." };
+    case "Tanggal pengambilan tidak boleh di masa lalu.":
     case "Pickup date cannot be in the past.":
-      return { field: "date", message: "Tanggal pickup sudah lewat. Pilih tanggal lain." };
+      return { field: "date", message: "Tanggal pengambilan sudah lewat. Pilih tanggal lain." };
+    case "Tanggal dan jam pengambilan harus di waktu mendatang.":
     case "Pickup date and time must be in the future.":
-      return { field: "time", message: "Tanggal dan jam pickup harus di masa depan." };
+      return { field: "time", message: "Tanggal dan jam pengambilan harus di waktu mendatang." };
+    case "Cabang tutup pada hari yang dipilih.":
     case "Branch is closed on the selected day.":
       return { field: "date", message: "Cabang tutup pada tanggal ini. Pilih tanggal lain." };
+    case "Cabang tidak tersedia.":
     case "Branch is not available":
-      return { field: "date", message: "Cabang ini belum tersedia untuk pickup." };
+      return { field: "date", message: "Cabang ini belum tersedia untuk pengambilan." };
     default:
       return {
         field: "time",
-        message: "Slot pickup belum dapat diverifikasi. Coba lagi.",
+        message: "Jadwal pengambilan belum dapat diperiksa. Silakan coba lagi.",
       };
   }
 }
@@ -389,6 +399,7 @@ export default function CheckoutPage() {
   >("pickup");
   const [deliveryService, setDeliveryService] = useState<DeliveryQuoteService | null>(null);
   const [deliveryPending, setDeliveryPending] = useState(false);
+  const [stockResetVersion, setStockResetVersion] = useState(0);
   // Ticket 04: the approval needs the chosen address + the reprice sync.
   const [deliveryAddressId, setDeliveryAddressId] = useState<string | null>(null);
   // Alamat create/edit yang belum selesai: tidak boleh quote/Lanjut/submit
@@ -1366,7 +1377,7 @@ export default function CheckoutPage() {
             setConfirmed(false);
             return;
           }
-          toast.error(result.error || "Review checkout belum tersedia.");
+          toast.error(result.error || "Ringkasan pesanan belum tersedia.");
           if (typeof result.code === "string" && result.code.startsWith("PROMO_")) {
             void loadPromos();
           }
@@ -1391,7 +1402,7 @@ export default function CheckoutPage() {
             : intent,
           requestPromoSelection()
         );
-      } catch { toast.error("Review checkout belum dapat dibaca. Silakan coba lagi."); }
+      } catch { toast.error("Ringkasan pesanan belum dapat dimuat. Silakan coba lagi."); }
       finally { setReviewing(false); }
       return;
     }
@@ -1590,7 +1601,14 @@ export default function CheckoutPage() {
     setConfirmed(false);
     setStockAdjustmentMessage(data.error || "Stok berubah. Jumlah pesanan telah disesuaikan. Periksa kembali pesanan sebelum melanjutkan.");
     refreshCart();
-    if (fulfillmentMethod === "delivery") {
+    if (isMultiBranch && anyMultiDelivery) {
+      setBranchStates((current) => Object.fromEntries(
+        Object.entries(current).map(([branchId, state]) => [branchId,
+          state.fulfillmentMethod === "delivery" ? { ...state, deliveryService: null } : state])
+      ));
+      setStockResetVersion((version) => version + 1);
+      setStep(1);
+    } else if (!isMultiBranch && fulfillmentMethod === "delivery") {
       setDeliveryService(null);
       setRepriceSync(null);
       setRepriceShown(false);
@@ -1638,7 +1656,7 @@ export default function CheckoutPage() {
         ...(acknowledgements ? { acknowledgements } : {}),
       } };
       try { sessionStorage.setItem(requestStorageKey, JSON.stringify(record)); }
-      catch { toast.error("Browser tidak dapat menyimpan request checkout. Izinkan penyimpanan lalu coba lagi."); return; }
+      catch { toast.error("Browser tidak mengizinkan penyimpanan data sementara. Aktifkan penyimpanan browser lalu coba lagi."); return; }
       requestInFlight.current = true; setPendingRequest(record); setSubmitting(true);
       try { await submitVersioned(record); }
       finally { requestInFlight.current = false; setSubmitting(false); }
@@ -1745,7 +1763,7 @@ export default function CheckoutPage() {
         return;
       }
       if (!data.success) {
-        toast.error(data.error || "Failed to place order.");
+        toast.error(data.error || "Gagal membuat pesanan. Silakan coba lagi.");
         return;
       }
       // Order placed successfully — refresh the navbar cart badge so it
@@ -1755,10 +1773,10 @@ export default function CheckoutPage() {
         // Redirect to Midtrans Snap payment page
         window.location.href = data.redirectUrl;
       } else {
-        toast.error("Unexpected payment response. Please try again.");
+        toast.error("Terjadi kendala saat menyiapkan pembayaran. Silakan coba lagi.");
       }
     } catch {
-      toast.error("An error occurred. Please try again.");
+      toast.error("Terjadi kesalahan. Silakan coba lagi.");
     } finally {
       setSubmitting(false);
     }
@@ -2144,12 +2162,12 @@ export default function CheckoutPage() {
                               branchId={group.branchId}
                               branchName={group.branchName}
                               itemIds={group.items.map((i) => i.id)}
-                              itemsKey={group.items
+                              itemsKey={`${group.items
                                 .map(
                                   (i) =>
                                     `${i.id}:${i.quantity}:${i.variant.price}:${i.branchId ?? ""}`
                                 )
-                                .join("|")}
+                                .join("|")}|r${stockResetVersion}`}
                               addressId={deliveryAddressId}
                               onServiceChange={(svc) =>
                                 updateBranchState(group.branchId, (prev) => ({

@@ -15,7 +15,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import * as schema from "@marketplace/db/src/schema";
 
 // Dynamic import AFTER dotenv: `@/db` reads DATABASE_URL at module load.
-const { DiscountAvailabilityError, readAvailableOffers } = await import(
+const { DiscountAvailabilityError, readAvailableOffers, readAvailablePromoCandidates, loadPickupSelectionContext } = await import(
   "./discount-availability"
 );
 
@@ -25,6 +25,7 @@ const PREFIX = `discount-availability-${crypto.randomUUID()}`;
 const clientVerified = `${PREFIX}-client-verified`;
 const clientUnverified = `${PREFIX}-client-unverified`;
 const branchId = `${PREFIX}-branch`;
+const secondBranchId = `${PREFIX}-branch-2`;
 const productId = `${PREFIX}-product`;
 const variantA = `${PREFIX}-variant-a`;
 const variantB = `${PREFIX}-variant-b`;
@@ -178,6 +179,10 @@ beforeAll(async () => {
     [branchId, "Availability Fixture", PREFIX]
   );
   await pool.query(
+    `insert into branch (id, name, code, city, address) values ($1,$2,$3,'Test','Test')`,
+    [secondBranchId, "Availability Fixture 2", `${PREFIX}-2`]
+  );
+  await pool.query(
     `insert into product (id, name, slug, base_price) values ($1,$2,$3,'150000')`,
     [productId, "Availability Fixture", PREFIX]
   );
@@ -202,6 +207,11 @@ beforeAll(async () => {
       `${PREFIX}-item-unverified`,
       `${PREFIX}-cart-unverified`,
     ]
+  );
+
+  await pool.query(
+    `insert into cart_item (id, cart_id, variant_id, branch_id, quantity) values ($1,$2,$3,$4,1)`,
+    [`${PREFIX}-item-second-branch`, `${PREFIX}-cart-verified`, variantA, secondBranchId]
   );
 
   for (const offer of offers) {
@@ -289,7 +299,7 @@ afterAll(async () => {
     await pool.query(`delete from discount_offer where id like $1`, [`${PREFIX}%`]);
     await pool.query(`delete from product_variant where id in ($1,$2)`, [variantA, variantB]);
     await pool.query(`delete from product where id=$1`, [productId]);
-    await pool.query(`delete from branch where id=$1`, [branchId]);
+    await pool.query(`delete from branch where id in ($1,$2)`, [branchId, secondBranchId]);
     await pool.query(`delete from client where id in ($1,$2)`, [clientVerified, clientUnverified]);
   } finally {
     await pool.end();
@@ -299,6 +309,27 @@ afterAll(async () => {
 const selected = [`${PREFIX}-item-a`, `${PREFIX}-item-b`];
 
 describe("readAvailableOffers — discovery dan reason", () => {
+  it("menghitung eligibility dan ranking gabungan untuk varian sama lintas cabang", async () => {
+    const selectedItemIds = [`${PREFIX}-item-a`, `${PREFIX}-item-second-branch`];
+    const input = { clientId: clientVerified, selectedItemIds, now: NOW,
+      fulfillment: { fulfillmentMethod: "delivery" as const, shippingBeforeSubsidy: "20000" } };
+    const context = await loadPickupSelectionContext(input, db!);
+    expect(new Set(context.branchIds)).toEqual(new Set([branchId, secondBranchId]));
+    expect(context.branchIds).toContain(context.branchId);
+    expect(context.linesByBranch.get(branchId)).toHaveLength(1);
+    expect(context.linesByBranch.get(secondBranchId)).toHaveLength(1);
+    expect(context.subtotalAfterMarkdown).toBe(BigInt(300000));
+    const { baseline, candidates } = await readAvailablePromoCandidates(input, db!);
+    expect(baseline.subtotal).toBe("300000");
+    expect(baseline.shippingBeforeSubsidy).toBe("20000");
+    expect(candidates.find((item) => item.name === "Beta")).toMatchObject({ eligible: true });
+    const page = await readAvailablePromoPage({ ...input, page: 1 }, db!);
+    const lambda = page.items.find((item) => item.name === "Lambda");
+    const beta = page.items.find((item) => item.name === "Beta");
+    expect(lambda).toMatchObject({ eligible: true, benefitAmount: "37500" });
+    expect(beta).toMatchObject({ eligible: true, benefitAmount: "25000" });
+    expect(page.items.indexOf(lambda!)).toBeLessThan(page.items.indexOf(beta!));
+  });
   it("hanya Offer publik enabled dengan waktu aktif; sisanya disabled dengan alasan aman", async () => {
     const result = await readAvailableOffers(
       { clientId: clientVerified, selectedItemIds: selected, now: NOW },

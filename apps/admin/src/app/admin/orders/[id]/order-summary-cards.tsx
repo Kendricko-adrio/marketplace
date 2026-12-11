@@ -34,6 +34,21 @@ export interface StockOperation {
   updatedAt: string;
 }
 
+export interface SalesOperation {
+  id: string;
+  type: string;
+  status: string;
+  reference: string;
+  salesOrderId: number | null;
+  invoiceId: number | null;
+  paymentId: number | null;
+  attemptCount: number;
+  dispatchedAt: string | null;
+  confirmedAt: string | null;
+  lastError: string | null;
+  updatedAt: string;
+}
+
 export interface ShipmentLedgerRow {
   state: string;
   awb: string | null;
@@ -142,6 +157,8 @@ export interface OrderDetail {
   } | null;
   items: OrderItem[];
   stockOperations: StockOperation[];
+  salesOperations?: SalesOperation[];
+  actorNames?: Record<string, string>;
   promo: {
     offerName: string | null;
     benefitAmount: string;
@@ -159,44 +176,155 @@ export interface OrderSummaryCardsProps {
 }
 
 /**
- * Menampilkan ringkasan keuangan pengiriman (khusus delivery), info customer & cabang/pickup,
- * serta daftar barang dan rincian pembayaran.
+ * Menampilkan ringkasan item pesanan, rincian pembayaran, info customer,
+ * dan lokasi pengambilan (khusus pickup; asal kirim delivery tampil di Detail Pengiriman).
  */
 export function OrderSummaryCards({
   order,
   isDeliveryOrder,
   formatDate,
 }: OrderSummaryCardsProps) {
-  return (
-    <div className="space-y-5">
-      <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-        <Card>
-          <CardContent className="p-6">
-            <h3 className="mb-4 font-semibold">Customer</h3>
-            <div className="space-y-2 text-sm">
-              <div className="font-medium">{order.customer.name}</div>
-              <div className="flex items-center gap-2 text-muted-foreground">
-                <Mail className="h-4 w-4" aria-hidden="true" />{" "}
-                {order.customer.email}
+  const customerCard = (
+    <Card>
+      <CardContent className="p-6">
+        <h3 className="mb-4 font-semibold">Customer</h3>
+        <div className="space-y-2 text-sm">
+          <div className="font-medium">{order.customer.name}</div>
+          <div className="flex items-center gap-2 text-muted-foreground">
+            <Mail className="h-4 w-4 shrink-0" aria-hidden="true" />{" "}
+            <span className="min-w-0 break-all">{order.customer.email}</span>
+          </div>
+          <div className="flex items-center gap-2 text-muted-foreground">
+            <Phone className="h-4 w-4 shrink-0" aria-hidden="true" />{" "}
+            <span>{order.contactPhone}</span>
+          </div>
+        </div>
+      </CardContent>
+    </Card>
+  );
+
+  const itemsCard = (
+    <Card>
+      <CardContent className="p-6">
+        <h3 className="mb-4 font-semibold">Item Pesanan</h3>
+        <div className="space-y-3">
+          {order.items.map((item) => (
+            <div
+              key={item.id}
+              className="flex items-center gap-4 rounded-lg border p-3"
+            >
+              <div className="relative h-16 w-16 flex-shrink-0 overflow-hidden rounded-md bg-secondary/50">
+                {item.imageUrl && (
+                  <Image
+                    src={toStoreUrl(item.imageUrl)}
+                    alt={item.productName}
+                    fill
+                    className="object-cover"
+                  />
+                )}
               </div>
-              <div className="flex items-center gap-2 text-muted-foreground">
-                <Phone className="h-4 w-4" aria-hidden="true" />{" "}
-                {order.contactPhone}
+              <div className="min-w-0 flex-1">
+                <div className="line-clamp-1 font-medium">
+                  {item.productName}
+                </div>
+                {item.variantInfo && (
+                  <div className="text-sm text-muted-foreground">
+                    {item.variantInfo}
+                  </div>
+                )}
+                <div className="text-sm text-muted-foreground">
+                  Jumlah: {item.quantity}
+                </div>
+              </div>
+              <div className="shrink-0 font-medium tabular-nums">
+                Rp{" "}
+                {(parseFloat(item.price) * item.quantity).toLocaleString(
+                  "id-ID"
+                )}
               </div>
             </div>
-          </CardContent>
-        </Card>
+          ))}
+        </div>
+
+        <div className="mt-6 space-y-2 border-t pt-4">
+          <div className="flex justify-between text-sm">
+            <span className="text-muted-foreground">Subtotal</span>
+            <span className="tabular-nums">
+              Rp {parseFloat(order.subtotal).toLocaleString("id-ID")}
+            </span>
+          </div>
+          <div className="flex justify-between text-sm">
+            <span className="text-muted-foreground">Diskon</span>
+            <span className="tabular-nums">
+              -Rp {parseFloat(order.discount).toLocaleString("id-ID")}
+            </span>
+          </div>
+          {order.promo && (
+            <div className="flex justify-between text-sm">
+              <span className="text-muted-foreground">
+                Promo {order.promo.offerName ?? "(tanpa nama)"}
+              </span>
+              <span className="tabular-nums">
+                {order.promo.status} · Rp{" "}
+                {parseFloat(order.promo.benefitAmount).toLocaleString("id-ID")}
+              </span>
+            </div>
+          )}
+          <div className="flex justify-between text-sm">
+            <span className="text-muted-foreground">
+              PPN ({parseFloat(order.ppnRate)}%)
+            </span>
+            <span className="tabular-nums">
+              Rp {parseFloat(order.ppnAmount).toLocaleString("id-ID")}
+            </span>
+          </div>
+          <div className="flex justify-between text-sm">
+            <span className="text-muted-foreground">Ongkos Kirim</span>
+            <span className="tabular-nums">
+              Rp {parseFloat(order.shippingCost).toLocaleString("id-ID")}
+            </span>
+          </div>
+          {parseFloat(order.serviceFee) > 0 && (
+            <div className="flex justify-between text-sm">
+              <span className="text-muted-foreground">Biaya Layanan</span>
+              <span className="tabular-nums">
+                Rp {parseFloat(order.serviceFee).toLocaleString("id-ID")}
+              </span>
+            </div>
+          )}
+          <div className="flex justify-between border-t pt-2 font-bold">
+            <span>Total Pembayaran</span>
+            <span className="text-primary tabular-nums">
+              Rp {parseFloat(order.total).toLocaleString("id-ID")}
+            </span>
+          </div>
+        </div>
+      </CardContent>
+    </Card>
+  );
+
+  if (isDeliveryOrder) {
+    return (
+      <div className="space-y-5">
+        {itemsCard}
+        {customerCard}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+        {customerCard}
 
         <Card>
           <CardContent className="p-6">
-            <h3 className="mb-4 font-semibold">
-              {isDeliveryOrder ? "Asal kirim" : "Lokasi Pengambilan"}
-            </h3>
+            <h3 className="mb-4 font-semibold">Lokasi Pengambilan</h3>
             {order.branch ? (
               <div className="space-y-2 text-sm">
                 <div className="flex items-start gap-2">
                   <MapPin
-                    className="mt-0.5 h-4 w-4 text-primary"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-primary"
                     aria-hidden="true"
                   />
                   <div>
@@ -208,13 +336,13 @@ export function OrderSummaryCards({
                 </div>
                 {order.pickupDate && (
                   <div className="flex items-center gap-2 text-muted-foreground">
-                    <Calendar className="h-4 w-4" aria-hidden="true" />
+                    <Calendar className="h-4 w-4 shrink-0" aria-hidden="true" />
                     {formatDate(order.pickupDate)}
                   </div>
                 )}
                 {order.pickupTime && (
                   <div className="flex items-center gap-2 text-muted-foreground">
-                    <Clock className="h-4 w-4" aria-hidden="true" />{" "}
+                    <Clock className="h-4 w-4 shrink-0" aria-hidden="true" />{" "}
                     {order.pickupTime}
                   </div>
                 )}
@@ -228,101 +356,7 @@ export function OrderSummaryCards({
         </Card>
       </div>
 
-      <Card>
-        <CardContent className="p-6">
-          <h3 className="mb-4 font-semibold">Item Pesanan</h3>
-          <div className="space-y-3">
-            {order.items.map((item) => (
-              <div
-                key={item.id}
-                className="flex items-center gap-4 rounded-lg border p-3"
-              >
-                <div className="relative h-16 w-16 flex-shrink-0 overflow-hidden rounded-md bg-secondary/50">
-                  {item.imageUrl && (
-                    <Image
-                      src={toStoreUrl(item.imageUrl)}
-                      alt={item.productName}
-                      fill
-                      className="object-cover"
-                    />
-                  )}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="line-clamp-1 font-medium">
-                    {item.productName}
-                  </div>
-                  {item.variantInfo && (
-                    <div className="text-sm text-muted-foreground">
-                      {item.variantInfo}
-                    </div>
-                  )}
-                  <div className="text-sm text-muted-foreground">
-                    Jumlah: {item.quantity}
-                  </div>
-                </div>
-                <div className="font-medium">
-                  Rp{" "}
-                  {(parseFloat(item.price) * item.quantity).toLocaleString(
-                    "id-ID"
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <div className="mt-6 space-y-2 border-t pt-4">
-            <div className="flex justify-between text-sm">
-              <span className="text-muted-foreground">Subtotal</span>
-              <span>Rp {parseFloat(order.subtotal).toLocaleString("id-ID")}</span>
-            </div>
-            <div className="flex justify-between text-sm">
-              <span className="text-muted-foreground">Diskon</span>
-              <span>
-                -Rp {parseFloat(order.discount).toLocaleString("id-ID")}
-              </span>
-            </div>
-            {order.promo && (
-              <div className="flex justify-between text-sm">
-                <span className="text-muted-foreground">
-                  Promo {order.promo.offerName ?? "(tanpa nama)"}
-                </span>
-                <span>
-                  {order.promo.status} · Rp{" "}
-                  {parseFloat(order.promo.benefitAmount).toLocaleString("id-ID")}
-                </span>
-              </div>
-            )}
-            <div className="flex justify-between text-sm">
-              <span className="text-muted-foreground">
-                PPN ({parseFloat(order.ppnRate)}%)
-              </span>
-              <span>
-                Rp {parseFloat(order.ppnAmount).toLocaleString("id-ID")}
-              </span>
-            </div>
-            <div className="flex justify-between text-sm">
-              <span className="text-muted-foreground">Ongkos Kirim</span>
-              <span>
-                Rp {parseFloat(order.shippingCost).toLocaleString("id-ID")}
-              </span>
-            </div>
-            {parseFloat(order.serviceFee) > 0 && (
-              <div className="flex justify-between text-sm">
-                <span className="text-muted-foreground">Biaya Layanan</span>
-                <span>
-                  Rp {parseFloat(order.serviceFee).toLocaleString("id-ID")}
-                </span>
-              </div>
-            )}
-            <div className="flex justify-between border-t pt-2 font-bold">
-              <span>Total Pembayaran</span>
-              <span className="text-primary">
-                Rp {parseFloat(order.total).toLocaleString("id-ID")}
-              </span>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
+      {itemsCard}
     </div>
   );
 }

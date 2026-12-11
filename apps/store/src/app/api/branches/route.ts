@@ -57,7 +57,7 @@ async function listPublicBranches(request: NextRequest): Promise<Response> {
       new BranchesListLogError()
     );
     return NextResponse.json(
-      { success: false, error: "Failed to fetch branches" },
+      { success: false, error: "Gagal memuat data cabang." },
       { status: 500 }
     );
   }

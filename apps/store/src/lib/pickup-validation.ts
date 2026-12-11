@@ -65,14 +65,14 @@ export function validatePickupSlot(
   pickupTime: string, // "HH:mm"
   now: Date = new Date()
 ): PickupValidationResult {
-  if (!pickupDate) return { ok: false, error: "Pickup date is required." };
-  if (!pickupTime) return { ok: false, error: "Pickup time is required." };
+  if (!pickupDate) return { ok: false, error: "Tanggal pengambilan wajib diisi." };
+  if (!pickupTime) return { ok: false, error: "Jam pengambilan wajib diisi." };
 
   if (!/^\d{4}-\d{2}-\d{2}$/.test(pickupDate)) {
-    return { ok: false, error: "Invalid pickup date." };
+    return { ok: false, error: "Tanggal pengambilan tidak valid." };
   }
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(pickupTime)) {
-    return { ok: false, error: "Invalid pickup time." };
+    return { ok: false, error: "Jam pengambilan tidak valid." };
   }
 
   const [y, mo, d] = pickupDate.split("-").map(Number);
@@ -83,7 +83,7 @@ export function validatePickupSlot(
     date.getUTCMonth() !== mo - 1 ||
     date.getUTCDate() !== d
   ) {
-    return { ok: false, error: "Invalid pickup date." };
+    return { ok: false, error: "Tanggal pengambilan tidak valid." };
   }
 
   const jakartaDateParts = new Intl.DateTimeFormat("en-CA", {
@@ -97,24 +97,24 @@ export function validatePickupSlot(
   const todayInJakarta = `${part("year")}-${part("month")}-${part("day")}`;
 
   if (pickupDate < todayInJakarta) {
-    return { ok: false, error: "Pickup date cannot be in the past." };
+    return { ok: false, error: "Tanggal pengambilan tidak boleh di masa lalu." };
   }
 
   const dayHours = operatingHours?.[DAY_KEYS[date.getUTCDay()]] ?? null;
   if (!dayHours) {
-    return { ok: false, error: "Branch is closed on the selected day." };
+    return { ok: false, error: "Cabang tutup pada hari yang dipilih." };
   }
 
   const slots = generateTimeSlots(dayHours);
   if (!slots.includes(pickupTime)) {
     return {
       ok: false,
-      error: `Pickup time must be between ${dayHours.open} and ${dayHours.close} (30-min intervals).`,
+      error: `Jam pengambilan harus antara ${dayHours.open} dan ${dayHours.close} (kelipatan 30 menit).`,
     };
   }
 
   if (pickupDateToInstant(pickupDate, pickupTime) <= now) {
-    return { ok: false, error: "Pickup date and time must be in the future." };
+    return { ok: false, error: "Tanggal dan jam pengambilan harus di waktu mendatang." };
   }
 
   return { ok: true };

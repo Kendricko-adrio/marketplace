@@ -17,8 +17,12 @@ import { asc, eq, and } from "drizzle-orm";
 import { requireOnboardedApiSession } from "@/lib/route-access";
 import { createModuleLogger, withRequestContext } from "@/lib/logger";
 import { readOrderPricing } from "@/lib/versioned-pricing";
-import { readOwnedOrderPaymentRecovery } from "@/features/payments/order-payment-repository";
+import { readOwnedOrderPaymentRecovery, readOwnedOrderGroupPaymentRecovery } from "@/features/payments/order-payment-repository";
 import { deriveOrderGroupStatus } from "@/lib/order-finalize";
+import {
+  formatCustomerPaymentFailureReason,
+  sanitizeCustomerBlockedReason,
+} from "@/lib/customer-order-errors";
 
 /**
  * Module logger untuk route ini: dibuat sekali di module scope, sedangkan
@@ -148,7 +152,9 @@ async function buildBranchOrderDetail(
       branch: branchData,
       status: orderData.status,
       fulfillmentMethod: orderData.fulfillmentMethod,
-      fulfillmentBlockedReason: orderData.fulfillmentBlockedReason,
+      fulfillmentBlockedReason: sanitizeCustomerBlockedReason(
+        orderData.fulfillmentBlockedReason
+      ),
       pickupCode,
       pickupDate: orderData.pickupDate,
       pickupTime: orderData.pickupTime,
@@ -261,7 +267,7 @@ async function getOrderDetail(
 
       if (childOrderRows.length === 0) {
         return NextResponse.json(
-          { success: false, error: "Order not found" },
+          { success: false, error: "Pesanan tidak ditemukan." },
           { status: 404 }
         );
       }
@@ -288,8 +294,8 @@ async function getOrderDetail(
 
       const [promo, paymentRecovery] = await Promise.all([
         readPromoForTarget({ orderGroupId: groupRow.id, orderId: null }),
-        readOwnedOrderPaymentRecovery({
-          orderId: firstBranch.orderId,
+        readOwnedOrderGroupPaymentRecovery({
+          orderGroupId: groupRow.id,
           clientId: session.user.id,
           now: new Date(),
         }),
@@ -309,7 +315,9 @@ async function getOrderDetail(
           status: derivedStatus,
           paymentMethod: groupRow.paymentMethod,
           paymentStatus: groupRow.paymentStatus,
-          paymentFailureReason: groupRow.paymentFailureReason,
+          paymentFailureReason: formatCustomerPaymentFailureReason(
+            groupRow.paymentFailureReason
+          ),
           fulfillmentBlockedReason,
           contactPhone: groupRow.contactPhone,
           contactEmail: groupRow.contactEmail,
@@ -350,7 +358,7 @@ async function getOrderDetail(
 
     if (orderRows.length === 0) {
       return NextResponse.json(
-        { success: false, error: "Order not found" },
+        { success: false, error: "Pesanan tidak ditemukan." },
         { status: 404 }
       );
     }
@@ -367,7 +375,7 @@ async function getOrderDetail(
     );
 
     const [promo, paymentRecovery] = await Promise.all([
-      readPromoForTarget({ orderGroupId: null, orderId: orderData.id }),
+      readPromoForTarget({ orderGroupId: orderData.orderGroupId ?? null, orderId: orderData.id }),
       readOwnedOrderPaymentRecovery({
         orderId: orderData.id,
         clientId: session.user.id,
@@ -379,6 +387,12 @@ async function getOrderDetail(
       success: true,
       data: {
         ...orderData,
+        fulfillmentBlockedReason: sanitizeCustomerBlockedReason(
+          orderData.fulfillmentBlockedReason
+        ),
+        paymentFailureReason: formatCustomerPaymentFailureReason(
+          orderData.paymentFailureReason
+        ),
         orderGroupId: orderData.orderGroupId ?? null,
         isOrderGroup: false,
         deliveryManualReason: undefined,
@@ -400,7 +414,7 @@ async function getOrderDetail(
       new RouteLogError("order detail read failed")
     );
     return NextResponse.json(
-      { success: false, error: "Failed to fetch order" },
+      { success: false, error: "Gagal memuat data pesanan." },
       { status: 500 }
     );
   }

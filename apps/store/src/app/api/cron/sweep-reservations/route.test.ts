@@ -1,5 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
+import { PgDialect } from "drizzle-orm/pg-core";
+import type { SQL } from "drizzle-orm";
 
 // =========================================================
 // HTTP cron boundary test for the Sales-Order sweep (ticket #03 slice: the
@@ -228,6 +230,21 @@ describe("sweep cron HTTP boundary (channel mirror included)", () => {
     const body = await response.json();
     expect(body.success).toBe(true);
     expect(body.channelMirrorReview.failed).toBe(1);
+  });
+});
+
+describe("fallback candidate query", () => {
+  it("excludes child orders from the legacy pending-payment sweep", async () => {
+    const actual = await vi.importActual<typeof import("@/features/orders/transaction-recovery-repository")>("@/features/orders/transaction-recovery-repository");
+    let condition: SQL | undefined;
+    const database = { select: () => ({ from: () => ({ where: (value: SQL) => {
+      condition = value;
+      return { orderBy: () => ({ limit: async () => [] }) };
+    } }) }) };
+    await actual.listDuePendingPaymentOrders({ now: new Date("2040-01-01T00:00:00Z") }, database as never);
+    expect(condition).toBeDefined();
+    const query = new PgDialect().sqlToQuery(condition!);
+    expect(query.sql).toMatch(/"orders"\."order_group_id" is null/i);
   });
 });
 

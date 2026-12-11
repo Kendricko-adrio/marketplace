@@ -12,6 +12,10 @@ import { eq, desc, inArray } from "drizzle-orm";
 import { requireOnboardedApiSession } from "@/lib/route-access";
 import { createModuleLogger, withRequestContext } from "@/lib/logger";
 import { deriveOrderGroupStatus } from "@/lib/order-finalize";
+import {
+  formatCustomerPaymentFailureReason,
+  sanitizeCustomerBlockedReason,
+} from "@/lib/customer-order-errors";
 
 /**
  * Module logger untuk route ini: dibuat sekali di module scope, sedangkan
@@ -139,7 +143,9 @@ async function listOrders(): Promise<Response> {
           city: branch?.city ?? null,
           status: order.status,
           fulfillmentMethod: order.fulfillmentMethod,
-          fulfillmentBlockedReason: order.fulfillmentBlockedReason,
+          fulfillmentBlockedReason: sanitizeCustomerBlockedReason(
+            order.fulfillmentBlockedReason
+          ),
           itemCount: items.reduce((sum, it) => sum + it.quantity, 0),
           total: order.total,
           items,
@@ -177,6 +183,12 @@ async function listOrders(): Promise<Response> {
       const legacy = first.order;
       return {
         ...legacy,
+        fulfillmentBlockedReason: sanitizeCustomerBlockedReason(
+          legacy.fulfillmentBlockedReason
+        ),
+        paymentFailureReason: formatCustomerPaymentFailureReason(
+          legacy.paymentFailureReason
+        ),
         orderGroupId: null,
         isOrderGroup: false,
         deliveryManualReason: undefined,
@@ -203,7 +215,7 @@ async function listOrders(): Promise<Response> {
       new OrdersListLogError()
     );
     return NextResponse.json(
-      { success: false, error: "Failed to fetch orders" },
+      { success: false, error: "Gagal memuat data pesanan." },
       { status: 500 }
     );
   }

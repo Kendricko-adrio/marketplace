@@ -33,7 +33,7 @@ export class CheckoutAttemptReservationError extends Error {
   constructor(readonly code: "REQUEST_KEY_CONFLICT" | "CHECKOUT_ATTEMPT_IN_PROGRESS" | "CHECKOUT_REVIEW_REQUIRED",
     readonly requestKey?: string) {
     super(code === "CHECKOUT_REVIEW_REQUIRED" ? "Periksa kembali pesanan sebelum melanjutkan checkout."
-      : code === "REQUEST_KEY_CONFLICT" ? "Request checkout ini sudah digunakan untuk pilihan berbeda."
+      : code === "REQUEST_KEY_CONFLICT" ? "Sesi checkout ini sudah berubah. Silakan periksa kembali pesanan Anda."
       : "Checkout sebelumnya belum selesai. Periksa status checkout.");
     this.name = "CheckoutAttemptReservationError";
   }

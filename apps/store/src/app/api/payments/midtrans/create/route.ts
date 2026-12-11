@@ -5,7 +5,6 @@ import {
   db,
   orderGroups,
   orderItems,
-  orderPaymentSessions,
   orders,
 } from "@/db";
 import { requireOnboardedApiSession } from "@/lib/route-access";
@@ -17,6 +16,8 @@ import {
   loadRepaymentOrderContext,
   loadSnapSessionRequest,
   readOwnedOrderPaymentRecovery,
+  claimOrderGroupPaymentInitialization,
+  recordOrderPaymentOutcome,
 } from "@/features/payments/order-payment-repository";
 
 /**
@@ -62,23 +63,24 @@ async function createRepayment(request: NextRequest): Promise<Response> {
           : "";
     if (!orderId) {
       log.warn("repayment rejected — orderId missing");
-      return NextResponse.json({ success: false, error: "orderId is required" }, { status: 400 });
+      return NextResponse.json({ success: false, error: "Nomor pesanan tidak valid." }, { status: 400 });
     }
 
     const context = await loadRepaymentOrderContext({ orderId, clientId: session.user.id });
-    if (!context) {
-      // Check if orderId refers to an owned Order Group.
+    if (!context || context.orderGroupId) {
+      // Child IDs must resolve to the shared payment group, never a branch session.
+      const groupId = context?.orderGroupId ?? orderId;
       const [group] = await db
         .select()
         .from(orderGroups)
         .where(
-          and(eq(orderGroups.id, orderId), eq(orderGroups.userId, session.user.id))
+          and(eq(orderGroups.id, groupId), eq(orderGroups.userId, session.user.id))
         )
         .limit(1);
 
       if (!group) {
         log.warn(`repayment rejected — order ${orderId} not owned or missing`);
-        return NextResponse.json({ success: false, error: "Order not found" }, { status: 404 });
+        return NextResponse.json({ success: false, error: "Pesanan tidak ditemukan." }, { status: 404 });
       }
 
       if (group.paymentStatus === "paid") {
@@ -95,23 +97,6 @@ async function createRepayment(request: NextRequest): Promise<Response> {
         );
       }
 
-      const [existingSession] = await db
-        .select()
-        .from(orderPaymentSessions)
-        .where(eq(orderPaymentSessions.orderGroupId, group.id))
-        .limit(1);
-
-      const existingRedirect =
-        existingSession?.redirectUrl ?? group.snapRedirectUrl;
-      if (existingRedirect) {
-        log.info(`repayment session replayed (orderGroup ${group.id})`);
-        return NextResponse.json({
-          success: true,
-          redirectUrl: existingRedirect,
-          token: existingSession?.token ?? null,
-          orderId: group.id,
-        });
-      }
 
       const childRows = await db
         .select({ id: orders.id, branchId: orders.branchId })
@@ -139,12 +124,21 @@ async function createRepayment(request: NextRequest): Promise<Response> {
         .limit(1);
 
       const now = new Date();
-      const expiresAt = group.expiresAt ?? new Date(now.getTime() + 15 * 60_000);
-      if (expiresAt.getTime() <= now.getTime()) {
-        return NextResponse.json(
-          { success: false, code: "PAYMENT_EXPIRED", error: "Batas waktu pembayaran telah berakhir.", orderId: group.id },
-          { status: 409, headers: { "Cache-Control": "no-store" } }
-        );
+      const claim = await claimOrderGroupPaymentInitialization({ orderGroupId: group.id, clientId: session.user.id, now });
+      if (!claim.claimed) {
+        if (claim.reason === "ready" && claim.redirectUrl) {
+          log.info(`repayment session replayed (orderGroup ${group.id})`);
+          return NextResponse.json({ success: true, redirectUrl: claim.redirectUrl, token: null, orderId: group.id });
+        }
+        if (claim.reason === "expired" || claim.reason === "deadline_passed") {
+          log.warn(`repayment expired (orderGroup ${group.id})`);
+          return NextResponse.json(
+            { success: false, code: "PAYMENT_EXPIRED", error: "Batas waktu pembayaran telah berakhir.", orderId: group.id },
+            { status: 409, headers: { "Cache-Control": "no-store" } }
+          );
+        }
+        log.warn(`repayment initialization deferred (orderGroup ${group.id}, reason ${claim.reason})`);
+        return NextResponse.json({ success: false, code: "PAYMENT_INITIALIZATION_UNKNOWN", error: "Status pembayaran sedang diperiksa. Jangan membuat pembayaran baru.", orderId: group.id }, { status: 202, headers: { "Cache-Control": "no-store" } });
       }
 
       const mockRequested =
@@ -156,8 +150,8 @@ async function createRepayment(request: NextRequest): Promise<Response> {
             ...getMockPaymentResult(group.id, { MIDTRANS_E2E_MOCK: "true", NODE_ENV: "test" }),
           }
         : await createCheckoutPayment({
-            orderId: group.id,
-            grossAmount: Math.round(Number(group.total)),
+            orderId: claim.providerReference,
+            grossAmount: Math.round(Number(claim.expectedAmount)),
             customerDetails: {
               first_name: clientRow?.name ?? "Customer",
               email: group.contactEmail,
@@ -180,12 +174,22 @@ async function createRepayment(request: NextRequest): Promise<Response> {
             }),
             expiryMinutes: Math.max(
               1,
-              Math.round((expiresAt.getTime() - now.getTime()) / 60_000)
+              Math.round((claim.expiresAt.getTime() - claim.paymentStartedAt.getTime()) / 60_000)
             ),
-            paymentStartedAt: now,
-          });
+            paymentStartedAt: claim.paymentStartedAt,
+          }).catch(() => ({ kind: "unknown" as const, code: "initialization_unknown" }));
 
-      if (outcome.kind !== "ready") {
+      const recorded = await recordOrderPaymentOutcome({
+        sessionId: claim.sessionId,
+        dispatchClaimId: claim.dispatchClaimId,
+        outcome: outcome.kind === "ready" && outcome.token && outcome.redirectUrl
+          ? { kind: "ready", token: outcome.token, redirectUrl: outcome.redirectUrl }
+          : outcome.kind === "definitive_rejection"
+            ? { kind: "definitive_rejection", code: "provider_rejected" }
+            : { kind: "unknown", code: "initialization_unknown" },
+        now: new Date(),
+      });
+      if (recorded.kind !== "ready") {
         log.warn(`repayment initialization deferred (orderGroup ${group.id}, kind ${outcome.kind})`);
         return NextResponse.json(
           {
@@ -198,28 +202,11 @@ async function createRepayment(request: NextRequest): Promise<Response> {
         );
       }
 
-      await db
-        .update(orderGroups)
-        .set({ snapRedirectUrl: outcome.redirectUrl, updatedAt: now })
-        .where(eq(orderGroups.id, group.id));
-
-      if (existingSession) {
-        await db
-          .update(orderPaymentSessions)
-          .set({
-            state: "ready",
-            token: outcome.token,
-            redirectUrl: outcome.redirectUrl,
-            updatedAt: now,
-          })
-          .where(eq(orderPaymentSessions.id, existingSession.id));
-      }
-
       log.info(`repayment session ready (orderGroup ${group.id})`);
       return NextResponse.json({
         success: true,
-        redirectUrl: outcome.redirectUrl,
-        token: outcome.token,
+        redirectUrl: recorded.redirectUrl,
+        token: recorded.token,
         orderId: group.id,
       });
     }
@@ -333,7 +320,7 @@ async function createRepayment(request: NextRequest): Promise<Response> {
     if (result.kind === "expired") {
       log.warn(`repayment refused — order ${orderId} expired`);
       return NextResponse.json(
-        { success: false, code: "ORDER_EXPIRED", error: "Order has expired. Please create a new order." },
+        { success: false, code: "ORDER_EXPIRED", error: "Batas waktu pesanan telah berakhir. Silakan buat pesanan baru." },
         { status: 400, headers: { "Cache-Control": "no-store" } }
       );
     }
@@ -342,15 +329,15 @@ async function createRepayment(request: NextRequest): Promise<Response> {
         `repayment refused — order ${orderId} not eligible (${result.orderStatus}/${result.paymentStatus})`
       );
       return NextResponse.json(
-        { success: false, error: "Order is not pending payment" },
+        { success: false, error: "Pesanan ini tidak lagi menunggu pembayaran." },
         { status: 400 }
       );
     }
     log.warn(`repayment refused — order ${orderId} not found`);
-    return NextResponse.json({ success: false, error: "Order not found" }, { status: 404 });
+    return NextResponse.json({ success: false, error: "Pesanan tidak ditemukan." }, { status: 404 });
   } catch {
     log.error("repayment failed", new RouteLogError("repayment failed"));
-    return NextResponse.json({ success: false, error: "Failed to create payment" }, { status: 500 });
+    return NextResponse.json({ success: false, error: "Gagal menyiapkan pembayaran. Silakan coba lagi." }, { status: 500 });
   }
 }
 

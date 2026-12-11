@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { getTableName, type SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 
 const groupState = vi.hoisted(() => ({
   group: {
@@ -26,6 +27,14 @@ const groupState = vi.hoisted(() => ({
   ],
   recordedEvents: [] as Array<{ orderGroupId?: string; kind: string }>,
   cancelledOrderIds: [] as string[],
+  redemption: null as null | { id: string; offerId: string; clientId: string; benefitAmount: string; status: "released" },
+  blockedReasons: [] as string[],
+}));
+
+vi.mock("@/lib/discount-lifecycle", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/discount-lifecycle")>()),
+  consumeReservedRedemption: vi.fn(async () => false),
+  recordLatePaidReview: vi.fn(async () => true),
 }));
 
 vi.mock("@/lib/jubelio-sales-lifecycle", () => ({
@@ -76,7 +85,7 @@ vi.mock("@/db", async () => {
           } else if (table === "orders") {
             rows = groupState.childOrders;
           } else if (table === "discount_redemption") {
-            rows = [];
+            rows = groupState.redemption ? [groupState.redemption] : [];
           }
           return Promise.resolve(rows).then(resolve);
         },
@@ -85,10 +94,16 @@ vi.mock("@/db", async () => {
     },
     update: (table: Parameters<typeof getTableName>[0]) => ({
       set: (values: Record<string, unknown>) => ({
-        where: () => {
+        where: (condition: SQL) => {
           const name = getTableName(table);
           if (name === "order_group" && typeof values.paymentStatus === "string") {
             groupState.group.paymentStatus = values.paymentStatus as "pending" | "paid" | "failed";
+          }
+          if (name === "orders" && typeof values.fulfillmentBlockedReason === "string") {
+            const query = new PgDialect().sqlToQuery(condition);
+            groupState.blockedReasons = query.sql.includes('"order_group_id"')
+              ? groupState.childOrders.filter((child) => query.params.includes(child.orderGroupId)).map(() => values.fulfillmentBlockedReason as string)
+              : [];
           }
           if (name === "orders" && typeof values.status === "string") {
             for (const child of groupState.childOrders) {
@@ -267,6 +282,28 @@ describe("claimPaidOrderGroup & claimAndFailOrderGroup", () => {
     ];
     groupState.recordedEvents = [];
     groupState.cancelledOrderIds = [];
+    groupState.redemption = null;
+    groupState.blockedReasons = [];
+    vi.clearAllMocks();
+  });
+
+  it("records group late-paid review and blocks every child after redemption release", async () => {
+    groupState.redemption = { id: "red-1", offerId: "offer-1", clientId: "client-1", benefitAmount: "100", status: "released" };
+    const lifecycle = await import("@/lib/discount-lifecycle");
+
+    const result = await orderFinalize.claimPaidOrderGroup("group-1", { transactionId: "tx-1" });
+
+    expect(result.claimed).toBe(true);
+    expect(lifecycle.consumeReservedRedemption).toHaveBeenCalled();
+    expect(lifecycle.recordLatePaidReview).toHaveBeenCalledWith(expect.anything(), {
+      orderGroupId: "group-1",
+      correlation: "tx-1",
+      reason: "Paid arrived after the Redemption was released",
+    });
+    expect(groupState.blockedReasons).toEqual([
+      "Paid after Redemption release; manual review required",
+      "Paid after Redemption release; manual review required",
+    ]);
   });
 
   it("claimPaidOrderGroup mengklaim order_group dan 2 child orders secara atomik, replay kedua return claimed: false", async () => {
@@ -305,6 +342,31 @@ describe("claimPaidOrderGroup & claimAndFailOrderGroup", () => {
     ]);
   });
 });
+describe("recordLatePaidReview group target", () => {
+  it("looks up the released group redemption and inserts a late-paid event", async () => {
+    const lifecycle = await vi.importActual<typeof import("@/lib/discount-lifecycle")>("@/lib/discount-lifecycle");
+    const dialect = new PgDialect();
+    let where: SQL | undefined;
+    let event: Record<string, unknown> | undefined;
+    const tx = {
+      select: () => ({ from: () => ({ where: (condition: SQL) => {
+        where = condition;
+        return { limit: async () => [{ id: "red-1", status: "released", benefitAmount: "100" }] };
+      } }) }),
+      insert: () => ({ values: (value: Record<string, unknown>) => {
+        event = value;
+        return { onConflictDoNothing: () => ({ returning: async () => [{ id: "event-1" }] }) };
+      } }),
+    } as unknown as Parameters<typeof lifecycle.recordLatePaidReview>[0];
+
+    expect(await lifecycle.recordLatePaidReview(tx, { orderGroupId: "group-1", correlation: "tx-1", reason: "late" })).toBe(true);
+    const query = dialect.sqlToQuery(where!);
+    expect(query.sql).toContain('"order_group_id"');
+    expect(query.params).toContain("group-1");
+    expect(event).toEqual(expect.objectContaining({ redemptionId: "red-1", kind: "late_paid_review", previousStatus: "released", nextStatus: "released" }));
+  });
+});
+
 // The retired adjustment-era helpers (canFinalizeReservedStock /
 // getStockFinalizationDeltas) were removed with the Sales-Order cutover: the
 // SO flow never touches the local `stock` mirror at settlement — the provider

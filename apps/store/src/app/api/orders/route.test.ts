@@ -22,6 +22,7 @@ vi.mock("@/lib/route-access", () => ({
 
 vi.mock("@/features/payments/order-payment-repository", () => ({
   readOwnedOrderPaymentRecovery: vi.fn(async () => null),
+  readOwnedOrderGroupPaymentRecovery: vi.fn(async () => null),
 }));
 
 vi.mock("@/db", async () => {
@@ -347,7 +348,7 @@ describe("Store Orders API (Order Group + Legacy)", () => {
     expect(response.status).toBe(200);
     const body = await response.json();
     expect(body.data.status).toBe("paid_blocked");
-    expect(body.data.fulfillmentBlockedReason).toBe("JUBELIO_SETTLEMENT_AMBIGUOUS");
+    expect(body.data.fulfillmentBlockedReason).toBe("Sedang diverifikasi toko");
   });
 
   it("GET /api/orders/[id] tetap mendukung orderId legacy (order_group_id IS NULL)", async () => {

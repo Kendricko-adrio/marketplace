@@ -12,7 +12,6 @@ import {
   LayoutTemplate,
   FileText,
   Shield,
-  ShieldQuestion,
   LogOut,
   Loader2,
   ChevronDown,
@@ -76,7 +75,6 @@ const SIDEBAR_GROUPS: SidebarGroup[] = [
     label: "Operasional",
     links: [
       { href: "/admin/orders", label: "Pesanan", icon: ShoppingBag, module: "orders" },
-      { href: "/admin/orders/reviews", label: "Review Jubelio", icon: ShieldQuestion, module: "orders" },
       { href: "/admin/notifications", label: "Notifikasi", icon: Bell, module: "notifications" },
       { href: "/admin/customers", label: "Customer", icon: UserRoundSearch, module: "customers" },
     ],

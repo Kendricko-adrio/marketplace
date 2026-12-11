@@ -270,8 +270,7 @@ export async function releaseReservedRedemption(
  */
 export async function recordLatePaidReview(
   tx: RedemptionTx,
-  input: {
-    orderId: string;
+  input: ({ orderId: string; orderGroupId?: never } | { orderGroupId: string; orderId?: never }) & {
     correlation?: string | null;
     reason: string;
     source?: string;
@@ -284,7 +283,9 @@ export async function recordLatePaidReview(
       benefitAmount: discountRedemptions.benefitAmount,
     })
     .from(discountRedemptions)
-    .where(eq(discountRedemptions.orderId, input.orderId))
+    .where(input.orderGroupId !== undefined
+      ? eq(discountRedemptions.orderGroupId, input.orderGroupId)
+      : eq(discountRedemptions.orderId, input.orderId))
     .limit(1);
   if (!redemption || redemption.status !== "released") return false;
   const [inserted] = await tx

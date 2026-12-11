@@ -38,7 +38,7 @@ async function readOrderStatus(request: NextRequest): Promise<Response> {
     const orderId = request.nextUrl.searchParams.get("orderId");
     if (!orderId) {
       return NextResponse.json(
-        { success: false, error: "Missing orderId parameter" },
+        { success: false, error: "Nomor pesanan tidak valid." },
         { status: 400 }
       );
     }
@@ -56,7 +56,7 @@ async function readOrderStatus(request: NextRequest): Promise<Response> {
 
     if (orderRows.length === 0) {
       return NextResponse.json(
-        { success: false, error: "Order not found" },
+        { success: false, error: "Pesanan tidak ditemukan." },
         { status: 404 }
       );
     }
@@ -66,7 +66,7 @@ async function readOrderStatus(request: NextRequest): Promise<Response> {
     // Ensure the order belongs to the authenticated user
     if (order.userId !== session.user.id) {
       return NextResponse.json(
-        { success: false, error: "Forbidden" },
+        { success: false, error: "Anda tidak memiliki akses ke pesanan ini." },
         { status: 403 }
       );
     }
@@ -82,7 +82,7 @@ async function readOrderStatus(request: NextRequest): Promise<Response> {
       new OrderStatusLogError()
     );
     return NextResponse.json(
-      { success: false, error: "Failed to fetch order status" },
+      { success: false, error: "Gagal memeriksa status pesanan." },
       { status: 500 }
     );
   }

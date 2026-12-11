@@ -91,8 +91,11 @@ test("the review queue lists an attempt that has no order and hides other branch
 
   const page = await adminContext.newPage();
   try {
+    // Bookmark lama /admin/orders/reviews diarahkan ke /admin/orders?tab=all&issues=1
     await page.goto("/admin/orders/reviews");
-    await expect(page.getByText("Checkout belum selesai").first()).toBeVisible();
+    await expect(page).toHaveURL(/\/admin\/orders\?tab=all&issues=1/);
+    await expect(page.getByText(/checkout belum selesai sebelum pesanan terbentuk/i)).toBeVisible();
+    await page.getByRole("button", { name: "Lihat detail" }).click();
     await expect(page.getByText(requestKeyA)).toBeVisible();
     await expect(page.getByText(requestKeyB)).toHaveCount(0);
     // No fabricated order link for a pre-order attempt.

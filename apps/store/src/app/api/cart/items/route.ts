@@ -58,7 +58,7 @@ async function addCartItem(request: NextRequest): Promise<Response> {
 
     if (!parsed.success) {
       return NextResponse.json(
-        { success: false, error: "Invalid request body" },
+        { success: false, error: "Data yang dikirim tidak valid. Silakan periksa kembali." },
         { status: 400 }
       );
     }
@@ -74,7 +74,7 @@ async function addCartItem(request: NextRequest): Promise<Response> {
 
     if (variant.length === 0) {
       return NextResponse.json(
-        { success: false, error: "Variant not found" },
+        { success: false, error: "Varian produk tidak ditemukan." },
         { status: 404 }
       );
     }
@@ -88,7 +88,7 @@ async function addCartItem(request: NextRequest): Promise<Response> {
 
     if (branch.length === 0 || branch[0].status !== "aktif") {
       return NextResponse.json(
-        { success: false, error: "Branch not available" },
+        { success: false, error: "Cabang tidak tersedia." },
         { status: 400 }
       );
     }
@@ -97,7 +97,7 @@ async function addCartItem(request: NextRequest): Promise<Response> {
       log.warn(
         `cart item rejected — Jubelio stock mapping unavailable (variant ${variantId}, branch ${branchId})`
       );
-      return NextResponse.json({ success: false, error: "Jubelio stock mapping unavailable" }, { status: 409 });
+      return NextResponse.json({ success: false, error: "Produk di cabang ini belum tersedia untuk dipesan." }, { status: 409 });
     }
 
     const cart = await getOrCreateCart(session.user.id);
@@ -109,7 +109,7 @@ async function addCartItem(request: NextRequest): Promise<Response> {
           eq(branchStocks.branchId, branchId),
           eq(branchStocks.productVariantId, variantId)
         )).for("update");
-      if (!stockRow) return { ok: false, status: 409, error: "Stock mapping unavailable" };
+      if (!stockRow) return { ok: false, status: 409, error: "Produk di cabang ini belum tersedia untuk dipesan." };
       const available = sellableUnits(stockRow);
       if (quantity > available) {
         return { ok: false, status: 400, error: "Stok produk di cabang ini tidak mencukupi" };
@@ -142,7 +142,7 @@ async function addCartItem(request: NextRequest): Promise<Response> {
   } catch {
     log.error("cart item add failed", new RouteLogError("cart item add failed"));
     return NextResponse.json(
-      { success: false, error: "Failed to add to cart" },
+      { success: false, error: "Gagal menambahkan ke keranjang." },
       { status: 500 }
     );
   }

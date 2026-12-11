@@ -134,7 +134,7 @@ export async function placeCheckoutOrder({
   }
   const contractVersion = await getDiscountsContractVersion();
   if (contractVersion === 0 && (input.requestKey || input.reviewToken || input.promoSelection)) {
-    return { kind: "rejected" as const, reason: "unsupported-version" as const, data: { success: false, code: "UNSUPPORTED_VERSION", error: "Checkout berversi belum aktif." } };
+    return { kind: "rejected" as const, reason: "unsupported-version" as const, data: { success: false, code: "UNSUPPORTED_VERSION", error: "Layanan checkout sedang tidak tersedia. Silakan coba beberapa saat lagi." } };
   }
   let reviewed: CheckoutReviewVerification | null = null;
   if (contractVersion === 1) {
@@ -165,7 +165,7 @@ export async function placeCheckoutOrder({
 
   if (cartRows.length === 0) {
     log.warn(`checkout rejected — cart is empty (user ${actor.id})`);
-    return { kind: "rejected" as const, reason: "cart-empty" as const, data: { success: false, error: "Cart is empty" } };
+    return { kind: "rejected" as const, reason: "cart-empty" as const, data: { success: false, error: "Keranjang belanja Anda masih kosong." } };
   }
 
   const cart = cartRows[0];
@@ -188,7 +188,7 @@ export async function placeCheckoutOrder({
   }
   if (selectedItems.length === 0) {
     log.warn("checkout rejected — no selected cart items");
-    return { kind: "rejected" as const, reason: "no-items" as const, data: { success: false, error: "No selected items to checkout" } };
+    return { kind: "rejected" as const, reason: "no-items" as const, data: { success: false, error: "Pilih minimal satu produk untuk melanjutkan checkout." } };
   }
 
   selectedItems.sort((a, b) => a.variantId < b.variantId ? -1 : a.variantId > b.variantId ? 1 : 0);
@@ -207,7 +207,7 @@ export async function placeCheckoutOrder({
   );
   if (branchIds.size === 0 || selectedItems.some((item) => !item.branchId)) {
     log.warn("checkout rejected — selected items have no branch");
-    return { kind: "rejected" as const, reason: "no-branch" as const, data: { success: false, error: "Selected items have no branch assigned" } };
+    return { kind: "rejected" as const, reason: "no-branch" as const, data: { success: false, error: "Produk yang dipilih belum memiliki cabang." } };
   }
   if (branchIds.size > 1) {
     log.warn(
@@ -227,11 +227,11 @@ export async function placeCheckoutOrder({
 
   if (branch.length === 0 || branch[0].status !== "aktif") {
     log.warn(`checkout rejected — branch unavailable (branch ${branchId})`);
-    return { kind: "rejected" as const, reason: "branch-unavailable" as const, data: { success: false, error: "Branch is no longer available" } };
+    return { kind: "rejected" as const, reason: "branch-unavailable" as const, data: { success: false, error: "Cabang tidak tersedia." } };
   }
   if (branch[0].jubelioLocationId == null) {
     log.warn(`checkout rejected — branch is not linked to Jubelio (branch ${branchId})`);
-    return { kind: "rejected" as const, reason: "branch-unlinked" as const, data: { success: false, error: "Branch is not linked to Jubelio inventory" } };
+    return { kind: "rejected" as const, reason: "branch-unlinked" as const, data: { success: false, error: "Cabang ini belum tersedia untuk pemesanan." } };
   }
   const unmappedItem = selectedItems.find((item) => item.jubelioItemId == null);
   if (unmappedItem) {
@@ -240,7 +240,7 @@ export async function placeCheckoutOrder({
     );
     return { kind: "rejected" as const, reason: "product-unlinked" as const, data: {
         success: false,
-        error: `${unmappedItem.productName} is not linked to Jubelio inventory`,
+        error: `${unmappedItem.productName} belum tersedia untuk dipesan saat ini.`,
       } };
   }
 
@@ -276,7 +276,7 @@ export async function placeCheckoutOrder({
         return { kind: "rejected" as const, reason: "tax-unavailable" as const, data: {
             success: false,
             code: "CHECKOUT_TAX_UNAVAILABLE",
-            error: "Checkout belum dapat diproses karena konfigurasi pajak belum sesuai. Silakan coba lagi nanti.",
+            error: "Checkout sedang tidak dapat diproses sementara waktu. Silakan coba beberapa saat lagi.",
             } };
       }
       throw error;
@@ -375,7 +375,7 @@ export async function placeCheckoutOrder({
     }
     return { kind: "rejected" as const, reason: "stock-unavailable" as const, data: {
       success: false,
-      error: "Stok Jubelio belum dapat diverifikasi. Silakan coba beberapa saat lagi.",
+      error: "Ketersediaan stok belum dapat diperiksa saat ini. Silakan coba beberapa saat lagi.",
     } };
   }
   log.info(`Jubelio stock verified before Sales Order (${selectedItems.length} item)`);
@@ -622,7 +622,7 @@ async function placeMultiBranchCheckoutOrder({
   }
   const cartRows = await loadCart(actor.id);
   if (cartRows.length === 0) {
-    return { kind: "rejected" as const, reason: "cart-empty" as const, data: { success: false, error: "Cart is empty" } };
+    return { kind: "rejected" as const, reason: "cart-empty" as const, data: { success: false, error: "Keranjang belanja Anda masih kosong." } };
   }
   const cart = cartRows[0];
   const allItems = await loadCartItems(cart.id);
@@ -640,7 +640,7 @@ async function placeMultiBranchCheckoutOrder({
     if (decision.kind === "tax-unavailable") {
       return { kind: "rejected" as const, reason: "tax-unavailable" as const, data: {
         success: false, code: "CHECKOUT_TAX_UNAVAILABLE",
-        error: "Checkout belum dapat diproses karena konfigurasi pajak belum sesuai. Silakan coba lagi nanti.",
+        error: "Checkout sedang tidak dapat diproses sementara waktu. Silakan coba beberapa saat lagi.",
       } };
     }
     throw error;
@@ -651,19 +651,19 @@ async function placeMultiBranchCheckoutOrder({
     const branchList = await loadBranch(branchReq.branchId);
     const branchRow = branchList[0];
     if (!branchRow || branchRow.status !== "aktif") {
-      return { kind: "rejected" as const, reason: "branch-unavailable" as const, data: { success: false, error: "Branch is no longer available" } };
+      return { kind: "rejected" as const, reason: "branch-unavailable" as const, data: { success: false, error: "Cabang tidak tersedia." } };
     }
     if (branchRow.jubelioLocationId == null) {
-      return { kind: "rejected" as const, reason: "branch-unlinked" as const, data: { success: false, error: "Branch is not linked to Jubelio inventory" } };
+      return { kind: "rejected" as const, reason: "branch-unlinked" as const, data: { success: false, error: "Cabang ini belum tersedia untuk pemesanan." } };
     }
     branchRowsById.set(branchReq.branchId, branchRow);
     const branchItems = selectedItems.filter((i) => branchReq.selectedItemIds.includes(i.cartItemId));
     if (branchItems.some((i) => i.branchId !== branchReq.branchId)) {
-      return { kind: "rejected" as const, reason: "no-branch" as const, data: { success: false, error: "Selected items do not match branch" } };
+      return { kind: "rejected" as const, reason: "no-branch" as const, data: { success: false, error: "Produk yang dipilih tidak sesuai dengan cabang." } };
     }
     const unmapped = branchItems.find((i) => i.jubelioItemId == null);
     if (unmapped) {
-      return { kind: "rejected" as const, reason: "product-unlinked" as const, data: { success: false, error: `${unmapped.productName} is not linked to Jubelio inventory` } };
+      return { kind: "rejected" as const, reason: "product-unlinked" as const, data: { success: false, error: `${unmapped.productName} belum tersedia untuk dipesan saat ini.` } };
     }
     if (branchReq.fulfillmentMethod === "pickup") {
       const slot = validatePickupSlot(branchRow.operatingHours, branchReq.pickupDate!, branchReq.pickupTime!);
@@ -863,7 +863,7 @@ async function placeMultiBranchCheckoutOrder({
         } };
       }
       return { kind: "rejected" as const, reason: "stock-unavailable" as const, data: {
-        success: false, error: "Stok Jubelio belum dapat diverifikasi. Silakan coba beberapa saat lagi.",
+        success: false, error: "Ketersediaan stok belum dapat diperiksa saat ini. Silakan coba beberapa saat lagi.",
       } };
     }
     stockObservedAtByBranch[branchReq.branchId] = stockCheck.observedAt;
@@ -1059,7 +1059,7 @@ async function placeMultiBranchCheckoutOrder({
     }
     log.error("multi-branch checkout attempt unavailable", new RouteLogError("checkout attempt unavailable"));
     return { kind: "rejected" as const, reason: "attempt-unavailable" as const, data: { success: false, code: "POLICY_UNAVAILABLE",
-      error: "Checkout belum dapat diselesaikan. Coba kembali dengan request yang sama." } };
+      error: "Pesanan belum dapat diselesaikan. Silakan coba lagi beberapa saat lagi." } };
   }
 }
 

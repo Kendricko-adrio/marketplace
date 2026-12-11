@@ -90,13 +90,13 @@ export interface AvailableOfferFulfillmentContext {
 type Database = typeof db;
 
 /**
- * Context checkout pickup: selection milik client, satu branch, harga efektif
+ * Context checkout: selection milik client, per branch, harga efektif
  * (Markdown) saat ini. `subtotalAfterMarkdown` adalah basis minimum/benefit.
  */
 export async function loadPickupSelectionContext(
   input: { clientId: string; selectedItemIds: readonly string[] },
   database: Database = db
-): Promise<{ subtotalAfterMarkdown: bigint; branchId: string; verifiedEmail: boolean; lines: PricingLineInput[] }> {
+): Promise<{ subtotalAfterMarkdown: bigint; branchId: string; branchIds: string[]; verifiedEmail: boolean; lines: PricingLineInput[]; linesByBranch: Map<string, PricingLineInput[]> }> {
   const selectedIds = [...input.selectedItemIds];
   if (selectedIds.length === 0 || selectedIds.length > 50 || new Set(selectedIds).size !== selectedIds.length) {
     throw new DiscountAvailabilityError("INPUT_INVALID", "Pilih barang yang valid.");
@@ -129,17 +129,10 @@ export async function loadPickupSelectionContext(
       "Checkout hanya untuk satu cabang. Pilih barang dari satu cabang saja."
     );
   }
-  const branches = new Set(selected.map((row) => row.branchId));
-  if (branches.size !== 1) {
-    throw new DiscountAvailabilityError(
-      "INPUT_INVALID",
-      "Checkout hanya untuk satu cabang. Pilih barang dari satu cabang saja."
-    );
-  }
-
   const projections = await readVariantProjections(selected.map((row) => row.variantId));
   let subtotal = BigInt(0);
   const lines: PricingLineInput[] = [];
+  const linesByBranch = new Map<string, PricingLineInput[]>();
   for (const row of selected) {
     const effective = projections.get(row.variantId)?.effectiveUnitPrice ?? row.variantPrice;
     const unit = parseMoney(effective);
@@ -147,10 +140,15 @@ export async function loadPickupSelectionContext(
       throw new DiscountAvailabilityError("INPUT_INVALID", "Data harga barang tidak valid.");
     }
     subtotal += unit * BigInt(row.quantity);
-    lines.push({ variantId: row.variantId, quantity: row.quantity,
+    const line: PricingLineInput = { variantId: row.variantId, quantity: row.quantity,
       sourceUnitPrice: normalizeMoney(row.variantPrice), effectiveUnitPrice: effective,
       markdownRevisionId: unit < BigInt(normalizeMoney(row.variantPrice))
-        ? projections.get(row.variantId)?.markdownRevisionId ?? null : null });
+        ? projections.get(row.variantId)?.markdownRevisionId ?? null : null };
+    lines.push(line);
+    const branchId = row.branchId as string;
+    const group = linesByBranch.get(branchId) ?? [];
+    group.push(line);
+    linesByBranch.set(branchId, group);
   }
 
   const [client] = await database
@@ -163,7 +161,9 @@ export async function loadPickupSelectionContext(
   return {
     subtotalAfterMarkdown: subtotal,
     lines,
-    branchId: [...branches][0] as string,
+    branchId: [...linesByBranch.keys()][0],
+    branchIds: [...linesByBranch.keys()],
+    linesByBranch,
     verifiedEmail: client.emailVerified,
   };
 }
@@ -193,9 +193,19 @@ export async function readAvailablePromoCandidates(
   database: Database = db
 ): Promise<{ baseline: PricingSnapshot; candidates: AvailablePromoCandidate[] }> {
   const result = await readOfferCandidates(input, database, true);
+  const ppnRatePercent = await getPpnRatePercent();
+  // Validate each real branch using the one-order/one-branch invariant. The
+  // ranking engine rebuilds its snapshot, so its synthetic line IDs must also
+  // remain unique when the same variant appears in different branches.
+  for (const lines of result.linesByBranch.values()) {
+    buildPricingSnapshot({ fulfillmentMethod: "pickup", ppnRatePercent, lines });
+  }
+  const rankingLines = result.linesByBranch.size === 1
+    ? result.lines
+    : result.lines.map((line, index) => ({ ...line, variantId: `promo-line-${index}` }));
   const baseline = buildPricingSnapshot({
     fulfillmentMethod: input.fulfillment.fulfillmentMethod,
-    ppnRatePercent: await getPpnRatePercent(), lines: result.lines,
+    ppnRatePercent, lines: rankingLines,
     shippingBeforeSubsidy: input.fulfillment.fulfillmentMethod === "delivery"
       ? input.fulfillment.shippingBeforeSubsidy ?? "0" : "0",
   });
@@ -213,7 +223,7 @@ async function readOfferCandidates(
   },
   database: Database,
   all = false
-): Promise<{ items: AvailablePromoCandidate[]; nextCursor: string | null; lines: PricingLineInput[] }> {
+): Promise<{ items: AvailablePromoCandidate[]; nextCursor: string | null; lines: PricingLineInput[]; linesByBranch: Map<string, PricingLineInput[]> }> {
   const now = input.now ?? new Date();
   if (!Number.isFinite(now.getTime())) {
     throw new DiscountAvailabilityError("INPUT_INVALID", "Waktu server tidak valid.");
@@ -361,6 +371,7 @@ async function readOfferCandidates(
     items,
     nextCursor: hasMore ? encodeCursor(offset + limit) : null,
     lines: context.lines,
+    linesByBranch: context.linesByBranch,
   };
 }
 

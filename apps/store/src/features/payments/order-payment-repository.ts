@@ -73,6 +73,7 @@ async function lockOrder(tx: SessionTx, orderId: string) {
     .select({
       id: orders.id,
       userId: orders.userId,
+      orderGroupId: orders.orderGroupId,
       status: orders.status,
       paymentStatus: orders.paymentStatus,
       total: orders.total,
@@ -168,7 +169,7 @@ export async function claimOrderPaymentInitialization(
   return database.transaction(async (tx) => {
     const order = await lockOrder(tx, input.orderId);
     if (!order) return { claimed: false, reason: "not_found" } as const;
-    if (order.userId !== input.clientId) return { claimed: false, reason: "not_found" } as const;
+    if (order.userId !== input.clientId || order.orderGroupId) return { claimed: false, reason: "not_found" } as const;
 
     const session = await readSession(tx, input.orderId);
 
@@ -283,6 +284,34 @@ export async function claimOrderPaymentInitialization(
       expiresAt: session.expiresAt,
       cartSnapshot: session.cartSnapshot ?? null,
     } as const;
+  });
+}
+
+export async function claimOrderGroupPaymentInitialization(
+  input: { orderGroupId: string; clientId: string; now: Date },
+  database: OrderPaymentWriteDatabase = db
+): Promise<OrderPaymentClaim> {
+  return database.transaction(async (tx) => {
+    const [group] = await tx.select().from(orderGroups)
+      .where(and(eq(orderGroups.id, input.orderGroupId), eq(orderGroups.userId, input.clientId)))
+      .for("update").limit(1);
+    if (!group) return { claimed: false, reason: "not_found" } as const;
+    const [session] = await tx.select().from(orderPaymentSessions)
+      .where(eq(orderPaymentSessions.orderGroupId, group.id)).for("update").limit(1);
+    if (session?.state === "ready") return { claimed: false, reason: "ready", redirectUrl: session.redirectUrl ?? "" } as const;
+    if (session && ["rejected", "paid", "expired", "manual_review"].includes(session.state)) {
+      return { claimed: false, reason: session.state as "rejected" | "paid" | "expired" | "manual_review" } as const;
+    }
+    if (session?.state === "dispatched_unknown") return { claimed: false, reason: "already_claimed" } as const;
+    if (group.paymentStatus !== "pending") return { claimed: false, reason: "not_eligible", orderStatus: group.paymentStatus, paymentStatus: group.paymentStatus } as const;
+    if (!session || !session.paymentStartedAt || !session.expiresAt) return { claimed: false, reason: "legacy_unknown" } as const;
+    if (session.expiresAt.getTime() <= input.now.getTime()) return { claimed: false, reason: "deadline_passed" } as const;
+    const dispatchClaimId = crypto.randomUUID();
+    const [claimed] = await tx.update(orderPaymentSessions).set({ state: "dispatched_unknown", dispatchClaimId, dispatchedAt: input.now, updatedAt: input.now })
+      .where(and(eq(orderPaymentSessions.id, session.id), eq(orderPaymentSessions.state, "intent"), isNull(orderPaymentSessions.dispatchClaimId)))
+      .returning({ id: orderPaymentSessions.id });
+    if (!claimed) return { claimed: false, reason: "already_claimed" } as const;
+    return { claimed: true, sessionId: session.id, dispatchClaimId, providerReference: session.providerReference, expectedAmount: session.expectedAmount, paymentStartedAt: session.paymentStartedAt, expiresAt: session.expiresAt, cartSnapshot: session.cartSnapshot ?? null } as const;
   });
 }
 
@@ -534,10 +563,33 @@ export async function readOwnedOrderPaymentRecovery(
     .where(and(eq(orders.id, input.orderId), eq(orders.userId, input.clientId)))
     .limit(1);
   if (!row) return null;
+  return projectPaymentRecovery(row, input.now);
+}
 
+export async function readOwnedOrderGroupPaymentRecovery(
+  input: { orderGroupId: string; clientId: string; now: Date },
+  database: Pick<typeof db, "select"> = db
+): Promise<OrderPaymentRecoveryView | null> {
+  const [row] = await database.select({
+    paymentStatus: orderGroups.paymentStatus,
+    expiresAt: orderGroups.expiresAt,
+    snapRedirectUrl: orderGroups.snapRedirectUrl,
+    state: orderPaymentSessions.state,
+    sessionExpiresAt: orderPaymentSessions.expiresAt,
+    sessionRedirectUrl: orderPaymentSessions.redirectUrl,
+  }).from(orderGroups)
+    .leftJoin(orderPaymentSessions, eq(orderPaymentSessions.orderGroupId, orderGroups.id))
+    .where(and(eq(orderGroups.id, input.orderGroupId), eq(orderGroups.userId, input.clientId)))
+    .limit(1);
+  if (!row) return null;
+  const recovery = projectPaymentRecovery({ ...row, status: row.paymentStatus === "pending" ? "pending_payment" : row.paymentStatus }, input.now);
+  return row.state ? recovery : { ...recovery, canInitialize: false };
+}
+
+function projectPaymentRecovery(row: { status: string; paymentStatus: string; expiresAt: Date | null; snapRedirectUrl: string | null; state: string | null; sessionExpiresAt: Date | null; sessionRedirectUrl: string | null }, now: Date): OrderPaymentRecoveryView {
   const rawState = row.state as OrderPaymentSessionState | null;
   const deadline = row.sessionExpiresAt ?? row.expiresAt;
-  const unexpired = deadline ? deadline.getTime() > input.now.getTime() : false;
+  const unexpired = deadline ? deadline.getTime() > now.getTime() : false;
   const payable =
     row.status === "pending_payment" && row.paymentStatus === "pending" && unexpired;
   const redirectUrl = row.sessionRedirectUrl ?? row.snapRedirectUrl ?? null;
@@ -648,11 +700,12 @@ export async function loadSnapSessionRequest(
 
 export type RepaymentOrderContext = {
   orderId: string;
+  orderGroupId: string | null;
   status: string;
   paymentStatus: string;
   expiresAt: Date | null;
   hasSalesOrder: boolean;
-  pricing: ReturnType<typeof readOrderPricing>;
+  pricing: ReturnType<typeof readOrderPricing> | null;
 };
 
 /**
@@ -671,10 +724,11 @@ export async function loadRepaymentOrderContext(
   if (!order) return null;
   return {
     orderId: order.id,
+    orderGroupId: order.orderGroupId,
     status: order.status,
     paymentStatus: order.paymentStatus,
     expiresAt: order.expiresAt,
     hasSalesOrder: order.jubelioSalesOrderId != null,
-    pricing: readOrderPricing(order),
+    pricing: order.orderGroupId ? null : readOrderPricing(order),
   };
 }

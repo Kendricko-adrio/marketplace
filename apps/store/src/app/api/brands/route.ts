@@ -32,7 +32,7 @@ async function listBrands(): Promise<Response> {
   } catch {
     log.error("Daftar brand gagal dimuat (outcome error)", new BrandsListLogError());
     return NextResponse.json(
-      { success: false, error: "Failed to fetch brands" },
+      { success: false, error: "Gagal memuat daftar merek." },
       { status: 500 }
     );
   }

@@ -69,13 +69,13 @@ export async function loadShipmentParcelConfig(): Promise<ShipmentParcelConfig> 
   if (!Number.isSafeInteger(packagingWeightGrams) || packagingWeightGrams < 0) {
     throw new DeliveryQuoteDataError(
       "NOT_READY",
-      "Berat kemasan belum dikonfigurasi. Delivery belum tersedia."
+      "Pengiriman belum tersedia saat ini. Silakan pilih ambil di cabang atau coba lagi nanti."
     );
   }
   if (fallback !== null && !isValidParcelDimensions(fallback)) {
     throw new DeliveryQuoteDataError(
       "NOT_READY",
-      "Konfigurasi fallback parcel belum valid. Delivery belum tersedia."
+      "Pengiriman belum tersedia saat ini. Silakan pilih ambil di cabang atau coba lagi nanti."
     );
   }
   return { packagingWeightGrams, fallback };
@@ -103,7 +103,7 @@ export async function loadOwnedQuoteCartItems(
   if (cleanIds.length === 0) {
     throw new DeliveryQuoteDataError(
       "INVALID_INPUT",
-      "Tidak ada barang yang dipilih untuk di-quote."
+      "Pilih minimal satu produk untuk menghitung ongkos kirim."
     );
   }
   const rows = await db
@@ -139,7 +139,7 @@ export async function loadOwnedQuoteCartItems(
   if (rows.some((row) => !row.branchId) || branchIds.size !== 1) {
     throw new DeliveryQuoteDataError(
       "INVALID_INPUT",
-      "Quote ongkir hanya berlaku untuk barang dari satu cabang."
+      "Perhitungan ongkos kirim hanya berlaku untuk produk dari satu cabang."
     );
   }
   const resolvedBranchId = [...branchIds][0];

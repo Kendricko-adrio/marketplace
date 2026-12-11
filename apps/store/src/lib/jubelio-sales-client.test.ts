@@ -2096,6 +2096,44 @@ describe("Jubelio sales gateway reads, backpressure and logging", () => {
 // =========================================================
 
 describe("Jubelio sales gateway createInvoice (Path 1)", () => {
+  it.each([
+    { code: "E000001", trace: "89ecd530-034a-4184-8243-e87515941f5c", loggedCode: "E000001", loggedTrace: "89ecd530-034a-4184-8243-e87515941f5c" },
+    { code: "private-code@example.test", trace: "private-trace@example.test", loggedCode: "tidak tersedia", loggedTrace: "tidak tersedia" },
+  ])("logs safe invoice rejection diagnostics on HTTP 404 ($loggedCode) without retrying", async ({ code, trace, loggedCode, loggedTrace }) => {
+    const { fetchImpl, requests } = stubFetch((request) => {
+      if (request.path === "/login") return Response.json({ token: "private-auth-token" });
+      if (request.path === "/sales/packlists/create-invoice") {
+        return Response.json({ code, message: "Provider body with private customer details" }, {
+          status: 404,
+          headers: { "x-request-id": trace },
+        });
+      }
+      throw new Error(`Unexpected request: ${request.method} ${request.path}`);
+    });
+    const { captured, restore } = captureStdout();
+    try {
+      await expect(makeGateway({ fetchImpl }).createInvoice({ salesOrderId: 68378, operationId: "op-404" }))
+        .rejects.toMatchObject({
+          message: "Jubelio sales write failed (404)",
+          options: { code, httpStatus: 404, ambiguous: false, retryable: false },
+        });
+      expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual([
+        "POST /login", "POST /sales/packlists/create-invoice",
+      ]);
+      const errors = moduleLogRecords(captured, "jubelio-sales")
+        .filter((record) => record.level === "error").map(messageOf);
+      expect(errors.join("\n")).toContain(
+        `Jubelio sales_invoice_create op-404: POST /sales/packlists/create-invoice untuk sales order 68378 gagal (HTTP 404; kode provider: ${loggedCode}; ID pelacakan provider: ${loggedTrace})`
+      );
+      const rawLog = captured.join("");
+      expect(rawLog).not.toContain("private-auth-token");
+      expect(rawLog).not.toContain("private customer details");
+      expect(rawLog).not.toContain("@example.test");
+    } finally {
+      restore();
+    }
+  });
+
   it("POSTs the conversion once, verifies the invoice GET and cross-checks the SO linkage", async () => {
     const { fetchImpl, requests } = stubFetch((request) => {
       if (request.path === "/login") {

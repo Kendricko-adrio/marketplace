@@ -121,6 +121,14 @@ tidak setuju ditahan tanpa provider write.
 | Payment init failure / expiry (pre-invoice) | `POST /sales/orders/cancel/` `{ids:[...]}` → confirm via GET → release the local hold | Order fails only after the cancel is confirmed |
 | Late settlement after a confirmed cancel | No automatic new SO/invoice/payment | Order stays paid, blocked from pickup, `manual_review` |
 
+**Diagnostik penolakan invoice.** Di log server store, cari `sales_invoice_create`
+atau Sales Order ID pada modul `jubelio-sales`. Respons HTTP non-2xx dari
+`POST /sales/packlists/create-invoice` mencatat status HTTP, operation ID (jika
+ada), kode provider dalam format `E` + enam digit, dan header `x-request-id`
+provider jika berbentuk UUID. Body mentah, pesan bebas dari provider, dan token
+tidak dicatat. Log ini hanya muncul pada respons baru; job recovery tidak
+mengirim ulang POST invoice untuk operasi yang sudah ditolak.
+
 The pickup create intent includes `channelStatus: "Belum Bayar"`; the same
 single SO create POST carries `channel_status: "Belum Bayar"`. The independent
 SO GET must still match the INTERNAL source, note/reference, contact, branch,

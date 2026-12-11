@@ -1817,7 +1817,7 @@ test.describe("shipping subsidy delivery (ticket 11)", () => {
 // TIDAK ada SO/invoice/payment/Midtrans. Lookup master (`GET /taxes/`) adalah
 // read-only yang sah; yang dilarang adalah penulisan bisnis.
 const CHECKOUT_TAX_UNAVAILABLE_COPY =
-  "Checkout belum dapat diproses karena konfigurasi pajak belum sesuai. Silakan coba lagi nanti.";
+  "Checkout sedang tidak dapat diproses sementara waktu. Silakan coba beberapa saat lagi.";
 
 /** Master yang rate-nya berbeda dari `tax.ppnRatePercent=11`. */
 const MISMATCHED_TAX_MASTER = [

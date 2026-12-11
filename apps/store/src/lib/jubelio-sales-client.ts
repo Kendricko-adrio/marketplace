@@ -1605,7 +1605,7 @@ export function createJubelioSalesGateway(options: {
     path: string;
     body: unknown;
     priority: number;
-  }): Promise<{ status: number; body: Record<string, unknown> }> {
+  }): Promise<{ status: number; body: Record<string, unknown>; providerTraceId?: string }> {
     // Pre-send authentication happens OUTSIDE the ambiguity-wrapped request:
     // an auth/config/login failure means the write was never attempted, so
     // it must never be classified as ambiguous.
@@ -1683,7 +1683,10 @@ export function createJubelioSalesGateway(options: {
       );
     }
     log.info(`Jubelio POST ${input.path}: HTTP ${response.status}`);
-    return { status: response.status, body };
+    const traceHeader = response.headers.get("x-request-id");
+    const providerTraceId = traceHeader && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(traceHeader)
+      ? traceHeader : undefined;
+    return { status: response.status, body, providerTraceId };
   }
 
   /**
@@ -2773,12 +2776,18 @@ export function createJubelioSalesGateway(options: {
       // Exactly one conversion POST; any failure is terminal for this attempt.
       // Conversion is a settlement write and rides the read lane (5): it must
       // never outrank the cancel POST (10).
-      const { status, body } = await postOnce({
+      const { status, body, providerTraceId } = await postOnce({
         path: "/sales/packlists/create-invoice",
         body: { salesorder_id: input.salesOrderId },
         priority: 5,
       });
       if (status < 200 || status >= 300) {
+        // The provider message and raw body can contain customer data.
+        const providerCode = typeof body.code === "string" && /^E[0-9]{6}$/.test(body.code)
+          ? body.code : "tidak tersedia";
+        log.error(
+          `Jubelio ${operationRef}: POST /sales/packlists/create-invoice untuk sales order ${input.salesOrderId} gagal (HTTP ${status}; kode provider: ${providerCode}; ID pelacakan provider: ${providerTraceId ?? "tidak tersedia"})`
+        );
         throw writeRejection({
           path: "/sales/packlists/create-invoice",
           status,

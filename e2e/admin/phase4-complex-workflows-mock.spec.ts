@@ -320,6 +320,164 @@ test.describe("phase 4 complex workflows ux", () => {
     await page.close();
   });
 
+  test("orders/[id] isolates delivery & pickup actions into dedicated Tindakan Admin panel without duplicating Asal kirim", async () => {
+    const page = await adminContext.newPage();
+    try {
+      const deliveryOrderId = "ord-action-panel-delivery-001";
+      await page.route(`**/api/admin/orders/${deliveryOrderId}`, (route) =>
+        route.fulfill({
+          json: {
+            success: true,
+            data: buildMockDeliveryOrder({
+              id: deliveryOrderId,
+              shipment: {
+                state: "booked",
+                awb: "MOCK-AWB-ACTION-01",
+                trackingUrl: "https://tracking.example.test/MOCK-AWB-ACTION-01",
+                quoteRates: "15000",
+                bookedPrice: "15000",
+                billedPrice: "15000",
+                attemptCount: 1,
+                dispatchedAt: "2026-11-26T09:00:00.000Z",
+                bookedAt: "2026-11-26T09:01:00.000Z",
+                handedOverAt: null,
+                handedOverBy: null,
+                latestStatus: "WAITING",
+                latestEventAt: null,
+                deliveredAt: null,
+                podUrl: null,
+              },
+              workflow: {
+                stage: {
+                  label: "Menunggu penjemputan",
+                  guidance:
+                    "Tunggu kurir. Catat serah terima setelah barang diserahkan.",
+                  terminal: false,
+                },
+                access: { allowed: true, reasons: [] },
+                eligibility: { eligible: true, known: true },
+                tracking: { reconcile: true, handoff: true },
+                special: { failure: false, release: false, finish: true },
+              },
+            }),
+          },
+        })
+      );
+
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.goto(`/admin/orders/${deliveryOrderId}`);
+
+      const actionPanel = page.getByRole("complementary", {
+        name: "Tindakan admin",
+      });
+      const detailPanel = page.getByRole("region", {
+        name: "Pemenuhan delivery",
+      });
+
+      await expect(actionPanel).toBeVisible();
+      await expect(detailPanel).toBeVisible();
+
+      // All admin actions live inside Tindakan admin panel
+      await expect(
+        actionPanel.getByRole("region", { name: "Langkah berikutnya" })
+      ).toContainText(
+        "Tunggu kurir. Catat serah terima setelah barang diserahkan."
+      );
+      await expect(
+        actionPanel.getByRole("button", { name: "Catat serah terima" })
+      ).toBeVisible();
+      await expect(
+        actionPanel.getByRole("button", { name: "Perbarui tracking" })
+      ).toBeVisible();
+      await expect(
+        actionPanel.getByRole("button", { name: "Muat ulang detail" })
+      ).toBeVisible();
+      await expect(
+        actionPanel.getByText("Penanganan khusus", { exact: true })
+      ).toBeVisible();
+
+      // Read-only detail panel contains no action buttons and clean operational copy
+      await expect(detailPanel.getByRole("button")).toHaveCount(0);
+      await expect(detailPanel.getByText("Tujuan pengiriman")).toBeVisible();
+      await expect(detailPanel.getByText("Asal kirim & kurir")).toBeVisible();
+      await expect(detailPanel.getByText("Tagihan kurir")).toBeVisible();
+      await expect(detailPanel.getByText("WAITING", { exact: true })).toBeVisible();
+      await expect(page.getByText(/snapshot kanonis|pengirim = nama cabang|Tagihan courier/i)).toHaveCount(0);
+      await expect(
+        page.getByRole("heading", { name: "Asal kirim", exact: true })
+      ).toHaveCount(0);
+
+      // Desktop 2-column layout: Action Panel on the right of Detail Panel
+      const desktopActionBox = await actionPanel.boundingBox();
+      const desktopDetailBox = await detailPanel.boundingBox();
+      expect(desktopActionBox).not.toBeNull();
+      expect(desktopDetailBox).not.toBeNull();
+      expect(desktopActionBox!.x).toBeGreaterThan(desktopDetailBox!.x + 200);
+      await expectNoHorizontalOverflow(page, "orders/[id] action panel desktop");
+
+      // Mobile layout: Action Panel stacked above Detail Panel
+      await page.setViewportSize({ width: 390, height: 844 });
+      const mobileActionBox = await actionPanel.boundingBox();
+      const mobileDetailBox = await detailPanel.boundingBox();
+      expect(mobileActionBox).not.toBeNull();
+      expect(mobileDetailBox).not.toBeNull();
+      expect(mobileActionBox!.y).toBeLessThan(mobileDetailBox!.y);
+      await expectNoHorizontalOverflow(page, "orders/[id] action panel mobile");
+
+      // Pickup order: Verifikasi Pickup is placed inside Tindakan admin panel
+      const pickupOrderId = "ord-action-panel-pickup-001";
+      await page.route("**/api/admin/me", (route) =>
+        route.fulfill({
+          json: {
+            success: true,
+            user: { role: "admin", branchId: "br-1" },
+          },
+        })
+      );
+      await page.route(`**/api/admin/orders/${pickupOrderId}`, (route) =>
+        route.fulfill({
+          json: {
+            success: true,
+            data: buildMockDeliveryOrder({
+              id: pickupOrderId,
+              fulfillmentMethod: "pickup",
+              status: "ready_for_pickup",
+              paymentStatus: "paid",
+              deliverySnapshot: null,
+              shipment: null,
+              workflow: undefined,
+              pickupDate: "2026-11-27T00:00:00.000Z",
+              pickupTime: "14:00",
+              stockOperations: [],
+            }),
+          },
+        })
+      );
+
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.goto(`/admin/orders/${pickupOrderId}`);
+
+      const pickupActionPanel = page.getByRole("complementary", {
+        name: "Tindakan admin",
+      });
+      const verifyBtn = pickupActionPanel.getByRole("button", {
+        name: "Verifikasi Pickup",
+      });
+      await expect(verifyBtn).toBeVisible();
+      await expect(
+        pickupActionPanel.getByRole("region", { name: "Langkah berikutnya" })
+      ).toContainText("Pesanan siap diambil");
+      await verifyBtn.click();
+      await expect(
+        page.getByRole("dialog", { name: "Verifikasi Pickup" })
+      ).toBeVisible();
+      await page.getByRole("dialog").getByRole("button", { name: "Batal" }).click();
+      await expectNoHorizontalOverflow(page, "orders/[id] pickup desktop");
+    } finally {
+      await page.close();
+    }
+  });
+
   test("AC-3: discounts/[id] UsagePanel uses shared Select and editor save shows toast", async () => {
     const createRes = await adminContext.request.post(
       `${ADMIN_BASE_URL}/api/admin/discounts`,

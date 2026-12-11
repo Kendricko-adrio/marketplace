@@ -5,7 +5,7 @@ import { expect, test, type Page } from "@playwright/test";
 // APIs are stubbed: this spec never sends a Jubelio or payment request.
 const message = "Product: jumlah diubah dari 10 menjadi 5 sesuai stok tersedia. Periksa kembali pesanan sebelum melanjutkan.";
 const zeroMessage = "Product: stok habis, dikeluarkan dari checkout tetapi tetap di keranjang.";
-const unavailableMessage = "Stok Jubelio belum dapat diverifikasi. Silakan coba beberapa saat lagi.";
+const unavailableMessage = "Ketersediaan stok belum dapat diperiksa saat ini. Silakan coba beberapa saat lagi.";
 const hours = Object.fromEntries(["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"].map(day => [day, { open: "09:00", close: "17:00" }]));
 
 async function setup(page: Page, options: { zero?: boolean; other?: boolean; unavailable?: boolean; fromCart?: boolean } = {}) {

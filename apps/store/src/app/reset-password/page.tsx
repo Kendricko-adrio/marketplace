@@ -13,6 +13,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { authClient } from "@/lib/auth-client";
+import { mapAuthErrorMessage } from "@/lib/auth-error-message";
 
 // Mirrors the sign-up rule in lib/auth.ts. Kept in sync manually because the
 // regex lives server-side; client-side validation is for UX only.
@@ -62,8 +63,8 @@ function ResetPasswordContent() {
 
       if (result.error) {
         setError(
-          result.error.message ||
-            "Tautan reset tidak valid atau sudah kedaluwarsa."
+          mapAuthErrorMessage(result.error,
+            "Tautan reset tidak valid atau sudah kedaluwarsa.")
         );
         setLoading(false);
         return;

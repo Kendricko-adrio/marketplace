@@ -139,7 +139,7 @@ describe("GET /api/categories", () => {
       expect(response.status).toBe(500);
       expect(await response.json()).toEqual({
         success: false,
-        error: "Failed to fetch categories",
+        error: "Gagal memuat daftar kategori.",
       });
 
       const requestId = canonicalUuid(response.headers.get("x-request-id"));

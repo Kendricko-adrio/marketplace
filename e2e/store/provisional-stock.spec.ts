@@ -15,7 +15,7 @@ test("product stock is presented as provisional until checkout", async ({ page }
   const catalog = await (await page.request.get("/api/products?limit=1")).json();
   expect(catalog.data.length).toBeGreaterThan(0);
   await page.goto(`/products/${catalog.data[0].slug}`);
-  await expect(page.getByText("Stok dikonfirmasi dari Jubelio saat bayar")).toBeVisible();
+  await expect(page.getByText("Ketersediaan stok dikonfirmasi saat pembayaran.")).toBeVisible();
 });
 
 test("an in-stock mapped item can enter the cart before the live checkout check", async ({ page }) => {
@@ -33,7 +33,7 @@ test("an in-stock mapped item can enter the cart before the live checkout check"
   const item = cart.data.items.find((i: { variantId: string; branchId: string }) => i.variantId === variant.id && i.branchId === branch.branchId);
   try {
     await page.goto("/cart");
-    await expect(page.getByText("Ketersediaan stok dikonfirmasi dari Jubelio saat bayar.")).toBeVisible();
+    await expect(page.getByText("Ketersediaan stok dikonfirmasi saat pembayaran.")).toBeVisible();
   } finally {
     if (item) await page.request.delete(`/api/cart/items/${item.id}`);
   }
@@ -60,7 +60,7 @@ test("Bayar Sekarang shows a clear provider-stock error and keeps the cart", asy
         status: providerUnavailable ? 503 : 409,
         contentType: "application/json",
         body: JSON.stringify({ success: false, error: providerUnavailable
-          ? "Stok Jubelio belum dapat diverifikasi. Silakan coba beberapa saat lagi."
+          ? "Ketersediaan stok belum dapat diperiksa saat ini. Silakan coba beberapa saat lagi."
           : "Stok produk di cabang ini tidak mencukupi. Silakan kurangi jumlah atau pilih barang lain." }),
       });
     });
@@ -79,7 +79,7 @@ test("Bayar Sekarang shows a clear provider-stock error and keeps the cart", asy
     await expect(page.getByText(/Stok produk di cabang ini tidak mencukupi/)).toBeVisible();
     providerUnavailable = true;
     await page.getByRole("button", { name: /Bayar Sekarang/ }).click();
-    await expect(page.getByText(/Stok Jubelio belum dapat diverifikasi/)).toBeVisible();
+    await expect(page.getByText(/Ketersediaan stok belum dapat diperiksa saat ini/)).toBeVisible();
     const after = await (await page.request.get("/api/cart")).json();
     expect(after.data.items.some((i: { id: string }) => i.id === item.id)).toBe(true);
   } finally {

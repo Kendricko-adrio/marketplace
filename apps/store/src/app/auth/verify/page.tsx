@@ -14,6 +14,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { authClient } from "@/lib/auth-client";
+import { mapAuthErrorMessage } from "@/lib/auth-error-message";
 
 function VerifyEmailContent() {
   const router = useRouter();
@@ -44,8 +45,10 @@ function VerifyEmailContent() {
         if (result.error) {
           setStatus("error");
           setMessage(
-            result.error.message ||
+            mapAuthErrorMessage(
+              result.error,
               "Tautan verifikasi kedaluwarsa atau tidak valid."
+            )
           );
         } else {
           setStatus("success");

@@ -6,6 +6,9 @@ import { PgDialect } from "drizzle-orm/pg-core";
 const state = vi.hoisted(() => ({
   scopeMode: "all" as "all" | "own",
   homeBranchId: null as string | null,
+  canView: false,
+  canEdit: false,
+  promoEnabled: false,
   orderGroupId: "group-1" as string | null,
   siblingOrders: [] as Array<{
     id: string;
@@ -20,6 +23,22 @@ const state = vi.hoisted(() => ({
     paymentStatus: string;
     midtransTransactionId: string | null;
   } | null,
+  salesOpsRows: [] as Array<{
+    id: string;
+    type: string;
+    status: string;
+    reference: string;
+    salesOrderId: number | null;
+    invoiceId: number | null;
+    paymentId: number | null;
+    attemptCount: number;
+    dispatchedAt: Date | null;
+    confirmedAt: Date | null;
+    lastError: string | null;
+    updatedAt: Date;
+  }>,
+  userRows: [] as Array<{ id: string; name: string | null }>,
+  deliveryFailureBy: null as string | null,
 }));
 
 vi.mock("@/lib/rbac/guard", () => ({
@@ -48,7 +67,8 @@ vi.mock("@/lib/rbac/branch-scope", () => ({
 }));
 
 vi.mock("@/lib/admin-command", () => ({
-  hasGlobalGrant: () => false,
+  hasGlobalGrant: (_policy: unknown, resource: string, action: string) =>
+    resource === "discounts" && (action === "view" ? state.canView : action === "edit" && state.canEdit),
 }));
 
 vi.mock("@/db", async () => {
@@ -116,7 +136,7 @@ vi.mock("@/db", async () => {
                     deliverySnapshot: null,
                     deliveryFailureCode: null,
                     deliveryFailureAt: null,
-                    deliveryFailureBy: null,
+                    deliveryFailureBy: state.deliveryFailureBy,
                     deliveryManualReason: null,
                     deliveryManualAt: null,
                     deliveryManualBy: null,
@@ -148,6 +168,17 @@ vi.mock("@/db", async () => {
             }
           } else if (table === "order_group") {
             rows = state.orderGroupRow ? [state.orderGroupRow] : [];
+          } else if (table === "discount_redemption") {
+            const sql = whereClause ? dialect.sqlToQuery(whereClause).sql : "";
+            const matchesGroup = sql.includes('"order_group_id"') && params.includes("group-1");
+            const matchesLegacy = sql.includes('"order_id"') && params.includes("ord-1");
+            rows = state.promoEnabled && (state.orderGroupId ? matchesGroup : matchesLegacy)
+              ? [{ offerName: "Promo", benefitAmount: "10000", activationKind: "manual_only", codeId: "code-1", canonicalCode: "PROMO123", status: "consumed", policyVersion: 1, consumedAt: null, releasedAt: null }]
+              : [];
+          } else if (table === "jubelio_sales_operation") {
+            rows = state.salesOpsRows;
+          } else if (table === "user") {
+            rows = state.userRows;
           } else {
             rows = [];
           }
@@ -171,6 +202,9 @@ describe("GET /api/admin/orders/[id] — orderGroup RBAC", () => {
   beforeEach(() => {
     state.scopeMode = "all";
     state.homeBranchId = null;
+    state.canView = false;
+    state.canEdit = false;
+    state.promoEnabled = false;
     state.orderGroupId = "group-1";
     state.orderGroupRow = {
       id: "group-1",
@@ -187,6 +221,9 @@ describe("GET /api/admin/orders/[id] — orderGroup RBAC", () => {
         total: "150000",
       },
     ];
+    state.salesOpsRows = [];
+    state.userRows = [];
+    state.deliveryFailureBy = null;
   });
 
   it("all_branches menerima orderGroup & siblingOrders untuk transaksi multi-cabang", async () => {
@@ -239,6 +276,33 @@ describe("GET /api/admin/orders/[id] — orderGroup RBAC", () => {
     expect(body.data.orderGroup).toBeNull();
   });
 
+  it.each([
+    { scope: "own" as const, view: true, edit: false, code: null },
+    { scope: "own" as const, view: true, edit: true, code: "PROMO123" },
+    { scope: "all" as const, view: false, edit: true, code: null },
+    { scope: "all" as const, view: true, edit: true, code: "PROMO123" },
+  ])("returns group promo with permission masking for $scope (view=$view edit=$edit)", async ({ scope, view, edit, code }) => {
+    state.scopeMode = scope;
+    state.homeBranchId = scope === "own" ? "branch-a" : null;
+    state.canView = view;
+    state.canEdit = edit;
+    state.promoEnabled = true;
+    const response = await GET(makeRequest(), { params: Promise.resolve({ id: "ord-1" }) });
+    expect(response.status).toBe(200);
+    const { data } = await response.json();
+    expect(data.promo).toEqual(expect.objectContaining({ offerName: "Promo", benefitAmount: "10000", code, status: "consumed" }));
+    expect(data.promo.maskedCode).toBeTruthy();
+    expect(data.promo.maskedCode).not.toBe("PROMO123");
+    if (scope === "own") expect(data.orderGroup).toBeNull();
+  });
+
+  it("reads legacy promo by order ID", async () => {
+    state.orderGroupId = null;
+    state.promoEnabled = true;
+    const response = await GET(makeRequest(), { params: Promise.resolve({ id: "ord-1" }) });
+    expect((await response.json()).data.promo).toEqual(expect.objectContaining({ offerName: "Promo", code: null }));
+  });
+
   it("own_branch menerima 404 saat mengakses order cabang lain", async () => {
     state.scopeMode = "own";
     state.homeBranchId = "branch-b";
@@ -247,5 +311,45 @@ describe("GET /api/admin/orders/[id] — orderGroup RBAC", () => {
       params: Promise.resolve({ id: "ord-1" }),
     });
     expect(response.status).toBe(404);
+  });
+
+  it("returns salesOperations with lastError and resolved actorNames from user table", async () => {
+    state.deliveryFailureBy = "admin-uuid-1";
+    state.userRows = [{ id: "admin-uuid-1", name: "Budi Santoso" }];
+    state.salesOpsRows = [
+      {
+        id: "op-1",
+        type: "invoice",
+        status: "manual_review",
+        reference: "INV-REF-1",
+        salesOrderId: 101,
+        invoiceId: null,
+        paymentId: null,
+        attemptCount: 3,
+        dispatchedAt: new Date("2026-12-07T10:05:00Z"),
+        confirmedAt: null,
+        lastError: "Timeout konversi invoice Jubelio",
+        updatedAt: new Date("2026-12-07T10:06:00Z"),
+      },
+    ];
+
+    const response = await GET(makeRequest("ord-1"), {
+      params: Promise.resolve({ id: "ord-1" }),
+    });
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.data.salesOperations).toEqual([
+      expect.objectContaining({
+        id: "op-1",
+        type: "invoice",
+        status: "manual_review",
+        reference: "INV-REF-1",
+        lastError: "Timeout konversi invoice Jubelio",
+        attemptCount: 3,
+      }),
+    ]);
+    expect(body.data.actorNames).toEqual({
+      "admin-uuid-1": "Budi Santoso",
+    });
   });
 });

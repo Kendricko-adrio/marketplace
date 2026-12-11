@@ -168,7 +168,7 @@ export default function ProductDetailClient({
 
           <div className="mb-6 text-sm text-muted-foreground">
             <span className="font-medium">{stockLabel}</span>
-            <p className="mt-1">Stok dikonfirmasi dari Jubelio saat bayar</p>
+            <p className="mt-1">Ketersediaan stok dikonfirmasi saat pembayaran.</p>
           </div>
 
           <div className="mb-8">

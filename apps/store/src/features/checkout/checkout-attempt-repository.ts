@@ -901,24 +901,6 @@ export async function promoteCheckoutAttempt(
         }
         await tx.update(checkoutAttempts).set({ state: "promoted", orderGroupId: attempt.reservedOrderId, updatedAt: now })
           .where(eq(checkoutAttempts.id, attempt.id));
-        await tx.insert(orderPaymentSessions).values({
-          id: crypto.randomUUID(),
-          orderId: null,
-          orderGroupId: attempt.reservedOrderId,
-          providerReference: attempt.reservedOrderId,
-          provenance: "runtime",
-          state: "ready",
-          expectedAmount: snap.group.total,
-          currency: "IDR",
-          paymentStartedAt: attempt.paymentStartedAt,
-          expiresAt: attempt.expiresAt,
-          token: attempt.paymentToken,
-          redirectUrl: attempt.paymentRedirectUrl,
-          lastVerifiedStatus: "ready",
-          lastVerifiedAt: now,
-          createdAt: now,
-          updatedAt: now,
-        });
         for (const bSnap of snap.branches) {
           await tx.update(jubelioSalesOperations).set({ orderId: bSnap.reservedBranchOrderId, updatedAt: now })
             .where(and(
@@ -928,24 +910,6 @@ export async function promoteCheckoutAttempt(
         }
         const [promotedRedemption] = await tx.update(discountRedemptions).set({ orderGroupId: attempt.reservedOrderId, updatedAt: now })
           .where(eq(discountRedemptions.checkoutAttemptId, attempt.id)).returning();
-        await tx.insert(orderPaymentSessions).values({
-          id: crypto.randomUUID(),
-          orderId: null,
-          orderGroupId: attempt.reservedOrderId,
-          providerReference: attempt.reservedOrderId,
-          provenance: "runtime",
-          state: "ready",
-          expectedAmount: snap.group.total,
-          currency: "IDR",
-          paymentStartedAt: attempt.paymentStartedAt,
-          expiresAt: attempt.expiresAt,
-          token: attempt.paymentToken,
-          redirectUrl: attempt.paymentRedirectUrl,
-          lastVerifiedStatus: "ready",
-          lastVerifiedAt: now,
-          createdAt: now,
-          updatedAt: now,
-        });
         for (const bSnap of snap.branches) {
           const bPricing = bSnap.order.pricingSnapshot;
           if (bPricing) {

@@ -218,10 +218,10 @@ export async function quoteDelivery(
     throw new QuoteDeliveryError("INVALID_INPUT", "Kode pos asal kirim tidak valid");
   }
   if (originAreaId && !/^\d{1,16}$/.test(originAreaId)) {
-    throw new QuoteDeliveryError("INVALID_INPUT", "Area id asal kirim tidak valid");
+    throw new QuoteDeliveryError("INVALID_INPUT", "Lokasi cabang pengirim belum tersedia untuk pengiriman.");
   }
   if (destinationAreaId && !/^\d{1,16}$/.test(destinationAreaId)) {
-    throw new QuoteDeliveryError("INVALID_INPUT", "Area id alamat tujuan tidak valid");
+    throw new QuoteDeliveryError("INVALID_INPUT", "Wilayah alamat tujuan tidak valid. Silakan perbarui alamat Anda.");
   }
 
   const items = input.items;

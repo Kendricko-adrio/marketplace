@@ -386,7 +386,7 @@ describe.skipIf(!enabled)("sendDueOrderEmails (PostgreSQL + sender palsu)", () =
     await sendDueOrderEmails({ limit: 5, now: anchor, sender, database: db });
     expect(calls).toHaveLength(1);
     expect(calls[0].subject).toContain("Pembayaran Gagal");
-    expect(calls[0].text).toContain("Payment expired");
+    expect(calls[0].text).toContain("Batas waktu pembayaran telah berakhir.");
   });
 
   it("finish dengan claim token salah tidak menimpa claim baru", async () => {

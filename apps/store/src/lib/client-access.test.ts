@@ -6,7 +6,7 @@ describe("getClientAccessError", () => {
     expect(getClientAccessError(null)).toEqual({
       status: 401,
       code: "UNAUTHORIZED",
-      error: "Unauthorized",
+      error: "Silakan masuk terlebih dahulu.",
     });
   });
 
@@ -14,7 +14,7 @@ describe("getClientAccessError", () => {
     expect(getClientAccessError({ onboardingCompleted: false })).toEqual({
       status: 403,
       code: "ONBOARDING_REQUIRED",
-      error: "Onboarding required",
+      error: "Silakan lengkapi data profil Anda terlebih dahulu.",
     });
   });
 

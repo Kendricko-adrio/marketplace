@@ -26,7 +26,7 @@ async function getCategories(): Promise<Response> {
   } catch (error) {
     log.error("Kategori gagal dimuat", error);
     return NextResponse.json(
-      { success: false, error: "Failed to fetch categories" },
+      { success: false, error: "Gagal memuat daftar kategori." },
       { status: 500 }
     );
   }

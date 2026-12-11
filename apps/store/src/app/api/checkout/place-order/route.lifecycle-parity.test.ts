@@ -219,7 +219,7 @@ describe("place-order legacy and attempt orchestration parity", () => {
     state.conflict = true;
     const response = await submit(reviewedPickup());
     expect(response.status).toBe(409);
-    expect(await response.json()).toMatchObject({ success: false, code: "REQUEST_KEY_CONFLICT", error: "Request checkout ini sudah digunakan untuk pilihan berbeda." });
+    expect(await response.json()).toMatchObject({ success: false, code: "REQUEST_KEY_CONFLICT", error: "Sesi checkout ini sudah berubah. Silakan periksa kembali pesanan Anda." });
     expect(response.headers.get("Cache-Control")).toBe("no-store");
     expect(state.liveReads).toEqual([]);
     expect(state.events).toEqual([]);
@@ -359,7 +359,7 @@ describe("place-order legacy and attempt orchestration parity", () => {
     expect(state.events).not.toContain("compensate");
   });
   it.each([
-    { error: new PricingContractError("PRICING_INPUT_INVALID", "Source changed"), code: "CHECKOUT_REVIEW_REQUIRED", message: "Source changed", cache: null },
+    { error: new PricingContractError("PRICING_INPUT_INVALID", "Source changed"), code: "CHECKOUT_REVIEW_REQUIRED", message: "Rincian harga berubah. Silakan periksa kembali pesanan Anda.", cache: null },
     { error: new RedemptionReviewChangedError(), code: "CHECKOUT_REVIEW_REQUIRED", message: "Periksa kembali rincian pesanan dan konfirmasikan checkout terbaru.", cache: "no-store" },
   ])("retains transaction-phase error translation ($error.name)", async ({ error, code, message, cache }) => {
     state.txError = error;

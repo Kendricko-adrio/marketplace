@@ -148,19 +148,25 @@ async function getCart(_request: NextRequest): Promise<Response> {
     });
     // Empty carts have no pricing snapshot. Non-empty v1 carts are validated
     // exactly before any conversion to the existing UI's numeric DTO.
-    const snapshot = pricingContractVersion === 1 && displayItems.length
-      ? buildPricingSnapshot({
-          fulfillmentMethod: "pickup", ppnRatePercent,
-          lines: displayItems.map((item) => ({
-            variantId: item.variantId, quantity: item.quantity,
-            sourceUnitPrice: item.variant.sourcePrice,
-            effectiveUnitPrice: item.variant.price,
-            markdownRevisionId: item.variant.markdownRevisionId,
-          })),
-        })
-      : null;
+    const itemsByBranch = new Map<string | null, typeof displayItems>();
+    for (const item of displayItems) {
+      const group = itemsByBranch.get(item.branchId) ?? [];
+      group.push(item);
+      itemsByBranch.set(item.branchId, group);
+    }
     const subtotal = pricingContractVersion === 1
-      ? Number(snapshot?.subtotal ?? "0")
+      ? Number([...itemsByBranch.values()].reduce((sum, items) => {
+          const snapshot = buildPricingSnapshot({
+            fulfillmentMethod: "pickup", ppnRatePercent,
+            lines: items.map((item) => ({
+              variantId: item.variantId, quantity: item.quantity,
+              sourceUnitPrice: item.variant.sourcePrice,
+              effectiveUnitPrice: item.variant.price,
+              markdownRevisionId: item.variant.markdownRevisionId,
+            })),
+          });
+          return sum + BigInt(snapshot.subtotal);
+        }, BigInt(0)))
       : displayItems.reduce((sum, item) => sum + parseFloat(item.variant.price) * item.quantity, 0);
     // Fakta bisnis (user, jumlah item, subtotal, PPN) hanya ada di message.
     log.info(
@@ -180,7 +186,7 @@ async function getCart(_request: NextRequest): Promise<Response> {
   } catch {
     log.error("cart fetch failed", new RouteLogError("cart read failed"));
     return NextResponse.json(
-      { success: false, error: "Failed to fetch cart" },
+      { success: false, error: "Gagal memuat keranjang." },
       { status: 500 }
     );
   }
@@ -214,7 +220,7 @@ async function deleteCart(_request: NextRequest): Promise<Response> {
   } catch {
     log.error("cart clear failed", new RouteLogError("cart clear failed"));
     return NextResponse.json(
-      { success: false, error: "Failed to clear cart" },
+      { success: false, error: "Gagal mengosongkan keranjang." },
       { status: 500 }
     );
   }

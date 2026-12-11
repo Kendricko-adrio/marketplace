@@ -43,7 +43,7 @@ describe("GET /api/brands", () => {
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({
       success: false,
-      error: "Failed to fetch brands",
+      error: "Gagal memuat daftar merek.",
     });
     expect(response.headers.get("x-request-id")).toBeTruthy();
   });

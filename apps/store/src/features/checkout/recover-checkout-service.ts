@@ -1,8 +1,15 @@
 import { and, asc, eq, inArray, isNull, lt, ne, or } from "drizzle-orm";
 import { db, checkoutAttempts, jubelioSalesOperations } from "@/db";
-import { dispatchJubelioSalesCreate } from "@/lib/jubelio-sales-lifecycle";
-import { getJubelioSalesOperation } from "@/lib/jubelio-sales-operations";
+import { dispatchJubelioSalesCreate, getDefaultJubelioSalesGateway } from "@/lib/jubelio-sales-lifecycle";
+import { JubelioSalesGatewayError } from "@/lib/jubelio-sales-client";
+import { getSharedJubelioRequestScheduler } from "@/lib/jubelio-request-scheduler";
 import {
+  claimJubelioSalesOperationForDispatch, getJubelioSalesOperation,
+  markJubelioSalesOperationConfirmed, markJubelioSalesOperationManualReview,
+  markJubelioSalesOperationRejectedAfterClaim, persistJubelioSalesOrderId,
+} from "@/lib/jubelio-sales-operations";
+import {
+  accountConfirmedAttemptBranchCreateHold,
   accountConfirmedAttemptCancelHold,
   finalizeExpiredCheckoutAttempt,
   markCheckoutAttemptForManualReview,
@@ -11,8 +18,8 @@ import {
 import { createModuleLogger } from "@/lib/logger";
 
 /**
- * Bounded, GET/local-only recovery for pre-order attempts. No provider write is
- * initiated here: a possibly-sent operation is only moved to manual review.
+ * Bounded recovery for pre-order attempts. Only never-sent create intents may
+ * be dispatched; a possibly-sent operation is never posted again.
  */
 const log = createModuleLogger("checkout-attempt-recovery");
 type WriteDatabase = Pick<typeof db, "transaction">;
@@ -74,15 +81,15 @@ export async function recoverCheckoutAttempts(
       // Never-sent SO intent: safe to claim and dispatch once, no payment yet.
       if (attempt.state === "preparing" && attempt.paymentState === "none" && attempt.stockHoldState === "held") {
         if (attempt.snapshot.version === 2) {
-          const ops = await db.select().from(jubelioSalesOperations).where(and(
+          const ops = await database.transaction((tx) => tx.select().from(jubelioSalesOperations).where(and(
             eq(jubelioSalesOperations.checkoutAttemptId, attempt.id),
             eq(jubelioSalesOperations.type, "create"),
-          ));
+          )));
           let dispatchedAny = false;
           for (const bSnap of attempt.snapshot.branches) {
             const op = ops.find((row) => row.reservedOrderId === bSnap.reservedBranchOrderId);
             if (op?.status === "intent" && op.dispatchedAt == null && op.salesOrderId == null) {
-              await dispatchNeverSentCreate(attempt.id, bSnap.createRequest);
+              await dispatchNeverSentBranchCreate(attempt.id, bSnap.reservedBranchOrderId, op.id, bSnap.createRequest, database);
               dispatchedAny = true;
             }
           }
@@ -121,6 +128,50 @@ async function dispatchNeverSentCreate(attemptId: string, create: Parameters<typ
   const outcome = await dispatchJubelioSalesCreate({ orderId: attemptId, owner: { kind: "attempt", attemptId }, create });
   log.info(`Checkout attempt ${attemptId}: never-sent Sales Order dispatch resumed (${outcome.status})`);
   return true;
+}
+
+/** Claim the exact branch ledger row before sending; never retry an unknown POST. */
+async function dispatchNeverSentBranchCreate(
+  attemptId: string,
+  reservedOrderId: string,
+  operationId: string,
+  create: Parameters<typeof dispatchJubelioSalesCreate>[0]["create"],
+  database: WriteDatabase,
+): Promise<void> {
+  const claimed = await database.transaction((tx) => claimJubelioSalesOperationForDispatch(tx, operationId));
+  if (!claimed.claimed) return;
+  const gateway = getDefaultJubelioSalesGateway();
+  const scheduler = getSharedJubelioRequestScheduler({ key: "jubelio-sales-checkout", maxConcurrent: 10, maxRequestsPerMinute: 450 });
+  let result: Awaited<ReturnType<typeof gateway.createSalesOrder>>;
+  try {
+    result = await scheduler.schedule(() => gateway.createSalesOrder({
+      ...create,
+      operationId,
+      onSalesOrderId: async (salesOrderId) => {
+        const saved = await database.transaction((tx) => persistJubelioSalesOrderId(tx, operationId, salesOrderId));
+        if (!saved) throw new Error("Sales Order ID persistence unavailable");
+      },
+    }));
+  } catch (error) {
+    const knownSalesOrderId = error instanceof JubelioSalesGatewayError ? error.options.salesOrderId : undefined;
+    if (knownSalesOrderId != null) {
+      await database.transaction((tx) => persistJubelioSalesOrderId(tx, operationId, knownSalesOrderId));
+    }
+    const definitive = error instanceof JubelioSalesGatewayError && !error.options.ambiguous && knownSalesOrderId == null;
+    const message = definitive ? "Sales Order create rejected" : "Sales Order create outcome unknown";
+    await database.transaction((tx) => definitive
+      ? markJubelioSalesOperationRejectedAfterClaim(tx, operationId, { message })
+      : markJubelioSalesOperationManualReview(tx, operationId, { message }));
+    log.warn(`Checkout attempt ${attemptId}: branch create ${definitive ? "rejected" : "requires review"} (operation ${operationId})`);
+    return;
+  }
+  // Local accounting failures must never be classified as provider rejections.
+  const confirmed = await database.transaction((tx) => markJubelioSalesOperationConfirmed(tx, operationId, {
+    salesOrderId: result.salesOrderId,
+    channelStatusMatches: result.order.channelStatus === "Belum Bayar",
+  }));
+  if (confirmed) await accountConfirmedAttemptBranchCreateHold(attemptId, reservedOrderId, database);
+  log.info(`Checkout attempt ${attemptId}: branch create recovery processed (operation ${operationId})`);
 }
 
 /** Counts unresolved attempts without loading snapshots (bounded ops view). */

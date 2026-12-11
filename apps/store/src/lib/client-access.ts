@@ -8,13 +8,13 @@ export function getClientAccessError(
   user: { onboardingCompleted?: boolean | null } | null | undefined
 ): ClientAccessError | null {
   if (!user) {
-    return { status: 401, code: "UNAUTHORIZED", error: "Unauthorized" };
+    return { status: 401, code: "UNAUTHORIZED", error: "Silakan masuk terlebih dahulu." };
   }
   if (user.onboardingCompleted !== true) {
     return {
       status: 403,
       code: "ONBOARDING_REQUIRED",
-      error: "Onboarding required",
+      error: "Silakan lengkapi data profil Anda terlebih dahulu.",
     };
   }
   return null;

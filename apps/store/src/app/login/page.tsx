@@ -15,6 +15,10 @@ import {
 } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { signIn, authClient } from "@/lib/auth-client";
+import {
+  isEmailVerificationError,
+  mapAuthErrorMessage,
+} from "@/lib/auth-error-message";
 import { safeStoreRedirect } from "@/lib/safe-redirect";
 
 function LoginForm() {
@@ -59,23 +63,16 @@ function LoginForm() {
           onError: (ctx: { response: Response }) => {
             ctx.response
               .json()
-              .then((body: { message?: string } | null) => {
-                const msg =
-                  (body && body.message) || "Email atau password salah";
-                // Better Auth returns this when requireEmailVerification is on.
-                if (
-                  msg.toLowerCase().includes("verify") ||
-                  msg.toLowerCase().includes("verifikasi") ||
-                  msg.toLowerCase().includes("email is not verified")
-                ) {
+              .then((body: { code?: string; message?: string } | null) => {
+                if (isEmailVerificationError(body)) {
                   setNeedsVerification(true);
-                  setError(msg);
-                } else {
-                  setError(msg);
                 }
+                setError(
+                  mapAuthErrorMessage(body, "Email atau password salah.")
+                );
               })
               .catch(() => {
-                setError("Email atau password salah");
+                setError("Email atau password salah.");
               })
               .finally(() => setLoading(false));
           },
@@ -100,7 +97,9 @@ function LoginForm() {
       });
 
       if (res.error) {
-        setResendMessage(res.error.message || "Gagal mengirim ulang email.");
+        setResendMessage(
+          mapAuthErrorMessage(res.error, "Gagal mengirim ulang email.")
+        );
       } else {
         setResendMessage("Email verifikasi telah dikirim ulang. Cek kotak masuk Anda.");
       }

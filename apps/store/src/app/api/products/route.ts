@@ -407,7 +407,7 @@ async function listProducts(request: NextRequest): Promise<Response> {
   } catch {
     log.error("products list failed", new RouteLogError("products list failed"));
     return NextResponse.json(
-      { success: false, error: "Failed to fetch products" },
+      { success: false, error: "Gagal memuat produk." },
       { status: 500 }
     );
   }

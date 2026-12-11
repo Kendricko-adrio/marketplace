@@ -133,7 +133,7 @@ test.describe("Fase 1 Admin UI/UX — Shell, P0 Fixes, Permission Gates & Bahasa
       ]) {
         await expect(aside.getByText(groupName, { exact: true })).toBeVisible();
       }
-      await expect(aside.locator("nav a")).toHaveCount(14);
+      await expect(aside.locator("nav a")).toHaveCount(13);
 
       const brandColorDiff = await aside.evaluate((el) => {
         const span = el.querySelector("span");
@@ -145,7 +145,6 @@ test.describe("Fase 1 Admin UI/UX — Shell, P0 Fixes, Permission Gates & Bahasa
 
       const routes: Array<[string, string, string]> = [
         ["/admin/orders", "Operasional · Pesanan", "Pesanan"],
-        ["/admin/orders/reviews", "Operasional · Review Jubelio", "Antrean Review Jubelio"],
         ["/admin/notifications", "Operasional · Notifikasi", "Notifikasi"],
         ["/admin/customers", "Operasional · Customer", "Customer"],
         ["/admin/products", "Katalog & Promo · Produk", "Produk"],
@@ -481,13 +480,8 @@ test.describe("Fase 1 Admin UI/UX — Shell, P0 Fixes, Permission Gates & Bahasa
       await expect(page.locator(".lucide-grip-vertical")).toHaveCount(0);
       await expect(page.getByText(/Hanya HQ/i)).toHaveCount(0);
 
-      // orders/reviews tanpa double padding & tanpa bocor empty state saat loading
-      let releaseReviews: () => void = () => {};
-      const heldReviews = new Promise<void>((resolve) => {
-        releaseReviews = resolve;
-      });
+      // Redirect legacy /admin/orders/reviews menuju /admin/orders?tab=all&issues=1 tanpa double padding
       await page.route("**/api/admin/reviews/sales-operations", async (route) => {
-        await heldReviews;
         await route.fulfill({
           json: {
             success: true,
@@ -496,10 +490,9 @@ test.describe("Fase 1 Admin UI/UX — Shell, P0 Fixes, Permission Gates & Bahasa
         });
       });
       await page.goto("/admin/orders/reviews");
-      await expect(page.getByText("Tidak ada checkout yang tertahan.")).toHaveCount(0);
+      await expect(page).toHaveURL(/\/admin\/orders\?tab=all&issues=1/);
       await expect(page.locator("main > .container.mx-auto.p-6")).toHaveCount(0);
-      releaseReviews();
-      await expect(page.getByText("Tidak ada checkout yang tertahan.")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Hanya bermasalah" })).toHaveAttribute("aria-pressed", "true");
     } finally {
       await page.close();
     }

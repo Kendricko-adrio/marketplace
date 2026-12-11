@@ -7,7 +7,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import * as schema from "@marketplace/db/src/schema";
 import dotenvless from "dotenv";
 import { initializeOrderPayment } from "./initialize-order-payment-service";
-import { claimOrderPaymentInitialization } from "./order-payment-repository";
+import { claimOrderPaymentInitialization, claimOrderGroupPaymentInitialization, readOwnedOrderGroupPaymentRecovery } from "./order-payment-repository";
 
 // =========================================================
 // TX-02 public seam on real PostgreSQL: ONE payment session per order, shared
@@ -154,10 +154,27 @@ describe.skipIf(!enabled)("initialize order payment (PostgreSQL)", () => {
   });
 
   afterEach(async () => {
-    await connection.query(`delete from order_payment_session where order_id like $1`, [`${PREFIX}%`]);
+    await connection.query(`delete from order_payment_session where order_id like $1 or order_group_id like $1`, [`${PREFIX}%`]);
     await connection.query(`delete from jubelio_sales_operation where order_id like $1`, [`${PREFIX}%`]);
     await connection.query(`delete from orders where id like $1`, [`${PREFIX}%`]);
+    await connection.query(`delete from order_group where id like $1`, [`${PREFIX}%`]);
     await connection.query(`delete from client where id like $1`, [`${PREFIX}%`]);
+  });
+
+  it("reads group recovery by owner and atomically claims a group intent once", async () => {
+    const id = `${PREFIX}group`;
+    const clientId = `${PREFIX}client-group`;
+    await connection.query(`insert into client (id, name, email, email_verified) values ($1,$2,$3,true)`, [clientId, "Test", `${id}@example.test`]);
+    await connection.query(`insert into order_group (id, user_id, contact_phone, contact_email, subtotal, total, expires_at) values ($1,$2,'000',$3,100,100,$4)`, [id, clientId, `${id}@example.test`, new Date("2040-01-01T00:15:00Z")]);
+    await connection.query(`insert into order_payment_session (id, order_group_id, provider_reference, provenance, state, expected_amount, currency, payment_started_at, expires_at) values ($1,$2,$2,'runtime','intent',100,'IDR',$3,$4)`, [`${id}-session`, id, new Date("2040-01-01T00:00:00Z"), new Date("2040-01-01T00:15:00Z")]);
+    const input = { orderGroupId: id, clientId, now: new Date("2040-01-01T00:01:00Z") };
+    expect(await readOwnedOrderGroupPaymentRecovery({ ...input, clientId: "foreign" }, database)).toBeNull();
+    const claims = await Promise.all([claimOrderGroupPaymentInitialization(input, database), claimOrderGroupPaymentInitialization(input, database)]);
+    expect(claims.filter((claim) => claim.claimed)).toHaveLength(1);
+    expect(claims.filter((claim) => !claim.claimed)).toEqual([{ claimed: false, reason: "already_claimed" }]);
+    expect(await readOwnedOrderGroupPaymentRecovery(input, database)).toMatchObject({ state: "dispatched_unknown", paymentAvailable: false });
+    await connection.query(`update order_payment_session set state = 'manual_review' where order_group_id = $1`, [id]);
+    expect(await readOwnedOrderGroupPaymentRecovery(input, database)).toMatchObject({ state: "manual_review", paymentAvailable: false });
   });
 
   it("allows exactly one Snap creation when initial payment and repayment race", async () => {

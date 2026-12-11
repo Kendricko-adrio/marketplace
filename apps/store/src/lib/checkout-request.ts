@@ -15,7 +15,7 @@ const log = createModuleLogger("checkout-request");
 
 export class CheckoutRequestConflictError extends Error {
   readonly code = "REQUEST_KEY_CONFLICT";
-  constructor() { super("Request checkout ini sudah digunakan untuk pilihan berbeda."); }
+  constructor() { super("Sesi checkout ini sudah berubah. Silakan periksa kembali pesanan Anda."); }
 }
 export class AcceptedCheckoutReplay extends Error {}
 export interface CheckoutRequestIdentity { clientId: string; requestKey: string; fingerprint: string }

@@ -97,7 +97,7 @@ async function setup(page: Page, contractVersion: 0 | 1 = 0, options: { zero?: b
       if (outcome === "offline") { await route.abort("connectionreset"); return; }
       if (outcome === "unavailable") {
         status = 503;
-        body = { success: false, error: "Stok Jubelio belum dapat diverifikasi. Silakan coba beberapa saat lagi." };
+        body = { success: false, error: "Ketersediaan stok belum dapat diperiksa saat ini. Silakan coba beberapa saat lagi." };
       } else if (outcome === "malformed") {
         status = 409;
         body = { success: false, code: "CHECKOUT_STOCK_ADJUSTED", error: "Respons penyesuaian stok tidak lengkap." };
@@ -133,7 +133,7 @@ for (const scenario of ["offline", "unavailable", "malformed"] as const) {
     await page.getByRole("checkbox", { name: /Saya telah memeriksa/ }).check();
     await page.getByRole("button", { name: /Bayar Sekarang/ }).click();
     const error = scenario === "offline" ? "Koneksi terputus. Periksa status pesanan sebelum mencoba lagi."
-      : scenario === "unavailable" ? "Stok Jubelio belum dapat diverifikasi. Silakan coba beberapa saat lagi."
+      : scenario === "unavailable" ? "Ketersediaan stok belum dapat diperiksa saat ini. Silakan coba beberapa saat lagi."
         : "Respons penyesuaian stok tidak lengkap.";
     await expect(page.getByText(error, { exact: true })).toBeVisible();
     await expect(page.getByText("Rp 11.100", { exact: true })).toBeVisible();

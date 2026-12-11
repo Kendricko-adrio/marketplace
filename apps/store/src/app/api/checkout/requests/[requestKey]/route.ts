@@ -60,7 +60,7 @@ async function readOwnedCheckoutResult(
       "checkout result read unavailable (POLICY_UNAVAILABLE)",
       new RouteLogError("checkout result read unavailable")
     );
-    return NextResponse.json({ success: false, code: "POLICY_UNAVAILABLE", error: "Status checkout belum dapat dibaca. Coba lagi dengan request yang sama.", requestId: getRequestId() },
+    return NextResponse.json({ success: false, code: "POLICY_UNAVAILABLE", error: "Status pesanan belum dapat dimuat. Silakan coba periksa kembali beberapa saat lagi.", requestId: getRequestId() },
       { status: 503, headers: { "Cache-Control": "no-store" } });
   }
 }

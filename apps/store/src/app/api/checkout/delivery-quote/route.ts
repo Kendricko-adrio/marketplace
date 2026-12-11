@@ -73,7 +73,7 @@ async function quoteCheckoutDelivery(request: NextRequest): Promise<Response> {
     if (!parsed.success) {
       log.warn("delivery quote invalid payload (outcome denied)");
       return NextResponse.json(
-        { success: false, error: "Invalid request body" },
+        { success: false, error: "Data yang dikirim tidak valid. Silakan periksa kembali." },
         { status: 400 }
       );
     }
@@ -143,8 +143,12 @@ async function quoteCheckoutDelivery(request: NextRequest): Promise<Response> {
     }
     if (error instanceof QuoteDeliveryError) {
       log.error(`delivery quote failed (code ${error.code})`);
+      const safeError =
+        error.code === "PROVIDER"
+          ? "Ongkos kirim belum dapat dimuat saat ini. Silakan coba lagi."
+          : error.message;
       return NextResponse.json(
-        { success: false, error: error.message },
+        { success: false, error: safeError },
         // No quote must never become a zero price — the UI offers Coba lagi
         // on either a failed provider interaction or an empty service list.
         { status: error.code === "INVALID_INPUT" ? 400 : 502 }
@@ -155,7 +159,7 @@ async function quoteCheckoutDelivery(request: NextRequest): Promise<Response> {
       new RouteLogError("delivery quote unexpected failure")
     );
     return NextResponse.json(
-      { success: false, error: "Quote gagal diproses. Coba lagi." },
+      { success: false, error: "Ongkos kirim gagal dimuat. Silakan coba lagi." },
       { status: 500 }
     );
   }

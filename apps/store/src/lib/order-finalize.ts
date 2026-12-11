@@ -915,9 +915,9 @@ export async function claimPaidOrderGroup(
         source: "midtrans",
         correlation: paymentAttributes?.transactionId ?? null,
       });
-      if (!consumed && childOrderIds[0]) {
+      if (!consumed) {
         const reviewed = await recordLatePaidReview(tx, {
-          orderId: childOrderIds[0],
+          orderGroupId,
           correlation: paymentAttributes?.transactionId ?? null,
           reason: "Paid arrived after the Redemption was released",
         });
@@ -1266,7 +1266,7 @@ export async function processLateGroupSettlement(
       });
       if (!consumed) {
         await recordLatePaidReview(tx, {
-          orderId: childOrderIds[0],
+          orderGroupId,
           correlation: paymentAttributes?.transactionId ?? null,
           reason: message,
         });

@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { signUp, signIn, authClient } from "@/lib/auth-client";
+import { mapAuthErrorMessage } from "@/lib/auth-error-message";
 
 const RESEND_COOLDOWN_SECONDS = 60;
 
@@ -81,7 +82,7 @@ export default function RegisterPage() {
       });
 
       if (result.error) {
-        setError(result.error.message || "Gagal mendaftar");
+        setError(mapAuthErrorMessage(result.error, "Gagal mendaftar."));
       } else {
         // Do NOT auto-login. Better Auth already sent the verification email
         // (sendOnSignUp: true). Show the "check your email" screen.
@@ -108,7 +109,9 @@ export default function RegisterPage() {
       });
 
       if (res.error) {
-        setResendMessage(res.error.message || "Gagal mengirim ulang email.");
+        setResendMessage(
+          mapAuthErrorMessage(res.error, "Gagal mengirim ulang email.")
+        );
       } else {
         setResendMessage("Email verifikasi telah dikirim ulang.");
         startCooldown();

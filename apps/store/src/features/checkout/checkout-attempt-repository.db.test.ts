@@ -33,6 +33,66 @@ function fixture(overrides: Partial<typeof schema.checkoutAttempts.$inferInsert>
 }
 function database() { return drizzle(connection, { schema }); }
 
+// These fixtures are committed so promotion itself commits on a real connection.
+describe.skipIf(!enabled)("v2 checkout promotion (PostgreSQL)", () => {
+  beforeEach(async () => {
+    await pool.query("INSERT INTO client (id,name,email) VALUES ('v2-promo-owner','Fixture','v2-promo@example.test')");
+    await pool.query("INSERT INTO branch (id,name,code,city,address) VALUES ('v2-promo-b1','Branch 1','V2PROMO1','City','Address'),('v2-promo-b2','Branch 2','V2PROMO2','City','Address')");
+    await pool.query("INSERT INTO product (id,name,slug,base_price) VALUES ('v2-promo-product','Fixture','v2-promo-product','100000')");
+    await pool.query("INSERT INTO product_variant (id,product_id,sku,price) VALUES ('v2-promo-variant','v2-promo-product','V2-PROMO','100000')");
+  });
+  afterEach(async () => {
+    await pool.query("DELETE FROM jubelio_sales_operation WHERE checkout_attempt_id='v2-promo-attempt'");
+    await pool.query("DELETE FROM order_payment_session WHERE order_group_id='v2-promo-group'");
+    await pool.query("DELETE FROM order_item WHERE order_id IN ('v2-promo-order-1','v2-promo-order-2')");
+    await pool.query("DELETE FROM checkout_attempt WHERE id='v2-promo-attempt'");
+    await pool.query("DELETE FROM orders WHERE order_group_id='v2-promo-group'");
+    await pool.query("DELETE FROM order_group WHERE id='v2-promo-group'");
+    await pool.query("DELETE FROM product_variant WHERE id='v2-promo-variant'");
+    await pool.query("DELETE FROM product WHERE id='v2-promo-product'");
+    await pool.query("DELETE FROM branch WHERE id IN ('v2-promo-b1','v2-promo-b2')");
+    await pool.query("DELETE FROM client WHERE id='v2-promo-owner'");
+  });
+
+  it.each([1, 2])("commits exactly one group payment session for %i branch(es)", async (count) => {
+    const total = String(111000 * count);
+    const subtotal = String(100000 * count);
+    const tax = String(11000 * count);
+    const branches = Array.from({ length: count }, (_, i) => ({
+      reservedBranchOrderId: `v2-promo-order-${i + 1}`,
+      branchId: `v2-promo-b${i + 1}`,
+      order: { ...snapshot.order, branchId: `v2-promo-b${i + 1}` },
+      items: [{ ...snapshot.items[0], id: `v2-promo-item-${i + 1}`, variantId: "v2-promo-variant" }],
+      cart: [],
+      createRequest: { ...snapshot.createRequest, note: `v2-promo-create-${i + 1}` },
+    }));
+    const v2: schema.CheckoutAttemptSnapshotV2 = {
+      version: 2, addressToSave: null,
+      group: { contactPhone: "0800000000", contactEmail: "v2-promo@example.test", addressId: null,
+        subtotal, shippingCost: "0", discount: "0", shippingBeforeSubsidy: "0", shippingSubsidy: "0",
+        merchantFunding: "0", serviceFee: "0", ppnRate: "11", ppnAmount: tax, total, pricingContractVersion: 1,
+        pricingSnapshot: { pricingContractVersion: 1, currency: "IDR", subtotal, goodsDiscount: "0", netGoods: subtotal,
+          shippingBeforeSubsidy: "0", shippingSubsidy: "0", shippingCost: "0", ppnRatePercent: "11", ppnAmount: tax, total, branches: [] } },
+      branches,
+    };
+    await paymentDatabase.insert(schema.checkoutAttempts).values({ ...fixture(), id: "v2-promo-attempt", clientId: "v2-promo-owner",
+      branchId: null, lifecycleVersion: 3, reservedOrderId: "v2-promo-group", snapshot: v2, state: "processing", stockHoldState: "mirrored",
+      paymentState: "ready", paymentDispatchedAt: anchor, paymentToken: "fixture-token", paymentRedirectUrl: "https://payment.example.test/session" });
+    for (const [index, branch] of branches.entries()) {
+      await pool.query(`INSERT INTO jubelio_sales_operation (id,checkout_attempt_id,reserved_order_id,type,reference,payload,status,sales_order_id,hold_accounted_at)
+        VALUES ($1,'v2-promo-attempt',$2,'create',$3,$4::jsonb,'confirmed',$5,$6)`,
+        [`v2-promo-op-${index + 1}`, branch.reservedBranchOrderId, branch.createRequest.note,
+          JSON.stringify({ type: "create", create: branch.createRequest }), index + 101, anchor]);
+    }
+    expect(await promoteCheckoutAttempt({ attemptId: "v2-promo-attempt" }, paymentDatabase)).toEqual({ attemptId: "v2-promo-attempt", orderId: "v2-promo-group" });
+    expect((await pool.query("SELECT state,order_group_id FROM checkout_attempt WHERE id='v2-promo-attempt'")).rows).toEqual([{ state: "promoted", order_group_id: "v2-promo-group" }]);
+    expect((await pool.query("SELECT count(*)::int AS count FROM order_group WHERE id='v2-promo-group'")).rows).toEqual([{ count: 1 }]);
+    expect((await pool.query("SELECT count(*)::int AS count FROM orders WHERE order_group_id='v2-promo-group'")).rows).toEqual([{ count }]);
+    expect((await pool.query("SELECT count(*)::int AS count FROM order_item WHERE order_id IN ('v2-promo-order-1','v2-promo-order-2')")).rows).toEqual([{ count }]);
+    expect((await pool.query("SELECT provider_reference FROM order_payment_session WHERE order_group_id='v2-promo-group'")).rows).toEqual([{ provider_reference: "v2-promo-group" }]);
+  });
+});
+
 // Direct DB assertions are intentional: spec acceptance requires proving zero order rows,
 // not only that the UI happens to hide a failed order.
 describe.skipIf(!enabled)("checkout attempt persistence boundary (PostgreSQL)", () => {

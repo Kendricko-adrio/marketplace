@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useState, useTransition } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { Loader2 } from "lucide-react";
+import { AlertTriangle, Loader2 } from "lucide-react";
 import { useAuth } from "@/providers/auth-provider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -43,6 +43,8 @@ import {
   getPaymentStatusLabel,
 } from "@/lib/admin-labels";
 import { cn } from "@/lib/utils";
+import type { OrderIssueSummary } from "@/features/orders/order-issue-projection";
+import { CheckoutAttemptsBanner } from "./checkout-attempts-banner";
 
 type Row = {
   id: string;
@@ -55,6 +57,7 @@ type Row = {
   branch: { name: string } | null;
   stage?: DeliveryStage;
   stockNeedsReview?: boolean;
+  issueSummary?: OrderIssueSummary;
 };
 
 const QUEUES = {
@@ -82,6 +85,7 @@ function OrdersList() {
   const { policy, policyStatus, hasPermission } = useAuth();
   const tab = query.get("tab") ?? "delivery";
   const queue = query.get("queue") ?? "actionable";
+  const issuesOnly = query.get("issues") === "1";
   const page = Number(query.get("page") ?? 1);
   const urlSearch = query.get("search") ?? "";
   const [searchInput, setSearchInput] = useState(urlSearch);
@@ -163,6 +167,7 @@ function OrdersList() {
     params.delete("tab");
     if (tab !== "all") params.set("fulfillment", tab);
     if (tab === "delivery") params.set("queue", queue);
+    if (issuesOnly) params.set("issues", "1");
     params.set("limit", "20");
     async function load() {
       setLoading(true);
@@ -195,12 +200,13 @@ function OrdersList() {
     return () => {
       active = false;
     };
-  }, [query, tab, queue, page, router, retryKey]);
+  }, [query, tab, queue, issuesOnly, page, router, retryKey]);
 
   if (policyStatus !== "ready" || !hasPermission("orders", "view")) return null;
 
   const hasActiveFilter = Boolean(
     urlSearch ||
+      issuesOnly ||
       query.get("stage") ||
       query.get("status") ||
       query.get("branchId") ||
@@ -225,6 +231,8 @@ function OrdersList() {
           </Button>
         }
       />
+
+      <CheckoutAttemptsBanner />
 
       <Tabs value={tab} onValueChange={(value) => change("tab", value)}>
         <TabsList aria-label="Jenis pesanan" className="flex-wrap h-auto">
@@ -308,6 +316,22 @@ function OrdersList() {
             </Select>
           </div>
         )}
+
+        <div className="grid gap-1 text-xs font-medium">
+          <span>Filter kendala</span>
+          <Button
+            type="button"
+            variant={issuesOnly ? "default" : "outline"}
+            size="sm"
+            aria-pressed={issuesOnly}
+            disabled={loading}
+            onClick={() => change("issues", issuesOnly ? "" : "1")}
+            className="h-9 gap-1.5"
+          >
+            <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+            Hanya bermasalah
+          </Button>
+        </div>
 
         <div className="grid min-w-[220px] flex-1 gap-1 text-xs font-medium">
           <span>Cari pesanan</span>
@@ -397,7 +421,11 @@ function OrdersList() {
         <AdminEmptyState
           isFiltered={hasActiveFilter}
           emptyMessage="Belum ada pesanan."
-          filteredMessage="Tidak ada pesanan yang cocok. Sesuaikan pekerjaan, tahap, pencarian atau tanggal."
+          filteredMessage={
+            issuesOnly
+              ? "Tidak ada pesanan bermasalah yang cocok. Sesuaikan filter atau pencarian."
+              : "Tidak ada pesanan yang cocok. Sesuaikan pekerjaan, tahap, pencarian atau tanggal."
+          }
         />
       ) : (
         <div className="min-w-0 max-w-full overflow-x-auto rounded-md border bg-card">
@@ -457,20 +485,55 @@ function OrdersList() {
                       >
                         {row.stage?.label ?? getOrderStatusLabel(row.status)}
                       </StatusBadge>
-                      {row.stockNeedsReview && (
-                        <StatusBadge
-                          tone="progress"
-                          className="mt-1 block w-fit"
-                        >
-                          Review stok
-                        </StatusBadge>
+                      {row.issueSummary?.hasIssue ? (
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {row.issueSummary.badges.map((badge) => (
+                            <StatusBadge
+                              key={badge.kind}
+                              tone={badge.tone}
+                              className="w-fit"
+                            >
+                              {badge.label}
+                            </StatusBadge>
+                          ))}
+                        </div>
+                      ) : (
+                        row.stockNeedsReview && (
+                          <StatusBadge
+                            tone="progress"
+                            className="mt-1 block w-fit"
+                          >
+                            Review stok
+                          </StatusBadge>
+                        )
                       )}
                     </TableCell>
-                    <TableCell className="max-w-64">
-                      {row.stage?.guidance ??
+                    <TableCell className="max-w-72">
+                      {row.issueSummary?.primaryMessage ? (
+                        <div className="space-y-1">
+                          <p
+                            className={cn(
+                              "line-clamp-2 text-xs font-medium",
+                              row.issueSummary.badges.some(
+                                (b) => b.tone === "error",
+                              )
+                                ? "text-[color:var(--status-error-foreground)]"
+                                : "text-[color:var(--status-progress-foreground)]",
+                            )}
+                            title={row.issueSummary.primaryMessage}
+                          >
+                            {row.issueSummary.primaryMessage}
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            {row.stage?.guidance ?? "Periksa tab Diagnostik & Riwayat."}
+                          </p>
+                        </div>
+                      ) : (
+                        row.stage?.guidance ??
                         (row.status === "ready_for_pickup"
                           ? "Verifikasi pickup setelah customer hadir."
-                          : "Lihat detail pesanan.")}
+                          : "Lihat detail pesanan.")
+                      )}
                     </TableCell>
                     <TableCell>
                       <div className="flex flex-wrap items-center gap-2">
@@ -485,6 +548,19 @@ function OrdersList() {
                             Detail
                           </Link>
                         </Button>
+                        {(row.issueSummary?.hasIssue || row.stockNeedsReview) && (
+                          <Button asChild variant="outline" size="sm">
+                            <Link
+                              aria-disabled={isPending || loading}
+                              onClick={(event) => {
+                                if (isPending || loading) event.preventDefault();
+                              }}
+                              href={`/admin/orders/${row.id}?tab=diagnostics&returnTo=${encodeURIComponent(currentUrl)}`}
+                            >
+                              Lihat kendala
+                            </Link>
+                          </Button>
+                        )}
                         {row.fulfillmentMethod === "pickup" &&
                           row.status === "ready_for_pickup" &&
                           hasPermission("orders", "edit") && (

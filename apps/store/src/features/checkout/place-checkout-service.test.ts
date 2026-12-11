@@ -44,7 +44,7 @@ describe("place checkout use case public outcome", () => {
     expect(mocks.pause).not.toHaveBeenCalled(); expect(mocks.place).not.toHaveBeenCalled(); expect(mocks.legacy).not.toHaveBeenCalled();
   });
   it("stops at the missing cart without choosing either lifecycle", async () => {
-    expect(await placeCheckoutOrder(input())).toEqual({ kind: "rejected", reason: "cart-empty", data: { success: false, error: "Cart is empty" } });
+    expect(await placeCheckoutOrder(input())).toEqual({ kind: "rejected", reason: "cart-empty", data: { success: false, error: "Keranjang belanja Anda masih kosong." } });
     expect(mocks.cart).toHaveBeenCalledWith("client"); expect(mocks.place).not.toHaveBeenCalled(); expect(mocks.legacy).not.toHaveBeenCalled();
   });
 });

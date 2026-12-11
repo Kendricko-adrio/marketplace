@@ -155,7 +155,7 @@ function previewFailure(
 
 /** Copy final preflight pajak (spec PPN §5.5); tanpa ID/rate/akun internal. */
 const CHECKOUT_TAX_UNAVAILABLE_COPY =
-  "Checkout belum dapat diproses karena konfigurasi pajak belum sesuai. Silakan coba lagi nanti.";
+  "Checkout sedang tidak dapat diproses sementara waktu. Silakan coba beberapa saat lagi.";
 
 /**
  * Preflight pajak wajib SEBELUM harga/attempt order baru dibentuk. Kegagalan
@@ -1506,7 +1506,7 @@ async function previewCheckout(request: NextRequest): Promise<Response> {
       return previewFailure(
         503,
         "PRICING_UNAVAILABLE",
-        "Preview checkout belum tersedia. Silakan coba beberapa saat lagi."
+        "Ringkasan pesanan belum tersedia. Silakan coba beberapa saat lagi."
       );
     }
     log.error(
@@ -1518,7 +1518,7 @@ async function previewCheckout(request: NextRequest): Promise<Response> {
     return previewFailure(
       503,
       "PRICING_UNAVAILABLE",
-      "Preview checkout gagal diproses. Silakan coba beberapa saat lagi."
+      "Ringkasan pesanan gagal dimuat. Silakan coba beberapa saat lagi."
     );
   }
 }

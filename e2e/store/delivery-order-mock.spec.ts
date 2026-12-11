@@ -253,7 +253,7 @@ async function driveDeliveryToPlace(
   if (await periksa.isVisible().catch(() => false)) await periksa.click();
   await expect(page.getByText("JNE REG Fixture")).toBeVisible({ timeout: 20_000 });
   await page.getByText("JNE REG Fixture").click();
-  await expect(page.getByRole("region", { name: "Quote Pengiriman" }).getByText("Rp 20.000", { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Pilihan Pengiriman" }).getByText("Rp 20.000", { exact: true })).toBeVisible();
   // Kontak pemesan delivery: email akun read-only + telepon penerima alamat.
   await expect(page.locator("#contactEmail")).toHaveValue(ACCOUNT_EMAIL);
   await page.getByRole("button", { name: "Lanjut" }).click();

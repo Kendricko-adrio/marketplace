@@ -81,7 +81,7 @@ describe("validatePickupSlot", () => {
   it("rejects an overflowing calendar date", () => {
     expect(
       validatePickupSlot(HOURS, "2026-02-31", "10:00", beforeOpening)
-    ).toMatchObject({ ok: false, error: /Invalid pickup date/ });
+    ).toMatchObject({ ok: false, error: /Tanggal pengambilan tidak valid/ });
   });
 
   it("rejects a pickup time that already passed today in Jakarta", () => {

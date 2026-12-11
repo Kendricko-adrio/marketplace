@@ -547,7 +547,7 @@ async function getHomepage(): Promise<Response> {
   } catch {
     log.error("homepage load failed", new RouteLogError("homepage load failed"));
     return NextResponse.json(
-      { success: false, error: "Failed to fetch homepage sections" },
+      { success: false, error: "Gagal memuat halaman beranda." },
       { status: 500 }
     );
   }

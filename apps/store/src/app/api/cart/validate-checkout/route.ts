@@ -64,7 +64,7 @@ async function validateCheckout(request: NextRequest): Promise<Response> {
       return NextResponse.json(
         {
           success: false,
-          error: "Invalid request body",
+          error: "Data yang dikirim tidak valid. Silakan periksa kembali.",
           details: parsed.error.issues,
         },
         { status: 400 }
@@ -82,7 +82,7 @@ async function validateCheckout(request: NextRequest): Promise<Response> {
 
     if (cartRows.length === 0) {
       return NextResponse.json(
-        { success: false, error: "Cart is empty" },
+        { success: false, error: "Keranjang belanja Anda masih kosong." },
         { status: 400 }
       );
     }
@@ -110,7 +110,7 @@ async function validateCheckout(request: NextRequest): Promise<Response> {
 
     if (selectedItems.length !== new Set(selectedItemIds).size) {
       return NextResponse.json(
-        { success: false, error: "No selected items to checkout" },
+        { success: false, error: "Pilih minimal satu produk untuk melanjutkan checkout." },
         { status: 400 }
       );
     }
@@ -118,7 +118,7 @@ async function validateCheckout(request: NextRequest): Promise<Response> {
     // ===== Group selected items by branch (multi-branch supported) =====
     if (selectedItems.some((i) => !i.branchId)) {
       return NextResponse.json(
-        { success: false, error: "Selected items have no branch assigned" },
+        { success: false, error: "Produk yang dipilih belum memiliki cabang." },
         { status: 400 }
       );
     }
@@ -137,7 +137,7 @@ async function validateCheckout(request: NextRequest): Promise<Response> {
     const branchList = Array.from(itemsByBranch.keys());
     if (branchList.length === 0) {
       return NextResponse.json(
-        { success: false, error: "Selected items have no branch assigned" },
+        { success: false, error: "Produk yang dipilih belum memiliki cabang." },
         { status: 400 }
       );
     }
@@ -236,7 +236,7 @@ async function validateCheckout(request: NextRequest): Promise<Response> {
         {
           success: false,
           error:
-            "Barang atau cabang belum terhubung ke stok Jubelio. Silakan hubungi toko.",
+            "Produk atau cabang ini belum tersedia untuk dipesan. Silakan hubungi kami.",
         },
         { status: 409 }
       );
@@ -276,7 +276,7 @@ async function validateCheckout(request: NextRequest): Promise<Response> {
         {
           success: false,
           error:
-            "Stok Jubelio belum dapat diverifikasi. Silakan coba beberapa saat lagi.",
+            "Ketersediaan stok belum dapat diperiksa saat ini. Silakan coba beberapa saat lagi.",
         },
         { status: 503 }
       );
@@ -322,7 +322,7 @@ async function validateCheckout(request: NextRequest): Promise<Response> {
       new RouteLogError("validate-checkout failed")
     );
     return NextResponse.json(
-      { success: false, error: "Failed to validate checkout" },
+      { success: false, error: "Gagal memeriksa pesanan. Silakan coba lagi." },
       { status: 500 }
     );
   }

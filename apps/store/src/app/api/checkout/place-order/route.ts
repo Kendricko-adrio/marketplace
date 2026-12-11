@@ -67,7 +67,7 @@ async function postPlaceOrder(request: NextRequest): Promise<Response> {
       `checkout result recovery unavailable (committed ${!!recovery.committed})`,
       new RouteLogError("checkout result recovery unavailable")
     );
-    return NextResponse.json({ success: false, code: "POLICY_UNAVAILABLE", error: "Status checkout belum dapat dibaca. Coba lagi dengan request yang sama.", requestId: getRequestId() }, { status: 503, headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json({ success: false, code: "POLICY_UNAVAILABLE", error: "Status pesanan belum dapat dimuat. Silakan coba periksa kembali beberapa saat lagi.", requestId: getRequestId() }, { status: 503, headers: { "Cache-Control": "no-store" } });
   }
 }
 
@@ -100,7 +100,7 @@ async function placeOrder(request: NextRequest, recovery: CheckoutRecovery) {
       return NextResponse.json(
         {
           success: false,
-          error: "Invalid request body",
+          error: "Data yang dikirim tidak valid. Silakan periksa kembali.",
           details: parsed.error.issues,
         },
         { status: 400 }
@@ -220,7 +220,7 @@ function mapLegacyPlaceOrderError(checkoutError: unknown, hasIdentity: boolean):
   if (decision.kind === "pricing-review") {
     const checkoutError = decision.error;
     log.warn(`checkout source changed before commit (code ${checkoutError.code})`);
-    return NextResponse.json({ success: false, code: "CHECKOUT_REVIEW_REQUIRED", error: checkoutError.message }, { status: 409 });
+    return NextResponse.json({ success: false, code: "CHECKOUT_REVIEW_REQUIRED", error: "Rincian harga berubah. Silakan periksa kembali pesanan Anda." }, { status: 409 });
   }
   // Insufficient stock → 400 (customer can retry / pick fewer units).
   if (decision.kind === "stock") {
@@ -241,7 +241,7 @@ function mapLegacyPlaceOrderError(checkoutError: unknown, hasIdentity: boolean):
   if (hasIdentity) {
     log.error("checkout transaction unavailable (code POLICY_UNAVAILABLE)");
     return NextResponse.json({ success: false, code: "POLICY_UNAVAILABLE",
-      error: "Checkout belum dapat diselesaikan. Coba kembali dengan request yang sama.", requestId: getRequestId() },
+      error: "Pesanan belum dapat diselesaikan. Silakan coba lagi beberapa saat lagi.", requestId: getRequestId() },
       { status: 503, headers: { "Cache-Control": "no-store" } });
   }
   const err = checkoutError as {
@@ -259,8 +259,7 @@ function mapLegacyPlaceOrderError(checkoutError: unknown, hasIdentity: boolean):
     {
       success: false,
       error:
-        err.message ||
-        "Failed to initiate payment. Your cart is preserved — please try again.",
+        "Pembayaran belum dapat diproses. Keranjang Anda tetap tersimpan, silakan coba lagi.",
     },
     { status: 502 }
   );
@@ -295,7 +294,7 @@ function mapPlaceOrderError(error: unknown): Response {
   }
   if (decision.kind === "review-unavailable") {
     log.error("checkout review unavailable (code PRICING_UNAVAILABLE)");
-    return NextResponse.json({ success: false, code: "PRICING_UNAVAILABLE", error: "Review checkout belum tersedia.", requestId: getRequestId() }, { status: 503, headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json({ success: false, code: "PRICING_UNAVAILABLE", error: "Ringkasan pesanan belum tersedia.", requestId: getRequestId() }, { status: 503, headers: { "Cache-Control": "no-store" } });
   }
   if (decision.kind === "promo-reservation") {
     const error = decision.error;
@@ -328,7 +327,7 @@ function mapPlaceOrderError(error: unknown): Response {
     new RouteLogError("place order failed")
   );
   return NextResponse.json(
-    { success: false, error: "Failed to place order" },
+    { success: false, error: "Gagal membuat pesanan. Silakan coba lagi." },
     { status: 500 }
   );
 }

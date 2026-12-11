@@ -31,7 +31,7 @@ async function getProductDetail(
 
     if (!data) {
       return NextResponse.json(
-        { success: false, error: "Product not found" },
+        { success: false, error: "Produk tidak ditemukan." },
         { status: 404 }
       );
     }
@@ -44,7 +44,7 @@ async function getProductDetail(
   } catch {
     log.error("product detail failed", new RouteLogError("product detail failed"));
     return NextResponse.json(
-      { success: false, error: "Failed to fetch product" },
+      { success: false, error: "Gagal memuat produk." },
       { status: 500 }
     );
   }

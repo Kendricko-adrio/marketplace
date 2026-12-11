@@ -33,6 +33,7 @@ import { deliverySettlementVerified } from "@/lib/delivery-settlement";
 import { inspectDeliveryEligibility } from "@/lib/shipment-fulfillment";
 import { createShipmentTracking } from "@marketplace/db/src/shipment-tracking";
 import { createDeliveryFollowUp } from "@/lib/delivery-follow-up";
+import { loadOrderDiagnosticsExtras } from "@/features/orders/order-detail-diagnostics-repository";
 // Ticket 01 diskon — decoder uang versi yang sama dengan store (pure, tanpa
 // runtime shared DB).
 import {
@@ -373,7 +374,9 @@ async function orderDetail(
           eq(discountOfferRevisions.offerId, discountRedemptions.offerId)
         )
       )
-      .where(eq(discountRedemptions.orderId, order[0].order.id))
+      .where(persistedOrder.orderGroupId
+        ? eq(discountRedemptions.orderGroupId, persistedOrder.orderGroupId)
+        : eq(discountRedemptions.orderId, persistedOrder.id))
       .limit(1);
     /**
      * Viewer admin menerima label masked + codeId; literal hanya untuk promo
@@ -449,6 +452,17 @@ async function orderDetail(
       }
     }
 
+    const { salesOperations, actorNames } = await loadOrderDiagnosticsExtras({
+      orderId: id,
+      actorIds: [
+        shipmentRow?.packedBy,
+        shipmentRow?.bookedBy,
+        shipmentRow?.handedOverBy,
+        persistedOrder.deliveryFailureBy,
+        persistedOrder.deliveryManualBy,
+      ],
+    });
+
     return NextResponse.json({
       success: true,
       data: {
@@ -464,6 +478,8 @@ async function orderDetail(
         trackingTimeline,
         items: itemsWithImages,
         stockOperations,
+        salesOperations,
+        actorNames,
       },
     });
   } catch {

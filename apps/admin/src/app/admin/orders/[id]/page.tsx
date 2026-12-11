@@ -7,11 +7,7 @@ import {
   AlertCircle,
   Check,
   ChevronDown,
-  Clock,
   Loader2,
-  Package,
-  PackageCheck,
-  TriangleAlert,
   Truck,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -40,12 +36,11 @@ import {
 } from "@/lib/admin-labels";
 import { useAuth } from "@/providers/auth-provider";
 import { getStatusTone } from "@marketplace/ui/src/lib/status-presentation";
-import { getStatusToneClassName } from "@marketplace/ui/src/lib/status-styles";
+import { OrderActionPanel } from "./order-action-panel";
 import { OrderDeliveryDialogs } from "./order-delivery-dialogs";
 import { OrderDiagnosticsPanel } from "./order-diagnostics-panel";
 import {
   OrderSummaryCards,
-  PACKING_FAILURE_REASON_LABELS,
   type OrderDetail,
 } from "./order-summary-cards";
 
@@ -281,14 +276,16 @@ export default function AdminOrderDetailPage() {
   }
 
   useEffect(() => {
-    const previous = new URLSearchParams(window.location.search).get(
-      "returnTo"
-    );
+    const searchParams = new URLSearchParams(window.location.search);
+    const previous = searchParams.get("returnTo");
     if (
       previous &&
       /^\/admin\/orders(?:\/follow-up)?(?:\?|$)/.test(previous)
     ) {
       setBackHref(previous);
+    }
+    if (searchParams.get("tab") === "diagnostics") {
+      setActiveTab("diagnostics");
     }
   }, []);
 
@@ -402,6 +399,41 @@ export default function AdminOrderDetailPage() {
     }
   };
 
+  const handleReloadDetail = async () => {
+    try {
+      const response = await fetch(`/api/admin/orders/${orderId}`);
+      if (response.status === 401 || response.status === 403) {
+        await refreshPolicy();
+      }
+      const body = await response.json();
+      if (!response.ok || !body.success) throw new Error("reload");
+      setOrder(body.data);
+      setShippingStale(false);
+      setShippingError("");
+    } catch {
+      setShippingStale(true);
+      setOrder((current) =>
+        current
+          ? {
+              ...current,
+              workflow: current.workflow
+                ? {
+                    ...current.workflow,
+                    eligibility: {
+                      known: false,
+                      eligible: false,
+                    },
+                  }
+                : undefined,
+            }
+          : null
+      );
+      setShippingError(
+        "Detail belum berhasil diperbarui. Muat ulang detail untuk memastikan hasil."
+      );
+    }
+  };
+
   const formatDate = (dateStr: string) => {
     return new Date(dateStr).toLocaleDateString("id-ID", {
       weekday: "long",
@@ -453,14 +485,21 @@ export default function AdminOrderDetailPage() {
         ? "progress"
         : deliveryStageTone;
 
-  const manualReviewCount = order.stockOperations.filter(
+  const manualStockReviewCount = order.stockOperations.filter(
+    (op) => op.status === "manual_review"
+  ).length;
+  const manualSalesReviewCount = (order.salesOperations ?? []).filter(
     (op) => op.status === "manual_review"
   ).length;
   const diagnosticsAttentionCount =
-    manualReviewCount + (order.fulfillmentBlockedReason ? 1 : 0);
+    manualStockReviewCount +
+    manualSalesReviewCount +
+    (order.fulfillmentBlockedReason ? 1 : 0) +
+    (order.paymentStatus === "failed" || order.paymentFailureReason ? 1 : 0) +
+    (order.deliveryFailureCode ? 1 : 0);
 
   return (
-    <div className="min-w-0 max-w-5xl space-y-5 break-words">
+    <div className="min-w-0 max-w-6xl space-y-5 break-words">
       <AdminPageHeader
         backHref={backHref}
         backLabel="Kembali ke Pesanan"
@@ -468,18 +507,6 @@ export default function AdminOrderDetailPage() {
         description={formatDate(order.createdAt)}
         actions={
           <>
-            {canVerifyPickup && (
-              <Button
-                className="gap-2"
-                onClick={() => {
-                  setVerifyError("");
-                  setPickupModalOpen(true);
-                }}
-              >
-                <PackageCheck className="h-4 w-4" aria-hidden="true" />
-                Verifikasi Pickup
-              </Button>
-            )}
             {isDeliveryOrder && order.workflow && (
               <StatusBadge
                 tone={getStatusTone("delivery-stage", order.workflow.stage.label)}
@@ -554,700 +581,364 @@ export default function AdminOrderDetailPage() {
         </section>
       )}
 
-      {isDeliveryOrder ? (
-        <Tabs
-          value={activeTab}
-          onValueChange={(value) =>
-            setActiveTab(value as "fulfillment" | "diagnostics")
-          }
-          className="space-y-5"
-        >
-          <TabsList className="max-w-full overflow-x-auto">
-            <TabsTrigger value="fulfillment">Pemenuhan &amp; Ringkasan</TabsTrigger>
-            <TabsTrigger value="diagnostics" className="gap-2">
-              <span>Diagnostik &amp; Riwayat</span>
-              {diagnosticsAttentionCount > 0 && (
-                <Badge
-                  variant="secondary"
-                  className="h-5 px-1.5 text-[11px] tabular-nums"
-                  aria-label={`${diagnosticsAttentionCount} item perlu perhatian`}
-                >
-                  {diagnosticsAttentionCount}
-                </Badge>
-              )}
-            </TabsTrigger>
-          </TabsList>
-
-          <TabsContent value="fulfillment" className="space-y-5">
-            <section
-              aria-label="Langkah berikutnya"
-              className={`rounded-lg border p-4 text-sm ${getStatusToneClassName(nextStepTone)}`}
-            >
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="min-w-0 space-y-2">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider">
-                    Langkah berikutnya
-                  </h3>
-                  <p className="font-semibold">
-                    {order.workflow?.stage.guidance}
-                  </p>
-                  {order.workflow?.stage.label === "Siapkan barang" && (
-                    <p>
-                      Periksa barang, jumlah, kondisi, dan kemasan sesuai
-                      layanan yang dipilih.
-                    </p>
-                  )}
-                  {order.workflow?.stage.label === "Verifikasi tertunda" && (
-                    <p>
-                      Verifikasi transaksi Jubelio belum selesai. Koordinasikan
-                      dengan Jubelio support tanpa meminta pembayaran ulang;
-                      pemulihan dilakukan sistem.
-                    </p>
-                  )}
-                  {order.deliveryFailureCode && (
-                    <p>
-                      Kendala ini memblokir pemenuhan berikutnya. Koordinasikan
-                      penyelesaian dan komunikasi pelanggan di luar aplikasi.
-                    </p>
-                  )}
-                  {shipmentState === "booking_unknown" && (
-                    <p>
-                      Booking mungkin sudah terbentuk. Konfirmasi ke Jubelio
-                      apakah booking terbentuk dan operasi awal sudah ditutup
-                      sebelum mengambil tindakan lanjutan.
-                    </p>
-                  )}
-                  {shipmentState === "booking_dispatched" && (
-                    <p>
-                      Permintaan sudah dikirim; hasilnya belum tercatat.
-                      Koordinasikan dengan Jubelio support.
-                    </p>
-                  )}
-                  {!order.workflow?.stage.terminal &&
-                    order.shipment?.latestStatus === "CANCELED" && (
-                      <p>
-                        Pembatalan pengiriman bukan pembatalan order.
-                        Koordinasikan penyelesaian bisnis di luar aplikasi.
-                      </p>
-                    )}
-                  {order.workflow?.stage.label === "Selesai manual" && (
-                    <p>
-                      Penutupan manual bukan konfirmasi barang diterima
-                      pelanggan.
-                    </p>
-                  )}
-                  {order.workflow?.access.reasons.map((reason) => (
-                    <p key={reason}>{reason}</p>
-                  ))}
-                  {order.workflow?.eligibility.blocker &&
-                    !order.workflow.stage.terminal && (
-                      <p>{order.workflow.eligibility.blocker}</p>
-                    )}
-                  {(shippingStale ||
-                    !order.workflow ||
-                    !order.workflow.eligibility.known) && (
-                    <p>
-                      Kelayakan tindakan belum dapat dipastikan. Muat ulang
-                      detail sebelum melanjutkan.
-                    </p>
-                  )}
-                </div>
-                <Button
-                  data-detail-reload
-                  variant="outline"
-                  disabled={shippingActionPending}
-                  onClick={async () => {
-                    try {
-                      const response = await fetch(
-                        `/api/admin/orders/${orderId}`
-                      );
-                      if (response.status === 401 || response.status === 403)
-                        await refreshPolicy();
-                      const body = await response.json();
-                      if (!response.ok || !body.success)
-                        throw new Error("reload");
-                      setOrder(body.data);
-                      setShippingStale(false);
-                      setShippingError("");
-                    } catch {
-                      setShippingStale(true);
-                      setOrder((current) =>
-                        current
-                          ? {
-                              ...current,
-                              workflow: current.workflow
-                                ? {
-                                    ...current.workflow,
-                                    eligibility: {
-                                      known: false,
-                                      eligible: false,
-                                    },
-                                  }
-                                : undefined,
-                            }
-                          : null
-                      );
-                      setShippingError(
-                        "Detail belum berhasil diperbarui. Muat ulang detail untuk memastikan hasil."
-                      );
-                    }
-                  }}
-                >
-                  Muat ulang detail
-                </Button>
-              </div>
-            </section>
-
-            <section
-              aria-label="Pemenuhan delivery"
-              className="rounded-lg border bg-card p-6"
-            >
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 font-semibold">
-                  <Truck className="h-5 w-5 text-primary" aria-hidden="true" />{" "}
-                  Pemenuhan Delivery
-                </div>
-                <div className="flex items-center gap-2">
-                  <Badge variant="secondary">Kirim ke alamat</Badge>
-                  {shipmentState && (
-                    <span className="text-xs font-medium text-muted-foreground">
-                      {shipmentState === "booked"
-                        ? "Sudah di-book"
-                        : shipmentState === "packed"
-                          ? "Sudah di-pack"
-                          : order.workflow?.stage.label ??
-                            "Kelayakan belum tersedia"}
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              {deliverySnapshot && (
-                <div className="mb-4 grid gap-4 text-sm sm:grid-cols-2">
-                  <div className="rounded-lg border p-3">
-                    <div className="mb-1 text-xs text-muted-foreground">
-                      Tujuan (snapshot kanonis)
-                    </div>
-                    <div className="font-medium">
-                      {deliverySnapshot.address.recipientName} ·{" "}
-                      {deliverySnapshot.address.phone}
-                    </div>
-                    <div className="text-muted-foreground">
-                      {deliverySnapshot.address.fullAddress} —{" "}
-                      {deliverySnapshot.address.province} ·{" "}
-                      {deliverySnapshot.address.city} ·{" "}
-                      {deliverySnapshot.address.district} ·{" "}
-                      {deliverySnapshot.address.area} · Kode Pos{" "}
-                      {deliverySnapshot.address.postalCode}
-                    </div>
-                  </div>
-                  <div className="rounded-lg border p-3">
-                    <div className="mb-1 text-xs text-muted-foreground">
-                      Asal kirim (pengirim = nama cabang)
-                    </div>
-                    <div className="font-medium">{order.branch?.name}</div>
-                    <div className="text-muted-foreground">
-                      {deliverySnapshot.service.name}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {shippingError && (
-                <p className="mb-3 text-sm text-destructive">{shippingError}</p>
-              )}
-
-              <div className="flex flex-wrap items-center gap-2">
-                {canPackDelivery && (
-                  <Button
-                    className="gap-2"
-                    disabled={shippingActionPending || packLocked}
-                    onClick={() => openNormalConfirmation("packing")}
-                  >
-                    {shippingActionPending ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <PackageCheck className="h-4 w-4" aria-hidden="true" />
-                    )}
-                    Tandai siap
-                  </Button>
-                )}
-                {canBookDelivery && (
-                  <Button
-                    className="gap-2"
-                    disabled={shippingActionPending}
-                    onClick={() => openNormalConfirmation("book")}
-                  >
-                    {shippingActionPending ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <PackageCheck className="h-4 w-4" aria-hidden="true" />
-                    )}
-                    Pesan pengiriman
-                  </Button>
-                )}
-              </div>
-
-              {bookingAmbiguous && (
-                <div
-                  className={`mt-3 rounded-lg border p-3 text-sm ${getStatusToneClassName("progress")}`}
-                >
-                  {order.workflow?.stage.guidance} Tidak ada POST ulang.
-                </div>
-              )}
-
-              {shipmentState === "booked" && (
-                <div className="mt-3 flex flex-wrap items-center gap-2">
-                  {order.shipment?.handedOverAt ? (
-                    <span className="text-sm font-medium text-[color:var(--status-success-foreground)]">
-                      Serah terima dicatat:{" "}
-                      {new Date(order.shipment.handedOverAt).toLocaleString(
-                        "id-ID"
-                      )}
-                    </span>
-                  ) : canUseSpecial &&
-                    order.workflow?.tracking?.handoff &&
-                    ![
-                      "PICKED_UP",
-                      "ON_DELIVERY",
-                      "DELIVERED",
-                      "ON_HOLD",
-                      "RETURNED",
-                      "CANCELED",
-                      "SHIPMENT_ISSUE",
-                    ].includes(order.shipment?.latestStatus ?? "") ? (
-                    <Button
-                      className="gap-2"
-                      disabled={shippingActionPending}
-                      onClick={() => openNormalConfirmation("handoff")}
-                    >
-                      {shippingActionPending ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <PackageCheck className="h-4 w-4" aria-hidden="true" />
-                      )}
-                      Catat serah terima
-                    </Button>
-                  ) : null}
-                  {order.shipment?.latestStatus && (
-                    <StatusBadge
-                      tone={getStatusTone(
-                        "tracking",
-                        order.shipment.latestStatus
-                      )}
-                    >
-                      Status pengiriman: {order.shipment.latestStatus}
-                    </StatusBadge>
-                  )}
-                  {canUseSpecial && order.workflow?.tracking?.reconcile && (
-                    <Button
-                      variant="outline"
-                      className="ml-auto gap-2"
-                      disabled={shippingActionPending}
-                      onClick={() => runShipmentAction("reconcile")}
-                    >
-                      {shippingActionPending ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <PackageCheck className="h-4 w-4" aria-hidden="true" />
-                      )}
-                      Perbarui tracking
-                    </Button>
-                  )}
-                </div>
-              )}
-
-              <details
-                id="special-handling"
-                className="group mt-4 rounded-lg border p-3"
+      <Tabs
+        value={activeTab}
+        onValueChange={(value) =>
+          setActiveTab(value as "fulfillment" | "diagnostics")
+        }
+        className="space-y-5"
+      >
+        <TabsList className="h-auto max-w-full flex-wrap justify-start">
+          <TabsTrigger value="fulfillment">Pemenuhan &amp; Ringkasan</TabsTrigger>
+          <TabsTrigger value="diagnostics" className="gap-2">
+            <span>Diagnostik &amp; Riwayat</span>
+            {diagnosticsAttentionCount > 0 && (
+              <Badge
+                variant="secondary"
+                className="h-5 px-1.5 text-[11px] tabular-nums"
+                aria-label={`${diagnosticsAttentionCount} item perlu perhatian`}
               >
-                <summary className="flex cursor-pointer list-none items-center justify-between font-semibold [&::-webkit-details-marker]:hidden">
-                  <span>Penanganan khusus</span>
-                  <ChevronDown
-                    className="h-4 w-4 text-muted-foreground transition-transform group-open:rotate-180"
-                    aria-hidden="true"
-                  />
-                </summary>
+                {diagnosticsAttentionCount}
+              </Badge>
+            )}
+          </TabsTrigger>
+        </TabsList>
 
-                <div className="mt-3 space-y-3">
-                  {deliveryFailed && (
-                    <p
-                      role="status"
-                      className={`rounded-lg border p-3 text-sm ${getStatusToneClassName("progress")}`}
-                    >
-                      Tidak dapat dipenuhi:{" "}
-                      {PACKING_FAILURE_REASON_LABELS[
-                        order.deliveryFailureCode ?? ""
-                      ] ?? "Kendala packing"}
-                      . Pesanan tetap paid; tindak lanjut dan komunikasi
-                      dilakukan staf di luar aplikasi.
-                    </p>
-                  )}
+        <TabsContent value="fulfillment" className="space-y-5">
+          <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
+            <aside
+              aria-label="Tindakan admin"
+              className="order-1 lg:sticky lg:top-6 lg:order-2"
+            >
+              <OrderActionPanel
+                order={order}
+                isDeliveryOrder={isDeliveryOrder}
+                nextStepTone={nextStepTone}
+                shippingStale={shippingStale}
+                shippingActionPending={shippingActionPending}
+                shippingError={shippingError}
+                canPackDelivery={canPackDelivery}
+                packLocked={packLocked}
+                canBookDelivery={canBookDelivery}
+                canUseSpecial={canUseSpecial}
+                canMarkPackingFailure={canMarkPackingFailure}
+                bookingAmbiguous={bookingAmbiguous}
+                canFinishManually={canFinishManually}
+                deliveryFailed={deliveryFailed}
+                canVerifyPickup={canVerifyPickup}
+                isBranchAdmin={isBranchAdmin}
+                canEditOrders={hasPermission("orders", "edit")}
+                onOpenNormalConfirmation={openNormalConfirmation}
+                onOpenShippingForm={openShippingForm}
+                onRunReconcile={() => runShipmentAction("reconcile")}
+                onReloadDetail={handleReloadDetail}
+                onOpenPickupModal={() => {
+                  setVerifyError("");
+                  setPickupModalOpen(true);
+                }}
+              />
+            </aside>
 
-                  {canMarkPackingFailure && (
-                    <Button
-                      variant="outline"
-                      className="gap-2"
-                      disabled={shippingActionPending}
-                      onClick={() => openShippingForm("packing-failure")}
-                    >
-                      <TriangleAlert className="h-4 w-4" aria-hidden="true" />{" "}
-                      Laporkan kendala barang
-                    </Button>
-                  )}
-
-                  {canUseSpecial &&
-                    order.workflow?.special?.release &&
-                    shipmentState === "booking_unknown" && (
-                      <div
-                        className={`space-y-2 rounded-lg border p-4 text-sm ${getStatusToneClassName("progress")}`}
-                      >
-                        <p className="font-medium">
-                          Booking belum pasti — lepaskan hanya dengan konfirmasi
-                          Jubelio.
-                        </p>
-                        <p className="text-xs">
-                          Percobaan:{" "}
-                          {order.shipment?.attemptCount ?? "Belum tersedia"} ·
-                          Dikirim:{" "}
-                          {order.shipment?.dispatchedAt
-                            ? new Date(
-                                order.shipment.dispatchedAt
-                              ).toLocaleString("id-ID")
-                            : "Belum tercatat"}
-                        </p>
-                        <Button
-                          variant="outline"
-                          className="gap-2"
-                          disabled={shippingActionPending}
-                          onClick={() => openShippingForm("release-booking")}
-                        >
-                          Lepas tahanan booking
-                        </Button>
+            <div className="order-2 min-w-0 space-y-5 lg:order-1">
+              {isDeliveryOrder ? (
+                <>
+                  <section
+                    aria-label="Pemenuhan delivery"
+                    className="overflow-hidden rounded-lg border bg-card"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/20 px-6 py-4">
+                      <div className="flex items-center gap-2 font-semibold">
+                        <Truck
+                          className="h-5 w-5 text-primary"
+                          aria-hidden="true"
+                        />
+                        <span>Detail Pengiriman</span>
                       </div>
-                    )}
-
-                  {canFinishManually && (
-                    <div className="space-y-2 rounded-lg border p-4 text-sm">
-                      <p className="text-xs text-muted-foreground">
-                        Selesaikan manual dengan alasan wajib jika pengiriman
-                        terkendala atau sudah diserahterimakan tanpa bukti
-                        kurir.
-                      </p>
-                      <Button
-                        variant="outline"
-                        className="gap-2"
-                        disabled={shippingActionPending}
-                        onClick={() => openShippingForm("finish-manually")}
-                      >
-                        Selesaikan manual
-                      </Button>
-                    </div>
-                  )}
-
-                  {order.deliveryManualReason && (
-                    <p className="text-sm">
-                      Alasan penutupan manual: {order.deliveryManualReason} ·
-                      Actor: {order.deliveryManualBy ?? "Belum tersedia"} ·
-                      Waktu:{" "}
-                      {order.deliveryManualAt
-                        ? new Date(order.deliveryManualAt).toLocaleString(
-                            "id-ID"
-                          )
-                        : "Belum tercatat"}
-                    </p>
-                  )}
-
-                  {(order.bookingReviews ?? []).map((review) => (
-                    <p
-                      key={`${review.attemptNumber}-${review.reference}`}
-                      className="text-sm"
-                    >
-                      Bukti Jubelio disimpan · Percobaan {review.attemptNumber}{" "}
-                      · Referensi {review.reference} · {review.reason} · Waktu
-                      disimpan:{" "}
-                      {new Date(review.createdAt).toLocaleString("id-ID")}
-                    </p>
-                  ))}
-
-                  {!deliveryFailed &&
-                    !canMarkPackingFailure &&
-                    !(
-                      canUseSpecial &&
-                      order.workflow?.special?.release &&
-                      shipmentState === "booking_unknown"
-                    ) &&
-                    !canFinishManually &&
-                    !order.deliveryManualReason &&
-                    (order.bookingReviews ?? []).length === 0 && (
-                      <p className="text-xs text-muted-foreground">
-                        Tidak ada tindakan atau riwayat penanganan khusus untuk
-                        pesanan ini.
-                      </p>
-                    )}
-                </div>
-              </details>
-
-              <section
-                aria-label="Resi dan tracking"
-                className="mt-4 space-y-2 rounded-lg border p-4 text-sm"
-              >
-                <h3 className="font-semibold">Resi dan tracking</h3>
-                <p>
-                  No. AWB:{" "}
-                  <span className="font-mono font-medium">
-                    {order.shipment?.awb ?? "Belum tersedia"}
-                  </span>
-                </p>
-                <p>
-                  Tracking:{" "}
-                  {order.shipment?.trackingUrl &&
-                  /^https?:\/\//i.test(order.shipment.trackingUrl) ? (
-                    <a
-                      className="text-primary underline"
-                      href={order.shipment.trackingUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      Lihat tracking kurir
-                    </a>
-                  ) : (
-                    "Belum tersedia"
-                  )}
-                </p>
-                <p>
-                  Bukti penerimaan:{" "}
-                  {order.shipment?.podUrl &&
-                  /^https?:\/\//i.test(order.shipment.podUrl) ? (
-                    <a
-                      className="text-primary underline"
-                      href={order.shipment.podUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      Lihat bukti penerimaan
-                    </a>
-                  ) : (
-                    "Belum tersedia"
-                  )}
-                </p>
-              </section>
-
-              <section
-                aria-label="Keuangan pengiriman"
-                className="mt-4 space-y-2 rounded-lg border bg-muted/30 p-4 text-sm"
-              >
-                <h3 className="font-semibold">Keuangan pengiriman</h3>
-                <div className="flex flex-wrap justify-between gap-2">
-                  <span>Ongkir checkout</span>
-                  <span>
-                    Rp {Number(order.shippingCost).toLocaleString("id-ID")}
-                  </span>
-                </div>
-                <div className="flex flex-wrap justify-between gap-2">
-                  <span>Biaya booking</span>
-                  <span>
-                    {order.shipment?.bookedPrice == null
-                      ? "Belum tersedia"
-                      : `Rp ${Number(order.shipment.bookedPrice).toLocaleString("id-ID")}`}
-                  </span>
-                </div>
-                <div className="flex flex-wrap justify-between gap-2">
-                  <span>Tagihan courier</span>
-                  <span>
-                    {order.shipment?.billedPrice == null
-                      ? "Belum ada tagihan"
-                      : `Rp ${Number(order.shipment.billedPrice).toLocaleString("id-ID")}`}
-                  </span>
-                </div>
-                <details className="group pt-1">
-                  <summary className="flex cursor-pointer list-none items-center gap-1.5 font-medium [&::-webkit-details-marker]:hidden">
-                    <ChevronDown
-                      className="h-4 w-4 text-muted-foreground transition-transform group-open:rotate-180"
-                      aria-hidden="true"
-                    />
-                    <span>Rincian selisih</span>
-                  </summary>
-                  <div className="mt-2 space-y-1 pl-5 text-xs text-muted-foreground">
-                    <p>
-                      Selisih biaya tidak menambah pembayaran pelanggan dan
-                      tidak memblokir pemenuhan.
-                    </p>
-                    {order.shipment?.bookedPrice != null && (
-                      <p>
-                        Selisih booking terhadap checkout: Rp{" "}
-                        {(
-                          Number(order.shipment.bookedPrice) -
-                          Number(order.shippingCost)
-                        ).toLocaleString("id-ID")}
-                      </p>
-                    )}
-                    {order.shipment?.billedPrice != null && (
-                      <p>
-                        Selisih tagihan terhadap checkout: Rp{" "}
-                        {(
-                          Number(order.shipment.billedPrice) -
-                          Number(order.shippingCost)
-                        ).toLocaleString("id-ID")}
-                      </p>
-                    )}
-                  </div>
-                </details>
-              </section>
-            </section>
-
-            <OrderSummaryCards
-              order={order}
-              isDeliveryOrder={true}
-              formatDate={formatDate}
-            />
-          </TabsContent>
-
-          <TabsContent value="diagnostics">
-            <OrderDiagnosticsPanel
-              order={order}
-              isDeliveryOrder={true}
-              canEditOrders={hasPermission("orders", "edit")}
-              canFulfillDelivery={canFulfillDelivery}
-              recheckingOperationId={recheckingOperationId}
-              onStockRecheck={handleStockRecheck}
-            />
-          </TabsContent>
-        </Tabs>
-      ) : (
-        <>
-          {!isCancelled && !isFailedPayment && (
-            <Card>
-              <CardContent className="p-6">
-                <div className="flex items-center justify-between">
-                  {statusSteps.map((step, i) => {
-                    const isComplete = currentStepIndex > i;
-                    const isCurrent = currentStepIndex === i;
-                    return (
-                      <div
-                        key={step.key}
-                        className="flex flex-1 items-center last:flex-none"
-                      >
-                        <div className="flex flex-col items-center gap-1">
-                          <div
-                            className={`flex h-10 w-10 items-center justify-center rounded-full border-2 ${
-                              isComplete
-                                ? "border-[var(--status-success-border)] bg-[var(--status-success-background)] text-[var(--status-success-foreground)]"
-                                : isCurrent
-                                  ? "border-primary bg-primary text-primary-foreground"
-                                  : "border-muted bg-background text-muted-foreground"
-                            }`}
-                          >
-                            {isComplete ? (
-                              <Check className="h-5 w-5" aria-hidden="true" />
-                            ) : (
-                              <span className="text-sm font-medium">
-                                {i + 1}
-                              </span>
-                            )}
-                          </div>
-                          <span
-                            className={`text-center text-xs ${
-                              isCurrent
-                                ? "font-semibold"
-                                : "text-muted-foreground"
-                            }`}
-                          >
-                            {step.label}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant="secondary">Kirim ke alamat</Badge>
+                        {shipmentState && (
+                          <span className="text-xs font-medium text-muted-foreground">
+                            {shipmentState === "booked"
+                              ? "Sudah di-book"
+                              : shipmentState === "packed"
+                                ? "Sudah di-pack"
+                                : order.workflow?.stage.label ??
+                                  "Kelayakan belum tersedia"}
                           </span>
-                        </div>
-                        {i < statusSteps.length - 1 && (
-                          <div
-                            className={`mx-2 h-0.5 flex-1 ${
-                              isComplete
-                                ? "bg-[var(--status-success-border)]"
-                                : "bg-muted"
-                            }`}
-                          />
                         )}
                       </div>
-                    );
-                  })}
-                </div>
-              </CardContent>
-            </Card>
-          )}
+                    </div>
 
-          {isCancelled && (
-            <Card>
-              <CardContent className="p-6 text-center">
-                <AlertCircle
-                  className="mx-auto mb-2 h-10 w-10 text-destructive"
-                  aria-hidden="true"
-                />
-                <p className="font-semibold text-destructive">
-                  Pesanan ini dibatalkan
-                </p>
-              </CardContent>
-            </Card>
-          )}
+                    {deliverySnapshot && (
+                      <div className="grid gap-5 px-6 py-5 text-sm sm:grid-cols-2">
+                        <div className="min-w-0 space-y-1">
+                          <div className="text-xs font-medium text-muted-foreground">
+                            Tujuan pengiriman
+                          </div>
+                          <div className="font-medium text-foreground">
+                            {deliverySnapshot.address.recipientName} ·{" "}
+                            {deliverySnapshot.address.phone}
+                          </div>
+                          <div className="leading-relaxed text-muted-foreground">
+                            {deliverySnapshot.address.fullAddress} —{" "}
+                            {deliverySnapshot.address.province} ·{" "}
+                            {deliverySnapshot.address.city} ·{" "}
+                            {deliverySnapshot.address.district} ·{" "}
+                            {deliverySnapshot.address.area} · Kode Pos{" "}
+                            {deliverySnapshot.address.postalCode}
+                          </div>
+                        </div>
+                        <div className="min-w-0 space-y-1 border-t pt-4 sm:border-l sm:border-t-0 sm:pl-5 sm:pt-0">
+                          <div className="text-xs font-medium text-muted-foreground">
+                            Asal kirim &amp; kurir
+                          </div>
+                          <div className="font-medium text-foreground">
+                            {order.branch?.name ?? "Belum ditetapkan"}
+                          </div>
+                          {order.branch && (
+                            <div className="text-xs text-muted-foreground">
+                              {order.branch.address}, {order.branch.city}
+                            </div>
+                          )}
+                          <div className="pt-1 font-medium text-foreground">
+                            {deliverySnapshot.service.name}
+                          </div>
+                        </div>
+                      </div>
+                    )}
 
-          {isFailedPayment && (
-            <Card>
-              <CardContent className="p-6 text-center">
-                <AlertCircle
-                  className="mx-auto mb-2 h-10 w-10 text-destructive"
-                  aria-hidden="true"
-                />
-                <p className="font-semibold text-destructive">
-                  Pembayaran Gagal
-                </p>
-                {order.paymentFailureReason && (
-                  <p className="mt-2 text-sm text-muted-foreground">
-                    {order.paymentFailureReason}
-                  </p>
-                )}
-                {order.midtransFailureStatus && (
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    Status Midtrans:{" "}
-                    <code className="rounded bg-muted px-1.5 py-0.5 font-mono">
-                      {order.midtransFailureStatus}
-                    </code>
-                  </p>
-                )}
-              </CardContent>
-            </Card>
-          )}
+                    <section
+                      aria-label="Resi dan tracking"
+                      className="space-y-3 border-t px-6 py-5 text-sm"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="font-semibold">Resi dan tracking</h3>
+                        {order.shipment?.latestStatus && (
+                          <StatusBadge
+                            tone={getStatusTone(
+                              "tracking",
+                              order.shipment.latestStatus
+                            )}
+                          >
+                            {order.shipment.latestStatus}
+                          </StatusBadge>
+                        )}
+                      </div>
+                      <dl className="grid gap-3 sm:grid-cols-3">
+                        <div className="min-w-0 space-y-0.5">
+                          <dt className="text-xs text-muted-foreground">
+                            No. AWB
+                          </dt>
+                          <dd className="break-all font-mono font-medium">
+                            {order.shipment?.awb ?? "Belum tersedia"}
+                          </dd>
+                        </div>
+                        <div className="min-w-0 space-y-0.5">
+                          <dt className="text-xs text-muted-foreground">
+                            Tracking
+                          </dt>
+                          <dd>
+                            {order.shipment?.trackingUrl &&
+                            /^https?:\/\//i.test(order.shipment.trackingUrl) ? (
+                              <a
+                                className="font-medium text-primary underline underline-offset-4"
+                                href={order.shipment.trackingUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                Lihat tracking kurir
+                              </a>
+                            ) : (
+                              <span className="text-muted-foreground">
+                                Belum tersedia
+                              </span>
+                            )}
+                          </dd>
+                        </div>
+                        <div className="min-w-0 space-y-0.5">
+                          <dt className="text-xs text-muted-foreground">
+                            Bukti penerimaan
+                          </dt>
+                          <dd>
+                            {order.shipment?.podUrl &&
+                            /^https?:\/\//i.test(order.shipment.podUrl) ? (
+                              <a
+                                className="font-medium text-primary underline underline-offset-4"
+                                href={order.shipment.podUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                Lihat bukti penerimaan
+                              </a>
+                            ) : (
+                              <span className="text-muted-foreground">
+                                Belum tersedia
+                              </span>
+                            )}
+                          </dd>
+                        </div>
+                      </dl>
+                    </section>
 
-          {order.status === "pending_payment" && (
-            <Card>
-              <CardContent className="p-6 text-center text-muted-foreground">
-                <Clock className="mx-auto mb-2 h-8 w-8" aria-hidden="true" />
-                Menunggu pembayaran customer...
-              </CardContent>
-            </Card>
-          )}
+                    <section
+                      aria-label="Keuangan pengiriman"
+                      className="space-y-2 border-t bg-muted/20 px-6 py-5 text-sm"
+                    >
+                      <h3 className="font-semibold">Keuangan pengiriman</h3>
+                      <div className="flex flex-wrap justify-between gap-2">
+                        <span className="text-muted-foreground">
+                          Ongkir checkout
+                        </span>
+                        <span className="tabular-nums">
+                          Rp {Number(order.shippingCost).toLocaleString("id-ID")}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap justify-between gap-2">
+                        <span className="text-muted-foreground">
+                          Biaya booking
+                        </span>
+                        <span className="tabular-nums">
+                          {order.shipment?.bookedPrice == null
+                            ? "Belum tersedia"
+                            : `Rp ${Number(order.shipment.bookedPrice).toLocaleString("id-ID")}`}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap justify-between gap-2">
+                        <span className="text-muted-foreground">
+                          Tagihan kurir
+                        </span>
+                        <span className="tabular-nums">
+                          {order.shipment?.billedPrice == null
+                            ? "Belum ada tagihan"
+                            : `Rp ${Number(order.shipment.billedPrice).toLocaleString("id-ID")}`}
+                        </span>
+                      </div>
+                      <details className="group pt-1">
+                        <summary className="flex cursor-pointer list-none items-center gap-1.5 font-medium [&::-webkit-details-marker]:hidden">
+                          <ChevronDown
+                            className="h-4 w-4 text-muted-foreground transition-transform group-open:rotate-180"
+                            aria-hidden="true"
+                          />
+                          <span>Rincian selisih</span>
+                        </summary>
+                        <div className="mt-2 space-y-1 pl-5 text-xs text-muted-foreground">
+                          <p>
+                            Selisih biaya tidak menambah pembayaran pelanggan
+                            dan tidak memblokir pemenuhan.
+                          </p>
+                          {order.shipment?.bookedPrice != null && (
+                            <p>
+                              Selisih booking terhadap checkout: Rp{" "}
+                              {(
+                                Number(order.shipment.bookedPrice) -
+                                Number(order.shippingCost)
+                              ).toLocaleString("id-ID")}
+                            </p>
+                          )}
+                          {order.shipment?.billedPrice != null && (
+                            <p>
+                              Selisih tagihan terhadap checkout: Rp{" "}
+                              {(
+                                Number(order.shipment.billedPrice) -
+                                Number(order.shippingCost)
+                              ).toLocaleString("id-ID")}
+                            </p>
+                          )}
+                        </div>
+                      </details>
+                    </section>
+                  </section>
 
-          {order.status === "processing" && (
-            <Card>
-              <CardContent className="p-6 text-center text-muted-foreground">
-                <Package className="mx-auto mb-2 h-8 w-8" aria-hidden="true" />
-                Pesanan sedang disiapkan. Kode pickup akan dibuat otomatis.
-              </CardContent>
-            </Card>
-          )}
+                  <OrderSummaryCards
+                    order={order}
+                    isDeliveryOrder={true}
+                    formatDate={formatDate}
+                  />
+                </>
+              ) : (
+                <>
+                  {!isCancelled && !isFailedPayment && (
+                    <Card>
+                      <CardContent className="p-6">
+                        <div className="flex items-center justify-between">
+                          {statusSteps.map((step, i) => {
+                            const isComplete = currentStepIndex > i;
+                            const isCurrent = currentStepIndex === i;
+                            return (
+                              <div
+                                key={step.key}
+                                className="flex flex-1 items-center last:flex-none"
+                              >
+                                <div className="flex flex-col items-center gap-1">
+                                  <div
+                                    className={`flex h-10 w-10 items-center justify-center rounded-full border-2 ${
+                                      isComplete
+                                        ? "border-[var(--status-success-border)] bg-[var(--status-success-background)] text-[var(--status-success-foreground)]"
+                                        : isCurrent
+                                          ? "border-primary bg-primary text-primary-foreground"
+                                          : "border-muted bg-background text-muted-foreground"
+                                    }`}
+                                  >
+                                    {isComplete ? (
+                                      <Check
+                                        className="h-5 w-5"
+                                        aria-hidden="true"
+                                      />
+                                    ) : (
+                                      <span className="text-sm font-medium">
+                                        {i + 1}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span
+                                    className={`text-center text-xs ${
+                                      isCurrent
+                                        ? "font-semibold"
+                                        : "text-muted-foreground"
+                                    }`}
+                                  >
+                                    {step.label}
+                                  </span>
+                                </div>
+                                {i < statusSteps.length - 1 && (
+                                  <div
+                                    className={`mx-2 h-0.5 flex-1 ${
+                                      isComplete
+                                        ? "bg-[var(--status-success-border)]"
+                                        : "bg-muted"
+                                    }`}
+                                  />
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </CardContent>
+                    </Card>
+                  )}
 
-          <OrderSummaryCards
-            order={order}
-            isDeliveryOrder={false}
-            formatDate={formatDate}
-          />
+                  <OrderSummaryCards
+                    order={order}
+                    isDeliveryOrder={false}
+                    formatDate={formatDate}
+                  />
+                </>
+              )}
+            </div>
+          </div>
+        </TabsContent>
 
+        <TabsContent value="diagnostics">
           <OrderDiagnosticsPanel
             order={order}
-            isDeliveryOrder={false}
+            isDeliveryOrder={isDeliveryOrder}
             canEditOrders={hasPermission("orders", "edit")}
-            canFulfillDelivery={false}
+            canFulfillDelivery={canFulfillDelivery}
             recheckingOperationId={recheckingOperationId}
             onStockRecheck={handleStockRecheck}
           />
-        </>
-      )}
+        </TabsContent>
+      </Tabs>
 
       <OrderDeliveryDialogs
         order={order}

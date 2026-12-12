@@ -14,7 +14,7 @@ async function mustBox(locator: Locator, label: string): Promise<Box> {
 }
 
 function catalogCards(page: Page): Locator {
-  return page.getByTestId("product-grid").getByTestId("product-card");
+  return page.getByRole("main").getByTestId("product-grid").getByTestId("product-card");
 }
 
 function boxesOverlap(a: Box, b: Box): boolean {
@@ -107,7 +107,9 @@ test.describe("storefront product listing", () => {
     await page.goto("/products");
 
     // First page is SSR'd with 20 products (limit=20).
-    await expect(page.getByText(/Menampilkan 20 dari \d+ produk/)).toBeVisible();
+    await expect(
+      page.getByRole("main").getByText(/Menampilkan 20 dari \d+ produk/)
+    ).toBeVisible();
     await expect(catalogCards(page)).toHaveCount(20);
 
     // Release page 2 and scroll so the IntersectionObserver appends 20 more.
@@ -125,7 +127,7 @@ test.describe("storefront product listing", () => {
     // A narrow search returns a single product → no more pages → footer state.
     await page.goto("/products?search=high+top");
     await expect(
-      page.getByText(/Semua \d+ dari \d+ produk telah ditampilkan/)
+      page.getByRole("main").getByText(/Semua \d+ dari \d+ produk telah ditampilkan/)
     ).toBeVisible();
   });
 
@@ -139,7 +141,8 @@ test.describe("storefront product listing", () => {
     await page.getByRole("option", { name: "Sneakers", exact: true }).click();
 
     // Brand dropdown.
-    const brandSelect = page.locator("select", {
+    const main = page.getByRole("main");
+    const brandSelect = main.locator("select", {
       has: page.locator("option", { hasText: "Semua brand" }),
     });
     await brandSelect.selectOption({ index: 1 });
@@ -155,7 +158,9 @@ test.describe("storefront product listing", () => {
       new RegExp(`category=sneakers&brand=${brandSlug}`)
     );
     // The grid reset to a fresh first page of the filtered set.
-    await expect(page.getByText(/Menampilkan \d+ dari \d+ produk/)).toBeVisible();
+    await expect(
+      main.getByText(/Menampilkan \d+ dari \d+ produk/)
+    ).toBeVisible();
   });
 
   test("branch filter lists active branches and excludes no-stock products", async ({
@@ -165,7 +170,8 @@ test.describe("storefront product listing", () => {
 
     // The branch dropdown shows active branches only — the seeded Bandung
     // branch is nonaktif and must not appear.
-    const branchSelect = page.locator("select", {
+    const main = page.getByRole("main");
+    const branchSelect = main.locator("select", {
       has: page.locator("option", { hasText: "Semua cabang" }),
     });
     await expect(
@@ -190,7 +196,7 @@ test.describe("storefront product listing", () => {
 
     // The seeded no-stock product (zero stock in every branch) is excluded
     // from the branch-filtered results.
-    await expect(page.getByText("AirRunner Pro Running Shoes")).toHaveCount(0);
+    await expect(main.getByText("AirRunner Pro Running Shoes")).toHaveCount(0);
   });
 
   test("category filter applied via URL narrows the SSR result set", async ({
@@ -266,7 +272,9 @@ test.describe("storefront product listing", () => {
       .filter({ hasText: "AirRunner Pro Running Shoes" })
       .first();
     await expect(card).toHaveCount(0);
-    await expect(page.getByText("Tidak ada produk yang ditemukan.")).toBeVisible();
+    await expect(
+      page.getByRole("main").getByText("Tidak ada produk yang ditemukan.")
+    ).toBeVisible();
   });
 
   test("every sort excludes out-of-stock products", async ({
@@ -308,7 +316,9 @@ test.describe("storefront product listing", () => {
     await page.getByRole("button", { name: "Terapkan Filter" }).click();
 
     // While pending, the button flips to a spinner label and an overlay shows.
-    await expect(page.getByText("Memuat produk...")).toBeVisible({
+    await expect(
+      page.getByRole("main").getByText("Memuat produk...")
+    ).toBeVisible({
       timeout: 5_000,
     });
 
@@ -544,7 +554,7 @@ test.describe("storefront product listing", () => {
       })
     ).toBeVisible();
     await expect(
-      page.getByText("Tidak ada produk yang ditemukan.")
+      page.getByRole("main").getByText("Tidak ada produk yang ditemukan.")
     ).toBeVisible();
     await expect(
       page.getByRole("link", { name: "Lihat Semua Produk" })
@@ -631,7 +641,7 @@ test.describe("storefront product listing", () => {
 
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
     await expect(
-      page.getByText("Gagal memuat produk berikutnya.")
+      page.getByRole("main").getByText("Gagal memuat produk berikutnya.")
     ).toBeVisible({ timeout: 15_000 });
     // Existing 40 cards must remain intact on error.
     await expect(catalogCards(page)).toHaveCount(40);
@@ -640,7 +650,7 @@ test.describe("storefront product listing", () => {
     await page.getByRole("button", { name: "Coba muat lagi" }).click();
     await expect(catalogCards(page)).toHaveCount(43, { timeout: 15_000 });
     await expect(
-      page.getByText("Semua 43 dari 43 produk telah ditampilkan")
+      page.getByRole("main").getByText("Semua 43 dari 43 produk telah ditampilkan")
     ).toBeVisible();
 
     // Verify no duplicate slugs across all 43 rendered cards.

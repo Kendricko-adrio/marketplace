@@ -6,6 +6,11 @@ import { Badge } from "../ui/badge";
 import { StatusBadge } from "../ui/status-badge";
 import { getStatusTone } from "../../lib/status-presentation";
 
+export interface ProductCardSizeAvailability {
+  size: string;
+  available: boolean;
+}
+
 interface ProductCardProps {
   /** Product slug — used for the detail-page link (never the raw id, which is
    *  an internal PK and must not be exposed in customer-facing URLs). */
@@ -22,6 +27,10 @@ interface ProductCardProps {
   outOfStock?: boolean;
   /** Last-known stock is zero; the product remains selectable until live check. */
   stockUnconfirmed?: boolean;
+  /** Ketersediaan size informatif untuk kartu katalog (bukan kontrol interaktif). */
+  sizeAvailability?: readonly ProductCardSizeAvailability[];
+  /** Filter cabang aktif dari katalog untuk preferensi awal halaman detail. */
+  branchId?: string;
   /** Layout density: "default" for carousels/preview, "compact" for dense catalog grids. */
   variant?: "default" | "compact";
 }
@@ -42,9 +51,15 @@ export default function ProductCard({
   collection,
   outOfStock,
   stockUnconfirmed,
+  sizeAvailability,
+  branchId,
   variant = "default",
 }: ProductCardProps) {
   const isCompact = variant === "compact";
+  const trimmedBranchId = branchId?.trim();
+  const detailHref = trimmedBranchId
+    ? `/products/${slug}?branch=${encodeURIComponent(trimmedBranchId)}`
+    : `/products/${slug}`;
   const discount = originalPrice
     ? Math.round(((originalPrice - price) / originalPrice) * 100)
     : 0;
@@ -115,7 +130,7 @@ export default function ProductCard({
     >
       <div
         className="relative block aspect-square bg-muted overflow-hidden"
-        {...(preview ? {} : { "data-href": `/products/${slug}` })}
+        {...(preview ? {} : { "data-href": detailHref })}
       >
         {preview ? (
           imageBlock
@@ -125,7 +140,7 @@ export default function ProductCard({
           <span className="contents">{imageBlock}</span>
         ) : (
           <Link
-            href={`/products/${slug}`}
+            href={detailHref}
             aria-label={isCompact ? title : undefined}
             className={
               isCompact
@@ -154,7 +169,7 @@ export default function ProductCard({
         ) : outOfStock ? (
           <span className={titleClassName}>{title}</span>
         ) : (
-          <Link href={`/products/${slug}`} className={interactiveTitleClassName}>
+          <Link href={detailHref} className={interactiveTitleClassName}>
             {title}
           </Link>
         )}
@@ -190,6 +205,35 @@ export default function ProductCard({
               </span>
             )}
           </div>
+        )}
+
+        {!preview && sizeAvailability && sizeAvailability.length > 0 && (
+          <ul
+            aria-label="Ketersediaan ukuran"
+            className={
+              isCompact
+                ? "mb-1.5 lg:mb-2 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[10px] leading-tight lg:text-xs min-w-0"
+                : "mb-2.5 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs leading-snug min-w-0"
+            }
+          >
+            {sizeAvailability.map((entry) => (
+              <li
+                key={entry.size}
+                className={`max-w-full whitespace-normal break-words [overflow-wrap:anywhere] ${
+                  entry.available
+                    ? "text-card-foreground font-medium"
+                    : "text-muted-foreground line-through"
+                }`}
+              >
+                <span aria-hidden="true">{entry.size}</span>
+                <span className="sr-only">
+                  {entry.available
+                    ? `${entry.size}, tersedia`
+                    : `${entry.size}, habis`}
+                </span>
+              </li>
+            ))}
+          </ul>
         )}
 
         <div className="mt-auto">

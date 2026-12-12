@@ -14,22 +14,36 @@ import type {
   ProductDetailDto,
   ProductVariantDto,
 } from "@/features/products/get-product-detail";
+import {
+  firstAvailableBranchId,
+  resolveProductSelection,
+} from "@/features/products/resolve-product-selection";
 
 export default function ProductDetailClient({
   product,
+  preferredBranchId = null,
 }: {
   product: ProductDetailDto;
+  preferredBranchId?: string | null;
 }) {
   const { refreshCart } = useCart();
 
-  const defaultVariant =
-    product.variants.find((v) => v.isDefault) ?? product.variants[0];
+  const initialSelection = resolveProductSelection(
+    product.variants,
+    preferredBranchId
+  );
 
   const [quantity, setQuantity] = useState(1);
   const [selectedVariantId, setSelectedVariantId] = useState<string | null>(
-    defaultVariant?.id ?? null
+    initialSelection.variantId
   );
-  const [selectedBranchId, setSelectedBranchId] = useState<string | null>(null);
+  const [selectedBranchId, setSelectedBranchId] = useState<string | null>(
+    initialSelection.branchId
+  );
+  const [branchAnnouncement, setBranchAnnouncement] = useState<{
+    key: number;
+    text: string;
+  } | null>(null);
   const [addingToCart, setAddingToCart] = useState(false);
   const [selectedImageIndex, setSelectedImageIndex] = useState(0);
 
@@ -63,11 +77,23 @@ export default function ProductDetailClient({
   const maxQuantity = selectedBranchStock?.available ?? 0;
 
   const selectVariant = (variant: ProductVariantDto | undefined) => {
-    if (!variant) return;
+    if (!variant || variant.id === selectedVariantId) return;
+    const nextBranchId = firstAvailableBranchId(variant);
+    const nextBranch = variant.branchStock.find(
+      (b) => b.branchId === nextBranchId && b.available > 0
+    );
     setSelectedVariantId(variant.id);
-    setSelectedBranchId(null);
+    setSelectedBranchId(nextBranchId);
     setQuantity(1);
     setSelectedImageIndex(0);
+    setBranchAnnouncement((prev) =>
+      nextBranch
+        ? {
+            key: (prev?.key ?? 0) + 1,
+            text: `Cabang terpilih: ${nextBranch.name}`,
+          }
+        : null
+    );
   };
 
   const handleAddToCart = async () => {
@@ -121,17 +147,17 @@ export default function ProductDetailClient({
     ? computeDiscountPercent(originalPrice, currentPrice)
     : 0;
 
-  const stockLabel = selectedBranchId
-    ? `Stok terakhir: ${selectedBranchStock?.available ?? 0}`
+  const stockLabel = selectedBranchStock
+    ? `Stok terakhir: ${selectedBranchStock.available}`
     : availableBranches.length > 0
       ? "Pilih cabang"
       : "Stok habis";
 
   return (
     <div className="container mx-auto px-4 py-8">
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-12">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-8 lg:gap-12">
         {/* Image Gallery */}
-        <div>
+        <div className="min-w-0">
           <div className="aspect-square bg-secondary/50 rounded-xl mb-4 relative">
             {selectedVariant?.images[selectedImageIndex] && (
               <Image
@@ -163,8 +189,10 @@ export default function ProductDetailClient({
         </div>
 
         {/* Product Info */}
-        <div>
-          <h1 className="text-3xl font-bold mb-2">{product.name}</h1>
+        <div className="min-w-0">
+          <h1 className="text-3xl font-bold mb-2 break-words [overflow-wrap:anywhere]">
+            {product.name}
+          </h1>
 
           <div className="mb-6 text-sm text-muted-foreground">
             <span className="font-medium">{stockLabel}</span>
@@ -201,13 +229,15 @@ export default function ProductDetailClient({
                   <Button
                     key={color}
                     variant={selectedColor === color ? "default" : "outline"}
-                    onClick={() =>
+                    aria-pressed={selectedColor === color}
+                    onClick={() => {
+                      if (color === selectedColor) return;
                       selectVariant(
                         sellableVariants.find(
                           (v) => v.color === color && v.size === selectedSize
                         ) ?? sellableVariants.find((v) => v.color === color)
-                      )
-                    }
+                      );
+                    }}
                     className="rounded-full"
                   >
                     {color}
@@ -231,13 +261,15 @@ export default function ProductDetailClient({
                   <Button
                     key={size}
                     variant={selectedSize === size ? "default" : "outline"}
-                    onClick={() =>
+                    aria-pressed={selectedSize === size}
+                    onClick={() => {
+                      if (size === selectedSize) return;
                       selectVariant(
                         sellableVariants.find(
                           (v) => v.color === selectedColor && v.size === size
                         )
-                      )
-                    }
+                      );
+                    }}
                     className="min-w-12 h-12 px-3 rounded-lg text-sm"
                   >
                     {size}
@@ -254,6 +286,18 @@ export default function ProductDetailClient({
                 <MapPin className="h-4 w-4" />
                 Pilih Cabang
               </h3>
+              <div
+                className="sr-only"
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+              >
+                {branchAnnouncement && (
+                  <span key={branchAnnouncement.key}>
+                    {branchAnnouncement.text}
+                  </span>
+                )}
+              </div>
               <div className="flex flex-col gap-2">
                 {availableBranches.map((b) => {
                   const isSelected = selectedBranchId === b.branchId;
@@ -261,19 +305,22 @@ export default function ProductDetailClient({
                     <button
                       key={b.branchId}
                       type="button"
+                      aria-pressed={isSelected}
                       onClick={() => {
+                        if (b.branchId === selectedBranchId) return;
                         setSelectedBranchId(b.branchId);
                         setQuantity(1);
+                        setBranchAnnouncement(null);
                       }}
-                      className={`flex items-center justify-between gap-3 rounded-lg border p-3 text-left transition-colors ${
+                      className={`flex flex-wrap items-center justify-between gap-3 w-full min-w-0 rounded-lg border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 ${
                         isSelected
                           ? "border-primary bg-primary/5"
                           : "border-input hover:bg-muted"
                       }`}
                     >
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
                         <div
-                          className={`h-4 w-4 rounded-full border-2 flex items-center justify-center ${
+                          className={`h-4 w-4 shrink-0 rounded-full border-2 flex items-center justify-center ${
                             isSelected
                               ? "border-primary"
                               : "border-muted-foreground/40"
@@ -283,14 +330,16 @@ export default function ProductDetailClient({
                             <div className="h-2 w-2 rounded-full bg-primary" />
                           )}
                         </div>
-                        <div>
-                          <div className="text-sm font-medium">{b.name}</div>
-                          <div className="text-xs text-muted-foreground">
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium break-words">
+                            {b.name}
+                          </div>
+                          <div className="text-xs text-muted-foreground break-words">
                             {b.city} · {b.code}
                           </div>
                         </div>
                       </div>
-                      <Badge variant="secondary" className="ml-auto">
+                      <Badge variant="secondary" className="ml-auto shrink-0">
                         Stok terakhir: {b.available}
                       </Badge>
                     </button>
@@ -301,8 +350,8 @@ export default function ProductDetailClient({
           )}
 
           {/* Quantity & Actions */}
-          <div className="flex flex-col sm:flex-row gap-4 mb-8">
-            <div className="flex items-center border border-input rounded-md w-fit">
+          <div className="flex flex-wrap items-stretch gap-3 sm:gap-4 mb-8 min-w-0">
+            <div className="flex items-center border border-input rounded-md w-fit shrink-0">
               <Button
                 variant="ghost"
                 size="icon"
@@ -335,7 +384,7 @@ export default function ProductDetailClient({
             </div>
 
             <Button
-              className="flex-1 gap-2"
+              className="flex-1 min-w-[12rem] gap-2"
               size="lg"
               disabled={
                 addingToCart || !selectedBranchStock || quantity > maxQuantity
@@ -386,9 +435,11 @@ export default function ProductDetailClient({
                 </div>
               )}
               {selectedVariant?.sku && (
-                <div>
+                <div className="min-w-0">
                   <dt className="text-muted-foreground">SKU</dt>
-                  <dd className="font-medium">{selectedVariant.sku}</dd>
+                  <dd className="font-medium break-words [overflow-wrap:anywhere]">
+                    {selectedVariant.sku}
+                  </dd>
                 </div>
               )}
             </dl>

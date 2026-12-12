@@ -23,6 +23,7 @@ import {
 } from "@/lib/variant-price-projection";
 import { parseListParams } from "@/lib/list-params";
 import { createModuleLogger, withRequestContext } from "@/lib/logger";
+import { listProductSizeAvailability } from "@/features/products/list-product-size-availability-service";
 
 /**
  * Module logger untuk route ini: dibuat sekali di module scope, sedangkan
@@ -338,6 +339,11 @@ async function listProducts(request: NextRequest): Promise<Response> {
       stockByProduct.set(productId, list);
     }
 
+    const sizeAvailabilityByProduct = await listProductSizeAvailability(
+      queryResults.map((p) => p.id),
+      branchId
+    );
+
     // Attach the card image. Prefer the product-level `thumbnail` (set by the
     // Jubelio sync / seeder — a Jubelio CDN URL, hotlinked). Fall back to the
     // default variant's first variant-level image for legacy products that
@@ -384,6 +390,7 @@ async function listProducts(request: NextRequest): Promise<Response> {
           image,
           hasStock: hasAvailableStock(stockByProduct.get(product.id) ?? []),
           lastKnownInStock: hasAvailableStock(stockByProduct.get(product.id) ?? []),
+          sizeAvailability: sizeAvailabilityByProduct.get(product.id) ?? [],
         };
       })
     );

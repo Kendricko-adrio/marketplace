@@ -25,6 +25,8 @@ export interface Product {
   hasStock: boolean;
   /** Last-known availability only; checkout always confirms live. */
   lastKnownInStock?: boolean;
+  /** Ketersediaan size informatif untuk kartu katalog. */
+  sizeAvailability?: Array<{ size: string; available: boolean }>;
 }
 
 export interface Pagination {
@@ -157,6 +159,11 @@ export default function InfiniteProductGrid({
     );
   }
 
+  const activeBranchId =
+    typeof searchParams.branch === "string"
+      ? searchParams.branch.trim() || undefined
+      : undefined;
+
   return (
     <div className="min-w-0">
       {headerBlock}
@@ -186,6 +193,8 @@ export default function InfiniteProductGrid({
               gender={product.gender ?? undefined}
               collection={product.collection ?? undefined}
               outOfStock={!product.hasStock}
+              sizeAvailability={product.sizeAvailability}
+              branchId={activeBranchId}
               variant="compact"
             />
           );

@@ -64,8 +64,53 @@ const NO_CAP_ACTOR = "zz-fx-disc-nocap-user";
 const VIEW_ROLE = "zz-fx-disc-view-role";
 const VIEW_ACTOR = "zz-fx-disc-view-user";
 const ACTORS = [ACTOR, NO_CAP_ACTOR, VIEW_ACTOR];
+const PPN_CONFIG_KEY = "tax.ppnRatePercent";
 
 const pool = url ? new Pool({ connectionString: url, max: 4 }) : null;
+
+async function withPpnRatePercent<T>(
+  ratePercent: string,
+  run: () => Promise<T>
+): Promise<T> {
+  const existing = await pool!.query<{
+    value: string;
+    type: string;
+    description: string | null;
+  }>(
+    `SELECT value, type, description FROM system_config WHERE key = $1 LIMIT 1`,
+    [PPN_CONFIG_KEY]
+  );
+  const previous = existing.rows[0] ?? null;
+
+  await pool!.query(
+    `INSERT INTO system_config (key, value, type, description, updated_at)
+     VALUES ($1, $2, 'number', 'discount admin test PPN fixture', NOW())
+     ON CONFLICT (key) DO UPDATE
+       SET value = EXCLUDED.value,
+           updated_at = NOW()`,
+    [PPN_CONFIG_KEY, ratePercent]
+  );
+
+  try {
+    return await run();
+  } finally {
+    if (previous) {
+      await pool!.query(
+        `UPDATE system_config
+            SET value = $2,
+                type = $3,
+                description = $4,
+                updated_at = NOW()
+          WHERE key = $1`,
+        [PPN_CONFIG_KEY, previous.value, previous.type, previous.description]
+      );
+    } else {
+      await pool!.query(`DELETE FROM system_config WHERE key = $1`, [
+        PPN_CONFIG_KEY,
+      ]);
+    }
+  }
+}
 
 async function ready(): Promise<boolean> {
   if (!pool) return false;
@@ -748,14 +793,16 @@ describe("manual promo code administration (disposable DB)", () => {
 
       // Spec literal: subtotal150000, fixed17000, PPN11% -> 133000 / 14630 /
       // 147630 on pickup (no shipping).
-      const simulation = await simulateDiscountOffer(
-        {
-          offerId: policied.id,
-          expectedDraftVersion: policied.draftVersion,
-          fulfillmentMethod: "pickup",
-          lines: [{ variantId: "variant-150k", unitPrice: "150000", quantity: 1 }],
-        },
-        ACTOR
+      const simulation = await withPpnRatePercent("11", () =>
+        simulateDiscountOffer(
+          {
+            offerId: policied.id,
+            expectedDraftVersion: policied.draftVersion,
+            fulfillmentMethod: "pickup",
+            lines: [{ variantId: "variant-150k", unitPrice: "150000", quantity: 1 }],
+          },
+          ACTOR
+        )
       );
       expect(simulation.simulation).toBe(true);
       expect(simulation.applied).toBe(true);
@@ -1205,14 +1252,16 @@ describe("manual promo code administration (disposable DB)", () => {
         capAmount: "20000",
       });
 
-      const capped = await simulateDiscountOffer(
-        {
-          offerId: draft.id,
-          expectedDraftVersion: draft.draftVersion,
-          fulfillmentMethod: "pickup",
-          lines: [{ variantId: "variant-450k", unitPrice: "450000", quantity: 1 }],
-        },
-        ACTOR
+      const capped = await withPpnRatePercent("11", () =>
+        simulateDiscountOffer(
+          {
+            offerId: draft.id,
+            expectedDraftVersion: draft.draftVersion,
+            fulfillmentMethod: "pickup",
+            lines: [{ variantId: "variant-450k", unitPrice: "450000", quantity: 1 }],
+          },
+          ACTOR
+        )
       );
       expect(capped.applied).toBe(true);
       expect(capped.benefit).toEqual({

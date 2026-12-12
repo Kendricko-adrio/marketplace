@@ -96,3 +96,4 @@ ADRs dan referensi arsitektur permanen tetap berada di `docs/`.
 | Mandatory verified branch Shipment regions | [`docs/features/branch-shipping-regions.md`](features/branch-shipping-regions.md) |
 | Client address book, branch shipping origin and parcel master | [`docs/features/client-addresses.md`](features/client-addresses.md) |
 | Warna status semantik store & admin (token, resolver domain, `StatusBadge`, aggregate import/bulk) | [`docs/features/status-colors.md`](features/status-colors.md) |
+| Ketersediaan size di kartu katalog & pemilihan cabang otomatis di detail produk | [`docs/features/ketersediaan-size-dan-cabang.md`](features/ketersediaan-size-dan-cabang.md) |

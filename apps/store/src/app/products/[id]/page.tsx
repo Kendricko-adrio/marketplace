@@ -18,17 +18,40 @@ export async function generateMetadata({
   return buildProductMetadata(product);
 }
 
+function parseSingleBranchParam(
+  rawBranch: string | string[] | undefined
+): string | null {
+  if (typeof rawBranch !== "string") {
+    return null;
+  }
+  const trimmed = rawBranch.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 export default async function ProductDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ branch?: string | string[] }>;
 }) {
-  const { id } = await params;
+  const [{ id }, resolvedSearchParams] = await Promise.all([
+    params,
+    searchParams,
+  ]);
   const product = await getCachedProductDetail(id);
 
   if (!product) {
     notFound();
   }
 
-  return <ProductDetailClient product={product} />;
+  const preferredBranchId = parseSingleBranchParam(resolvedSearchParams.branch);
+
+  return (
+    <ProductDetailClient
+      key={`${product.id}:${preferredBranchId ?? ""}`}
+      product={product}
+      preferredBranchId={preferredBranchId}
+    />
+  );
 }

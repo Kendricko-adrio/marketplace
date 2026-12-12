@@ -22,7 +22,14 @@ interface ProductCardProps {
   outOfStock?: boolean;
   /** Last-known stock is zero; the product remains selectable until live check. */
   stockUnconfirmed?: boolean;
+  /** Layout density: "default" for carousels/preview, "compact" for dense catalog grids. */
+  variant?: "default" | "compact";
 }
+
+const DEFAULT_IMAGE_SIZES =
+  "(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw";
+const COMPACT_IMAGE_SIZES =
+  "(max-width: 639px) 33vw, (max-width: 767px) 200px, (max-width: 1023px) 144px, (max-width: 1279px) 130px, (max-width: 1535px) 180px, 232px";
 
 export default function ProductCard({
   slug,
@@ -35,10 +42,21 @@ export default function ProductCard({
   collection,
   outOfStock,
   stockUnconfirmed,
+  variant = "default",
 }: ProductCardProps) {
+  const isCompact = variant === "compact";
   const discount = originalPrice
     ? Math.round(((originalPrice - price) / originalPrice) * 100)
     : 0;
+
+  const stockBadge = outOfStock || stockUnconfirmed ? (
+    <StatusBadge
+      tone={getStatusTone("stock-visibility", outOfStock ? "unavailable" : "unconfirmed")}
+      className={isCompact ? "px-1 py-0.5 text-xs" : "absolute top-2 left-2"}
+    >
+      {outOfStock ? "Stok Belum Tersedia" : "Cek stok saat bayar"}
+    </StatusBadge>
+  ) : null;
 
   const imageBlock = (
     <>
@@ -48,47 +66,51 @@ export default function ProductCard({
           alt={title}
           fill
           className="object-cover"
-          sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
+          sizes={isCompact ? COMPACT_IMAGE_SIZES : DEFAULT_IMAGE_SIZES}
         />
       ) : (
         <div className="flex items-center justify-center h-full text-muted-foreground">
-          <ShoppingCart className="h-10 w-10 opacity-20" />
+          <ShoppingCart
+            className={
+              isCompact
+                ? "h-7 w-7 sm:h-8 sm:w-8 lg:h-10 lg:w-10 opacity-20"
+                : "h-10 w-10 opacity-20"
+            }
+          />
         </div>
       )}
       {discount > 0 && (
-        <Badge className="absolute top-2 right-2 bg-destructive text-destructive-foreground hover:bg-destructive">
+        <Badge
+          className={
+            isCompact
+              ? "absolute top-1.5 right-1.5 lg:top-2 lg:right-2 px-1.5 py-0.5 text-[10px] leading-tight lg:px-2 lg:text-xs bg-[var(--status-error-foreground)] text-[color:var(--status-error-background)] hover:bg-[var(--status-error-foreground)]"
+              : "absolute top-2 right-2 bg-destructive text-destructive-foreground hover:bg-destructive"
+          }
+        >
           {discount}%
         </Badge>
       )}
-      {outOfStock && (
-        <StatusBadge
-          tone={getStatusTone("stock-visibility", "unavailable")}
-          className="absolute top-2 left-2"
-        >
-          Stok Belum Tersedia
-        </StatusBadge>
-      )}
-      {stockUnconfirmed && !outOfStock && (
-        <StatusBadge
-          tone={getStatusTone("stock-visibility", "unconfirmed")}
-          className="absolute top-2 left-2"
-        >
-          Cek stok saat bayar
-        </StatusBadge>
-      )}
+      {!isCompact && stockBadge}
     </>
   );
 
+  const titleClassName = isCompact
+    ? "font-medium text-xs lg:text-sm leading-snug text-card-foreground line-clamp-2 break-words mb-1.5 lg:mb-2 min-h-[2.05rem] lg:min-h-[2.5rem]"
+    : "font-medium text-sm text-card-foreground line-clamp-2 mb-2 h-10";
+
+  const interactiveTitleClassName = isCompact
+    ? `${titleClassName} hover:text-primary transition-colors rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1`
+    : `${titleClassName} hover:text-primary transition-colors`;
+
   const titleBlock = (
-    <span className="font-medium text-sm text-card-foreground line-clamp-2 mb-2 hover:text-primary transition-colors h-10">
-      {title}
-    </span>
+    <span className={interactiveTitleClassName}>{title}</span>
   );
 
   return (
     <Card
-      className={`overflow-hidden h-full flex flex-col hover:shadow-lg transition-shadow duration-200 ${
-        outOfStock ? "opacity-50" : ""
+      data-testid="product-card"
+      className={`${isCompact ? "min-w-0 " : ""}overflow-hidden h-full flex flex-col hover:shadow-lg transition-shadow duration-200 ${
+        outOfStock && !isCompact ? "opacity-50" : ""
       }`}
     >
       <div
@@ -102,37 +124,68 @@ export default function ProductCard({
           // detail link is disabled (nothing to add to cart).
           <span className="contents">{imageBlock}</span>
         ) : (
-          <Link href={`/products/${slug}`} className="contents">
+          <Link
+            href={`/products/${slug}`}
+            aria-label={isCompact ? title : undefined}
+            className={
+              isCompact
+                ? "block relative h-full w-full focus-visible:outline-none focus-visible:after:absolute focus-visible:after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
+                : "contents"
+            }
+          >
             {imageBlock}
           </Link>
         )}
       </div>
 
-      <CardContent className="p-4 flex-1 flex flex-col">
+      <CardContent
+        className={
+          isCompact
+            ? "p-1.5 sm:p-2 lg:p-3 flex-1 flex flex-col min-w-0"
+            : "p-4 flex-1 flex flex-col"
+        }
+      >
+        {isCompact && stockBadge && (
+          <div className="mb-1 lg:mb-1.5 min-w-0">{stockBadge}</div>
+        )}
+
         {preview ? (
           titleBlock
         ) : outOfStock ? (
-          <span className="font-medium text-sm text-card-foreground line-clamp-2 mb-2 h-10">
-            {title}
-          </span>
+          <span className={titleClassName}>{title}</span>
         ) : (
-          <Link
-            href={`/products/${slug}`}
-            className="font-medium text-sm text-card-foreground line-clamp-2 mb-2 hover:text-primary transition-colors h-10"
-          >
+          <Link href={`/products/${slug}`} className={interactiveTitleClassName}>
             {title}
           </Link>
         )}
 
         {(gender || collection) && (
-          <div className="mb-3 flex flex-wrap gap-2">
+          <div
+            className={
+              isCompact
+                ? "mb-1.5 lg:mb-2.5 flex flex-wrap gap-1 lg:gap-1.5 min-w-0"
+                : "mb-3 flex flex-wrap gap-2"
+            }
+          >
             {gender && (
-              <span className="inline-flex items-center rounded-md bg-secondary text-secondary-foreground px-2 py-1 text-xs font-medium">
+              <span
+                className={
+                  isCompact
+                    ? "inline-flex items-center max-w-full whitespace-normal break-words [overflow-wrap:anywhere] rounded bg-secondary text-secondary-foreground px-1.5 py-0.5 text-[10px] leading-tight lg:text-xs font-medium"
+                    : "inline-flex items-center rounded-md bg-secondary text-secondary-foreground px-2 py-1 text-xs font-medium"
+                }
+              >
                 {gender}
               </span>
             )}
             {collection && (
-              <span className="inline-flex items-center rounded-md border border-border bg-accent/20 text-foreground px-2 py-1 text-xs font-medium">
+              <span
+                className={
+                  isCompact
+                    ? "inline-flex items-center max-w-full whitespace-normal break-words [overflow-wrap:anywhere] rounded border border-border bg-accent/20 text-foreground px-1.5 py-0.5 text-[10px] leading-tight lg:text-xs font-medium"
+                    : "inline-flex items-center rounded-md border border-border bg-accent/20 text-foreground px-2 py-1 text-xs font-medium"
+                }
+              >
                 {collection}
               </span>
             )}
@@ -140,15 +193,38 @@ export default function ProductCard({
         )}
 
         <div className="mt-auto">
-          <div className="flex flex-col mb-2">
-            <span className="text-lg font-bold text-primary">
-              Rp {price.toLocaleString("id-ID")}
-            </span>
-            {originalPrice && (
-              <span className="text-xs text-muted-foreground line-through">
-                Rp {originalPrice.toLocaleString("id-ID")}
+          <div
+            className={
+              isCompact
+                ? "flex flex-col gap-0.5"
+                : "flex flex-col mb-2"
+            }
+          >
+            {isCompact ? (
+              <span className="text-xs sm:text-sm xl:text-base font-bold text-primary leading-tight tabular-nums break-words">
+                <span>Rp </span>
+                <span className="inline-block">
+                  {price.toLocaleString("id-ID")}
+                </span>
+              </span>
+            ) : (
+              <span className="text-lg font-bold text-primary">
+                Rp {price.toLocaleString("id-ID")}
               </span>
             )}
+            {originalPrice &&
+              (isCompact ? (
+                <span className="text-[11px] lg:text-xs text-muted-foreground line-through leading-tight tabular-nums break-words">
+                  <span>Rp </span>
+                  <span className="inline-block line-through">
+                    {originalPrice.toLocaleString("id-ID")}
+                  </span>
+                </span>
+              ) : (
+                <span className="text-xs text-muted-foreground line-through">
+                  Rp {originalPrice.toLocaleString("id-ID")}
+                </span>
+              ))}
           </div>
         </div>
       </CardContent>

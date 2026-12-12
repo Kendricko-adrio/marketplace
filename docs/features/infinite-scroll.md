@@ -7,6 +7,23 @@ The storefront catalog page (`apps/store/src/app/products/page.tsx`) uses
 products are rendered server-side (SSR); subsequent pages are fetched and
 appended client-side as the user scrolls toward the bottom of the list.
 
+## Grid katalog dan hasil pencarian
+
+`/products` dan `/products?search=...` menggunakan grid yang sama: tiga kolom
+di bawah 1024px dan lima kolom mulai 1024px. Loading awal berisi 15
+placeholder, bukan 15 produk per halaman. Dua hasil tetap mengisi dua slot
+pertama. Jumlah kolom tidak mengubah batas 20 produk atau filter server.
+
+Hanya katalog yang meminta `variant="compact"` pada
+`packages/ui/src/components/store/ProductCard.tsx`. Foto tetap persegi.
+Nama dibatasi dua baris, gender dan collection tetap terlihat jika tersedia,
+dan awalan Rp dapat berada di atas nominal. Kartu tanpa stok tidak memiliki
+link detail. Beranda dan preview admin memakai variant default.
+
+**Batas gambar:** konfigurasi `images.unoptimized` di `apps/store/next.config.ts`
+menyajikan file sumber langsung. Lebar foto yang terlihat mengikuti grid,
+tetapi browser tidak mendapat pilihan resolusi dari Next.js.
+
 ## How it works
 
 - **SSR first page** — `products/page.tsx` is a Server Component. It calls
@@ -56,10 +73,11 @@ npm run db:reset && npm run db:seed
 ## Verification
 
 1. `npm run dev:store` → open `http://localhost:3000/products`.
-2. First paint shows 20 cards; DevTools Network shows a single
-   `/api/products?...page=1&limit=20` call.
+2. Periksa 20 kartu awal dari respons server. Request halaman pertama
+   diproses di server, bukan fetch browser. Grid yang lebih pendek dapat
+   memicu pemuatan lanjutan sebelum pengguna menggulir.
 3. Scroll to the bottom → a `page=2&limit=20` request fires automatically
-   (cards 21–40 append); scroll again → `page=3` (41–50) appends and the
+   (cards 21–40 append); scroll again → `page=3` (sisa produk yang tersedia) appends and the
    end-of-list footer appears.
 4. Apply a filter (e.g. category "Sneakers") → the grid resets to page 1 of the
    filtered set and scrolling resumes within that filtered result.

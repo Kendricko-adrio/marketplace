@@ -123,7 +123,8 @@ async function loadSecondPagePicks(context: BrowserContext): Promise<{
 function previewCardTitles(page: Page) {
   return page
     .getByTestId("carousel-manual-preview")
-    .locator("span.font-medium");
+    .getByTestId("product-card")
+    .locator("span.line-clamp-2");
 }
 
 /** The "Urutan Tampil" rows, in their edited order. */
@@ -407,6 +408,32 @@ test.describe("carousel produk manual", () => {
       await expect(downButton).toBeFocused();
     } finally {
       await context.close();
+    }
+  });
+
+  test("AC7: preview manual dan filter mempertahankan kartu tanpa navigasi", async () => {
+    expect(manualSectionId).toBeTruthy();
+    const page = await hqContext.newPage();
+    try {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      for (const mode of ["manual", "filter"]) {
+        if (mode === "manual") {
+          await page.goto(`/admin/homepage/${manualSectionId}/edit`);
+          await expect(page.getByTestId("carousel-manual-preview")).toBeVisible();
+        } else {
+          await page.goto("/admin/homepage/new?type=carousel_product");
+          await page.getByRole("combobox").click();
+          await page.getByRole("option", { name: "Filter Otomatis" }).click();
+        }
+        const card = page.getByTestId("product-card").first();
+        await expect(card).toBeVisible({ timeout: 15_000 });
+        await expect(card).toHaveCSS("width", "260px");
+        await expect(card.locator("img")).toHaveCSS("width", "258px");
+        await expect(card.locator("a")).toHaveCount(0);
+        await expect(card.getByText(/^Rp [\d.]+$/).first()).toHaveCSS("font-size", "18px");
+      }
+    } finally {
+      await page.close();
     }
   });
 });

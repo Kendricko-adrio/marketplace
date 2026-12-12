@@ -155,32 +155,16 @@ test.describe("Storefront User Feedback Fase 1 — Urutan Size & Filter Brand/Ka
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
-    const listRes = await page.request.get(`${STORE_BASE_URL}/api/products?limit=20`);
-    expect(listRes.status()).toBe(200);
-    const listJson = (await listRes.json()) as {
-      data: Array<{ id: string; slug: string }>;
-    };
-
-    let targetSlug: string | null = null;
-    for (const prod of listJson.data) {
-      const detailRes = await page.request.get(
-        `${STORE_BASE_URL}/api/products/${encodeURIComponent(prod.slug || prod.id)}`
-      );
-      if (detailRes.status() !== 200) continue;
-      const detailJson = (await detailRes.json()) as {
-        data?: { sizes?: string[] };
-      };
-      const sizes = detailJson.data?.sizes ?? [];
-      if (sizes.length >= 2) {
-        assertSortedSizes(sizes);
-        targetSlug = prod.slug || prod.id;
-        break;
-      }
-    }
-
-    expect(targetSlug, "Harus ada minimal 1 produk dengan >= 2 ukuran di DB").toBeTruthy();
-
-    await page.goto(`${STORE_BASE_URL}/products/${encodeURIComponent(targetSlug!)}`);
+    // PDP menampilkan ukuran per warna. Fixture Putih memiliki 41 dan 43;
+    // dua ukuran di API saja belum menjamin keduanya ada pada warna aktif.
+    const slug = "streetstyle-high-top-sneakers";
+    const response = await page.request.get(`${STORE_BASE_URL}/api/products/${slug}`);
+    expect(response.status()).toBe(200);
+    const { data } = await response.json();
+    expect(data.sizes.length).toBeGreaterThanOrEqual(2);
+    assertSortedSizes(data.sizes);
+    await page.goto(`${STORE_BASE_URL}/products/${slug}`);
+    await page.getByRole("button", { name: "Putih", exact: true }).click();
     const sizeHeading = page.getByRole("heading", { name: /^Ukuran:/ });
     await expect(sizeHeading).toBeVisible();
 
@@ -189,8 +173,31 @@ test.describe("Storefront User Feedback Fase 1 — Urutan Size & Filter Brand/Ka
       await sizeContainer.getByRole("button").allTextContents()
     ).map((t) => t.trim());
 
-    expect(sizeLabels.length).toBeGreaterThanOrEqual(2);
+    expect(sizeLabels).toEqual(["41", "43"]);
     assertSortedSizes(sizeLabels);
     expect(pageErrors).toEqual([]);
   });
+});
+
+test("AC6: kartu carousel beranda tetap memakai ukuran default dan tautan detail", async ({ page }) => {
+  requireIsolatedMockRun();
+  await page.goto(`${STORE_BASE_URL}/`);
+  const card = page.locator("section").getByTestId("product-card").first();
+  await expect(card).toBeVisible();
+  for (const [width, expected] of [[390, 200], [1280, 260]]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(card).toHaveCSS("width", `${expected}px`);
+    await expect(card.locator("img")).toHaveCSS("width", `${expected - 2}px`);
+    await expect(card.getByText(/^\d+%$/)).toBeVisible();
+    await expect(card.getByText(/^Rp [\d.]+$/).first()).toBeVisible();
+    const links = card.getByRole("link");
+    await expect(links).toHaveCount(2);
+    const href = await links.last().getAttribute("href");
+    expect(href).toMatch(/^\/products\/.+/);
+    await expect(links.first()).toHaveAttribute("href", href!);
+  }
+  const title = card.getByRole("link").last();
+  const href = await title.getAttribute("href");
+  await title.click();
+  await expect(page).toHaveURL(new URL(href!, STORE_BASE_URL).href);
 });

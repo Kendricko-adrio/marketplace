@@ -49,7 +49,7 @@ export default async function ProductsPage({
         <ProductFilters />
       </Suspense>
 
-      <div className="flex-1">
+      <div className="flex-1 min-w-0">
         {/* key resets the grid state whenever filters/sort change so the
             accumulated list and pagination start fresh from the new SSR page. */}
         <InfiniteProductGrid

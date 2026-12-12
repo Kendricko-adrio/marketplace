@@ -129,9 +129,11 @@ export default function InfiniteProductGrid({
   }, [loadMore]);
 
   const headerBlock = (
-    <div className="mb-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 pb-4 border-b">
-      <h1 className="text-2xl font-bold">{heading}</h1>
-      <div className="flex items-center gap-4 w-full sm:w-auto">
+    <div className="mb-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 pb-4 border-b min-w-0">
+      <h1 className="min-w-0 text-2xl font-bold break-words [overflow-wrap:anywhere]">
+        {heading}
+      </h1>
+      <div className="flex items-center gap-4 w-full sm:w-auto sm:shrink-0">
         <span className="text-muted-foreground whitespace-nowrap">
           Menampilkan {products.length} dari {total} produk
         </span>
@@ -141,7 +143,7 @@ export default function InfiniteProductGrid({
 
   if (products.length === 0) {
     return (
-      <div>
+      <div className="min-w-0">
         {headerBlock}
         <div className="text-center py-16">
           <p className="text-muted-foreground text-lg">
@@ -156,9 +158,12 @@ export default function InfiniteProductGrid({
   }
 
   return (
-    <div>
+    <div className="min-w-0">
       {headerBlock}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+      <div
+        data-testid="product-grid"
+        className="grid grid-cols-3 lg:grid-cols-5 gap-2 sm:gap-3 lg:gap-4"
+      >
         {products.map((product) => {
           const price = parseFloat(product.price || product.basePrice);
           // Only an ACTIVE Markdown shows a strikethrough, and the original is
@@ -181,6 +186,7 @@ export default function InfiniteProductGrid({
               gender={product.gender ?? undefined}
               collection={product.collection ?? undefined}
               outOfStock={!product.hasStock}
+              variant="compact"
             />
           );
         })}

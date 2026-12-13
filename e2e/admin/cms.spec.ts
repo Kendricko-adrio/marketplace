@@ -111,9 +111,13 @@ test.describe("admin CMS", () => {
     await page.keyboard.type("E2E markdown content.");
     await page.getByRole("button", { name: "Buat Halaman" }).click();
 
-    // Appears in the list with the published badge.
+    // Appears in the list with the published badge. exact: the Aksi cell's
+    // kebab button is labelled "Aksi untuk <judul>" — without exact the cell
+    // locator matches both the title cell and the Aksi cell (strict violation).
     await page.waitForURL("**/admin/pages");
-    await expect(page.getByRole("cell", { name: PAGE_TITLE })).toBeVisible();
+    await expect(
+      page.getByRole("cell", { name: PAGE_TITLE, exact: true })
+    ).toBeVisible();
 
     // Storefront renders the markdown.
     await page.goto(`${STANDARD_E2E_ORIGINS.store}/pages/${PAGE_SLUG}`);
@@ -126,10 +130,14 @@ test.describe("admin CMS", () => {
     // Cleanup: delete the page (kebab menu → Hapus → confirm dialog).
     await page.goto(`${STANDARD_E2E_ORIGINS.admin}/admin/pages`);
     const row = page.locator("tr", { hasText: PAGE_TITLE });
-    await row.getByRole("button", { name: "Buka menu aksi" }).click();
+    await row
+      .getByRole("button", { name: `Aksi untuk ${PAGE_TITLE}` })
+      .click();
     await page.getByRole("menuitem", { name: "Hapus" }).click();
     await page.getByRole("button", { name: "Hapus", exact: true }).click();
-    await expect(page.getByRole("cell", { name: PAGE_TITLE })).toHaveCount(0);
+    await expect(
+      page.getByRole("cell", { name: PAGE_TITLE, exact: true })
+    ).toHaveCount(0);
   });
 
   test("footer: edit the brand name and see it on the storefront", async ({

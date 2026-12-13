@@ -56,10 +56,16 @@ async function setup(page: Page, options: { zero?: boolean; other?: boolean; una
   await page.goto(options.fromCart ? "/cart" : "/checkout");
   return { submissions, quotes: () => quotes };
 }
-async function reviewContact(page: Page) {
-  await page.getByRole("button", { name: "Lanjut", exact: true }).click();
-  await page.getByLabel("Nomor Telepon *").fill("081234567890");
-  await page.getByLabel("Email *").fill("test@example.invalid");
+// Alur checkout 2 tahap: kontak (telepon & email) berada di tahap fulfillment
+// (step 1) SEBELUM tombol "Lanjut", bukan di tahap review/pembayaran. Pickup
+// mengisi input "Nomor Telepon *"/"Email *"; delivery single-branch memakai
+// kontak read-only (telepon penerima alamat + email akun) sehingga tidak ada
+// isian kontak sebelum melanjutkan.
+async function reviewContact(page: Page, options: { fillContact?: boolean } = {}) {
+  if (options.fillContact) {
+    await page.getByLabel("Nomor Telepon *").fill("081234567890");
+    await page.getByLabel("Email *").fill("test@example.invalid");
+  }
   await page.getByRole("button", { name: "Lanjut", exact: true }).click();
   await page.getByRole("checkbox", { name: /Saya telah memeriksa/ }).check();
 }
@@ -67,7 +73,7 @@ async function reviewPickup(page: Page) {
   await page.getByLabel("Tanggal Pickup *").fill("2030-01-01");
   await page.getByRole("combobox").click();
   await page.getByRole("option", { name: "10:00", exact: true }).click();
-  await reviewContact(page);
+  await reviewContact(page, { fillContact: true });
 }
 
 test("cart Checkout refuses 31 units, saves 20, recalculates the selected total, and waits for a second click", async ({ page }) => {
@@ -92,10 +98,17 @@ test("cart Checkout leaves a zero-stock item in cart but deselects it while keep
   await page.getByRole("button", { name: "Checkout", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Stok barang tidak mencukupi" });
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByText(/tetap di keranjang Anda/)).toBeVisible();
+  // Copy dialog stok terbaru (cart/page.tsx): barang habis dikeluarkan dari
+  // pilihan checkout — tetap di keranjang, tetapi tidak terpilih.
+  await expect(
+    dialog.getByText("Barang berikut habis stoknya dan dikeluarkan dari pilihan checkout:")
+  ).toBeVisible();
+  await expect(dialog.getByText("Product", { exact: true })).toBeVisible();
   await dialog.getByRole("button", { name: "Mengerti", exact: true }).click();
+  // Barang tetap ada di keranjang ...
   await expect(page).toHaveURL(/\/cart$/);
   await expect(page.getByRole("link", { name: "Product", exact: true })).toBeVisible();
+  // ... tetapi tidak terpilih untuk checkout, sementara item lain tetap terpilih.
   await expect(page.getByRole("checkbox").nth(1)).not.toBeChecked();
   await expect(page.getByRole("checkbox").nth(2)).toBeChecked();
   await expect(page.getByText("Other ×2", { exact: true })).toBeVisible();
@@ -162,7 +175,8 @@ test("delivery quantity adjustment discards the old approval and requotes before
   const fixture = await setup(page);
   await page.getByText("Kirim ke alamat", { exact: true }).click();
   await page.getByText("Fixture Courier", { exact: true }).click();
-  await reviewContact(page);
+  // Delivery single-branch: kontak read-only dari alamat/akun — langsung lanjut.
+  await reviewContact(page, { fillContact: false });
   await page.getByRole("button", { name: /Bayar Sekarang/ }).click();
   await expect(page.getByRole("alert").filter({ hasText: message })).toBeVisible();
   await expect(page.getByLabel("Alamat Pengiriman")).toBeVisible();
@@ -170,7 +184,7 @@ test("delivery quantity adjustment discards the old approval and requotes before
   await expect(page.getByRole("button", { name: "Lanjut", exact: true })).toBeDisabled();
   expect(fixture.submissions).toHaveLength(1);
   await page.getByText("Fixture Courier", { exact: true }).click();
-  await reviewContact(page);
+  await reviewContact(page, { fillContact: false });
   const review = page.getByRole("heading", { name: "Pembayaran", exact: true }).locator("..");
   await expect(review.getByText(/Qty 5$/)).toBeVisible();
   await expect(review.getByText("Rp 6.660", { exact: true })).toBeVisible();

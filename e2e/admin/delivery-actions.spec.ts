@@ -73,12 +73,15 @@ test("packing failure confirmation explains all unchanged commercial consequence
   await page.goto(`/admin/orders/${id}`);
   await page.getByText("Penanganan khusus", { exact: true }).click();
   await page.getByRole("button", { name: "Laporkan kendala barang", exact: true }).click();
-  await page.getByRole("option", { name: "Barang rusak", exact: true }).click();
-  await expect(page.getByText("Order tetap dalam proses dan pembayaran tetap lunas.")).toBeVisible();
-  await expect(page.getByText(/Tindakan ini tidak melakukan refund, membatalkan SO/)).toBeVisible();
+  await page.getByRole("radio", { name: "Barang rusak", exact: true }).click();
+  await expect(
+    page.getByText(
+      "Kendala ini memblokir pemenuhan berikutnya; order tetap dalam proses dan pembayaran tetap lunas. Tindakan ini tidak melakukan refund, membatalkan SO, mengembalikan stok, atau mengirim komunikasi otomatis."
+    )
+  ).toBeVisible();
 });
 
-test("handoff reviews actual transfer, and courier activity keeps absent event time distinct from receipt time and costs", async ({ page }) => {
+test("handoff reviews actual transfer, and courier activity labels the receipt time on the diagnostics tab", async ({ page }) => {
   await page.route(`**/api/admin/orders/${id}`, (route) => route.fulfill({ json: { success: true, data: {
     ...fixture, shipment: { state: "booked", awb: "FIXTURE-AWB", quoteRates: "20000", bookedPrice: "25000", billedPrice: null, latestStatus: "WAITING", bookedAt: "2026-05-01T09:00:00Z" },
     workflow: { ...fixture.workflow, stage: { label: "Menunggu penjemputan", guidance: "Tunggu kurir. Catat serah terima setelah barang diserahkan.", terminal: false }, tracking: { handoff: true, reconcile: true } },
@@ -88,8 +91,16 @@ test("handoff reviews actual transfer, and courier activity keeps absent event t
   await expect(page.getByRole("region", { name: "Keuangan pengiriman" })).toContainText("Rp 20.000");
   await expect(page.getByRole("region", { name: "Keuangan pengiriman" })).toContainText("Rp 25.000");
   await expect(page.getByRole("region", { name: "Keuangan pengiriman" })).toContainText("Belum ada tagihan");
-  await expect(page.getByRole("region", { name: "Aktivitas pengiriman" })).toContainText("Waktu kejadian: Belum tersedia");
-  await expect(page.getByRole("region", { name: "Aktivitas pengiriman" })).toContainText("Update diterima sistem:");
+  // G7: the courier activity timeline lives on the Diagnostik & Riwayat tab.
+  // The timeline is an <ol aria-label="Aktivitas pengiriman"> (role "list").
+  await page.getByRole("tab", { name: "Diagnostik & Riwayat" }).click();
+  const courierActivity = page.getByRole("list", { name: "Aktivitas pengiriman" });
+  await expect(courierActivity).toContainText("WAITING");
+  await expect(courierActivity).toContainText("Kurir · webhook");
+  // The provider event time is absent — the receipt time is labelled as such.
+  await expect(courierActivity).toContainText("Diterima sistem:");
+  // The handoff action stays on the fulfillment tab (G7).
+  await page.getByRole("tab", { name: "Pemenuhan & Ringkasan" }).click();
   await page.getByRole("button", { name: "Catat serah terima", exact: true }).click();
   await expect(page.getByRole("dialog")).toContainText("FIXTURE-AWB");
   await expect(page.getByRole("dialog")).toContainText("Ini bukan bukti barang diterima pelanggan.");

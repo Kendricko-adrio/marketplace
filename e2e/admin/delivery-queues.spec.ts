@@ -17,7 +17,7 @@ test("Orders defaults to delivery work, intersects stage with monitoring, and re
   await page.getByRole("option", { name: "Siapkan barang", exact: true }).click();
 
   await page.getByRole("link", { name: "Detail", exact: true }).click();
-  await page.getByRole("button", { name: "Kembali ke Pesanan" }).click();
+  await page.getByRole("link", { name: "Kembali ke Pesanan" }).click();
 
   await expect(page.getByRole("combobox", { name: "Tahap pengiriman" })).toContainText("Siapkan barang");
   await page.getByRole("combobox", { name: "Pekerjaan pengiriman" }).click();

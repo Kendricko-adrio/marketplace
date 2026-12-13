@@ -39,9 +39,12 @@ test.describe("admin products", () => {
     ).toBeVisible();
     await expect(page.getByText("Daftar Produk")).toBeVisible();
 
-    // AirRunner is NOT carried by any branch → absent from the branch admin list.
+    // AirRunner is NOT carried by any branch → absent from the branch admin
+    // list. exact: the Aksi cell's storefront link is labelled "Buka <nama> di
+    // toko", which also contains the product name — without exact the cell
+    // locator would double-count that cell when the row is present.
     await expect(
-      page.getByRole("cell", { name: /AirRunner Pro Running Shoes/ })
+      page.getByRole("cell", { name: "AirRunner Pro Running Shoes", exact: true })
     ).toHaveCount(0);
 
     // The list is still populated (other products are carried by Jakarta).
@@ -262,10 +265,10 @@ test.describe("HQ stock view", () => {
       page.getByPlaceholder("Cari nama produk...").fill("AirRunner"),
     ]);
     await expect(
-      page.getByRole("cell", { name: /AirRunner Pro Running Shoes/ })
+      page.getByRole("cell", { name: "AirRunner Pro Running Shoes", exact: true })
     ).toBeVisible();
     await expect(
-      page.getByRole("cell", { name: /Wild Glide 38/ })
+      page.getByRole("cell", { name: "Wild Glide 38", exact: true })
     ).toHaveCount(0);
   });
 
@@ -319,9 +322,14 @@ test.describe("HQ stock view", () => {
     await page.goto("/admin/products");
 
     // Every non-Owner admin user has exactly one Home Branch; HQ's all-branch
-    // reach comes from its grants, so the sidebar shows the placed branch.
-    await expect(
-      page.locator("aside").getByText("Cabang Jakarta Pusat")
-    ).toBeVisible();
+    // reach comes from its grants. hqmanager's Home Branch is the local HQ
+    // branch — name "HQ" (seed-hq.ts) — rendered on the muted placement line
+    // below the role label. The seeded HQ Role is also named "HQ", so scope
+    // to that muted line instead of a plain getByText.
+    const branchLine = page
+      .locator("aside")
+      .locator("div.text-muted-foreground")
+      .filter({ hasText: "HQ" });
+    await expect(branchLine).toBeVisible();
   });
 });

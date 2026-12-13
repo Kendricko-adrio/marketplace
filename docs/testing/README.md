@@ -11,6 +11,28 @@ Unit and E2E test infrastructure for the marketplace monorepo.
 
 Run everything from the repo root.
 
+## Pemisahan discovery Playwright
+
+`playwright.config.ts` mengabaikan file berakhiran `-mock.spec.ts` sebelum modul
+tes diimpor. Spec tersebut hanya boleh dimuat oleh `playwright.mock.config.ts`,
+dengan origin lokal terisolasi, provider mock dan database uji. Project
+`pickup-mock` mewarisi satu allowlist `testMatch` dari konfigurasi mock.
+Saat menambah spec mock, daftarkan namanya di allowlist itu; jangan menghapus
+guard dalam spec atau mengaktifkan mode mock di suite default.
+
+Verifikasi tanpa menjalankan browser, dengan `DATABASE_URL` menunjuk database
+uji sesuai panduan di bawah:
+
+```sh
+npx playwright test --config=playwright.config.ts --list --reporter=list
+npx playwright test --config=playwright.mock.config.ts --list --reporter=list
+```
+
+Daftar pertama harus memuat setup autentikasi dan spec reguler store/admin,
+tanpa spec mock. Daftar kedua harus memuat semua file `*-mock.spec.ts` dan
+tidak boleh memuat spec reguler. Bandingkan nama file dengan isi folder
+`e2e/store/` dan `e2e/admin/`, bukan hanya jumlah tes.
+
 ## Isolasi port E2E standar
 
 Suite Playwright standar (`playwright.config.ts`) berjalan pada port terisolasi
@@ -321,7 +343,7 @@ dipakai; hanya failure/pending/race HTTP dikontrol pada browser boundary.
 
 Jalankan dengan `DATABASE_URL` disposable `marketplace_discounts_test_*` dan
 konfigurasi mock-only; fixture/gate dipulihkan lewat cleanup FK-ordered. Jangan
-memakai DB dev/operasional. Spec terdaftar pada kedua `testMatch` konfigurasi.
+memakai DB dev/operasional. Spec terdaftar di `testMatch` konfigurasi mock.
 
 ```bash
 npm run verify:batch:e2e -- e2e/admin/discounts-prototype-mock.spec.ts \\
@@ -359,7 +381,7 @@ DATABASE_URL=<db-disposable> npm run verify:batch:e2e -- \
 Spec E2E itu mencakup create/replay/detail lewat HTTP, penolakan
 `INPUT_INVALID`, dan alur UI lengkap (buat draft → simpan terms → kapasitas →
 simulasi → review → publish → pause). `discounts-admin` sudah terdaftar pada
-kedua `testMatch` di `playwright.mock.config.ts`; bila regex diubah, alur UI di
+`testMatch` di `playwright.mock.config.ts`; bila regex diubah, alur UI di
 atas berhenti menjadi bukti. Bukti ini **bukan** redemption/reserve race
 (ticket 07/12) dan bukan aktivasi gate produksi.
 
@@ -447,7 +469,7 @@ ticket 08 spec yang sama juga membuktikan:
   berbeda pada key yang sama menjawab 409 `REQUEST_KEY_CONFLICT`; replay setelah
   Offer dipause tetap order/total tersimpan (bukan reprice).
 
-Kedua `testMatch` di `playwright.mock.config.ts` wajib memuat `discounts-coupon`.
+`testMatch` di `playwright.mock.config.ts` wajib memuat `discounts-coupon`.
 `discounts.contractVersion` tetap `0` pada seed; fixture E2E yang membukanya
 untuk DB disposable. Bukti ini bukan UAT staging/rollout ticket 13.
 
@@ -599,7 +621,7 @@ npm run verify:batch:e2e -- e2e/admin/price-change-excel-mock.spec.ts
 - `apps/admin/vitest.setup.ts` memuat `.env` root sebelum module test dievaluasi,
   sehingga suite DB admin memakai `DATABASE_URL` disposable yang sama tanpa
   harus mengekspor variabel di shell. Ini tidak mengubah gate operasional.
-- Spec mock baru **wajib** terdaftar pada kedua `testMatch` di
+- Spec mock baru **wajib** terdaftar pada `testMatch` di
   [`playwright.mock.config.ts`](../../playwright.mock.config.ts); periksa regex
   memuat `price-change-excel`. Green mock bukan benchmark 1000 row, bukan bukti
   parser aman untuk semua file adversarial, dan bukan UAT/aktivasi produksi.
@@ -645,7 +667,7 @@ memindai `apps/store/src` dan `apps/admin/src` untuk nama helper engine legacy
 dan `console.*` langsung di `apps/<app>/src/app/api`, sehingga engine yang sudah
 dihapus tidak bisa masuk lagi tanpa membuat guard ini merah.
 
-Kedua spec terdaftar pada **kedua** `testMatch` di
+Kedua spec terdaftar pada `testMatch` di
 [`playwright.mock.config.ts`](../../playwright.mock.config.ts) (regex memuat
 `logging`). Konfigurasi itu menjalankan app store/admin lewat dua file runner
 test-only:
@@ -793,7 +815,7 @@ Rules that keep this honest:
   (`Test Files … Tests …`) as the evidence entry for that batch instead.
 - A ticket stays `claimed` until its batch gate passes; it never becomes `resolved`
   on a child's report alone.
-- The legacy `npm run test:e2e` (36 specs, live-provider writes in the checkout suite)
+- The legacy `npm run test:e2e` (live-provider writes in the checkout suite)
   is **not** part of this ladder and still needs separate authorization.
 
 ## Test users

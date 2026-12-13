@@ -92,7 +92,18 @@ test("onboarded user is not gated anymore (DB is the source of truth)", async ({
   await submit.click();
 
   await page.waitForURL((url) => url.pathname === "/", { waitUntil: "commit" });
+
+  // Membuktikan user lolos onboarding: /account terbuka pada tab default
+  // Profil (sejak d807d9b halaman akun membuka Profil, bukan Pesanan).
+  // Middleware masih akan memaksa user yang belum onboarding ke
+  // /onboarding, sehingga tombol form profil tidak akan pernah terlihat.
   await page.goto("/account");
+  await expect(
+    page.getByRole("button", { name: "Simpan Perubahan" })
+  ).toBeVisible();
+
+  // Tab Pesanan diakses secara eksplisit lewat /account?tab=orders.
+  await page.goto("/account?tab=orders");
   await expect(
     page.getByRole("heading", { name: "Riwayat Pesanan" })
   ).toBeVisible();

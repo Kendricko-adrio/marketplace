@@ -157,9 +157,13 @@ test.describe("admin orders", () => {
     }
 
     // Expected badges come from the independently selected first DB page,
-    // not all statuses in the branch or the currently loaded UI rows.
+    // not all statuses in the branch or the currently loaded UI rows. Scope
+    // to the Status column (td:nth-child(5)): the Pembayaran column renders
+    // its own badge ("Menunggu Pembayaran" for pending), which must not be
+    // double-counted against the order status of the same name.
+    const statusCells = body.locator("td:nth-child(5)");
     for (const label of homeStatusLabels) {
-      const badge = body.getByText(label, { exact: true });
+      const badge = statusCells.getByText(label, { exact: true });
       const count = homeStatusLabelCounts[label] ?? 0;
       if (count > 1) {
         await expect(badge).toHaveCount(count);
@@ -168,11 +172,11 @@ test.describe("admin orders", () => {
       }
     }
     if (homeStockReviewCount > 0) {
-      await expect(body.getByText("Review stok")).toHaveCount(
+      await expect(statusCells.getByText("Review stok")).toHaveCount(
         homeStockReviewCount
       );
     } else {
-      await expect(body.getByText("Review stok")).toHaveCount(0);
+      await expect(statusCells.getByText("Review stok")).toHaveCount(0);
     }
   });
 
@@ -182,10 +186,16 @@ test.describe("admin orders", () => {
     expect(manualReviewOrderId).toBeTruthy();
     await page.goto(`/admin/orders/${manualReviewOrderId}`);
 
-    await expect(page.getByText("Siklus stok Jubelio")).toBeVisible();
+    // G7: the stock lifecycle lives on the Diagnostik & Riwayat tab.
+    await page
+      .getByRole("tab", { name: "Diagnostik & Riwayat" })
+      .click();
+    await expect(page.getByText("Siklus Stok Jubelio")).toBeVisible();
     await expect(page.getByText("manual review")).toBeVisible();
+    // The reason legitimately appears in both the Kendala summary and the
+    // stock operation block — assert the first match deterministically.
     await expect(
-      page.getByText("Seeded release requires operator reconciliation")
+      page.getByText("Seeded release requires operator reconciliation").first()
     ).toBeVisible();
 
     await page.getByRole("button", { name: "Periksa ulang aman" }).click();
@@ -197,7 +207,8 @@ test.describe("admin orders", () => {
 
   test("order detail labels Jubelio IDs as transaction references", async ({ page }) => {
     await page.goto(`/admin/orders/${READY_ORDER_ID}`);
-    await expect(page.getByText("Referensi ID transaksi Jubelio.")).toBeVisible();
+    // The summary (Tab 1) carries the PPN breakdown — assert it before the
+    // tab switch: Radix unmounts the inactive tab's content.
     await expect(page.getByText("PPN (11%)")).toBeVisible();
     const stored = await pool.query(
       `SELECT ppn_amount FROM orders WHERE id = $1`,
@@ -205,6 +216,16 @@ test.describe("admin orders", () => {
     );
     await expect(
       page.getByText(`Rp ${Number(stored.rows[0].ppn_amount).toLocaleString("id-ID")}`).first()
+    ).toBeVisible();
+    // G7: the Jubelio reference IDs moved to the Transaksi Jubelio card on
+    // the Diagnostik & Riwayat tab.
+    await page
+      .getByRole("tab", { name: "Diagnostik & Riwayat" })
+      .click();
+    await expect(
+      page.getByText(
+        "Referensi ID transaksi di Jubelio dan riwayat operasi Sales Order, Invoice, serta Pembayaran."
+      )
     ).toBeVisible();
   });
 

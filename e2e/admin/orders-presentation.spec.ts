@@ -35,7 +35,7 @@ test("Orders uses the standard admin table styling without changing Pickup conte
   await expect(row.locator("td").first()).toHaveCSS("padding", referencePadding);
   await row.hover();
   await expect(row).toHaveCSS("background-color", referenceHover);
-  await expect(page.getByRole("columnheader")).toHaveText(["Referensi / tanggal", "Customer", "Asal kirim", "Pembayaran", "Status", "Langkah berikutnya", "Detail"]);
+  await expect(page.getByRole("columnheader")).toHaveText(["Referensi / tanggal", "Customer", "Asal kirim", "Pembayaran", "Status", "Langkah berikutnya", "Aksi"]);
   await expect(page.getByRole("tab", { name: "Ambil di Toko", exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByLabel("Status pesanan")).toHaveValue("ready_for_pickup");
   await expect(page.getByLabel("Cari pesanan")).toHaveValue("style");
@@ -51,7 +51,8 @@ test("Review Jubelio is removed from sidebar, legacy URL redirects to Pesanan is
   await page.goto("/admin/orders");
   await expect(page.getByRole("heading", { name: "Pesanan", exact: true })).toBeVisible();
   const nav = page.getByRole("navigation");
-  const orders = nav.getByRole("button", { name: "Pesanan", exact: true });
+  // The sidebar entry is a navigation Link (aria-current="page" when active).
+  const orders = nav.getByRole("link", { name: "Pesanan", exact: true });
   await expect(nav.getByRole("link", { name: "Review Jubelio", exact: true })).toHaveCount(0);
   const activeColor = await orders.evaluate((element) => getComputedStyle(element).backgroundColor);
 

@@ -13,6 +13,18 @@ let pool: Pool;
 test.beforeAll(async () => {
   pool = new Pool({ connectionString: process.env.DATABASE_URL });
   // Remove only this spec's interrupted-run fixture, never other test data.
+  // FK order (child first): jubelio_sales_operation → orders → "client".
+  // orders.user_id is onDelete: restrict, so the client delete fails with
+  // orders_user_id_client_id_fk while a leftover order still references it,
+  // and the operation's order_id restrict blocks the order delete.
+  await pool.query(
+    'DELETE FROM jubelio_sales_operation WHERE id = $1 OR order_id = $2',
+    [OPERATION_ID, ORDER_ID]
+  );
+  await pool.query('DELETE FROM orders WHERE id = $1 OR user_id = $2', [
+    ORDER_ID,
+    CLIENT_ID,
+  ]);
   await pool.query('DELETE FROM "client" WHERE id = $1', [CLIENT_ID]);
   await pool.query(
     'INSERT INTO "client" (id, name, email, email_verified) VALUES ($1, $2, $3, true)',
@@ -34,6 +46,16 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   if (!pool) return;
+  // Same child-first FK order as beforeAll: a client-only delete would fail
+  // with orders_user_id_client_id_fk while the fixture order still exists.
+  await pool.query(
+    'DELETE FROM jubelio_sales_operation WHERE id = $1 OR order_id = $2',
+    [OPERATION_ID, ORDER_ID]
+  );
+  await pool.query('DELETE FROM orders WHERE id = $1 OR user_id = $2', [
+    ORDER_ID,
+    CLIENT_ID,
+  ]);
   await pool.query('DELETE FROM "client" WHERE id = $1', [CLIENT_ID]);
   await pool.end();
 });

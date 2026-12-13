@@ -37,7 +37,7 @@ test.describe("admin notifications", () => {
     expect(typeof body.serverNow).toBe("string");
   });
 
-  test("notifications page lists rows and marks all as read on open", async ({
+  test("notifications page lists rows and marks all read only on an explicit action", async ({
     page,
   }) => {
     await page.goto("/admin/notifications");
@@ -45,8 +45,15 @@ test.describe("admin notifications", () => {
     // Seeded notification rows render.
     await expect(page.getByText("Order Paid").first()).toBeVisible();
 
-    // Opening the page marks all in-scope notifications as read (product
-    // decision) — the unread count drops to zero.
+    // G8: opening the page no longer auto-marks notifications read (only the
+    // top-bar NotificationBell does). The unread count drops after an
+    // explicit "Tandai Semua Dibaca" click.
+    await page
+      .getByRole("button", { name: "Tandai Semua Dibaca" })
+      .click();
+    await expect(
+      page.getByText("Semua notifikasi ditandai dibaca.")
+    ).toBeVisible();
     await expect(page.getByText("Tidak ada notifikasi baru")).toBeVisible({
       timeout: 10_000,
     });

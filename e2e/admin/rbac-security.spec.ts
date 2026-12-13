@@ -2,6 +2,7 @@ import { test, expect, type Page, type BrowserContext } from "@playwright/test";
 import { Pool } from "pg";
 import dotenv from "dotenv";
 import { randomUUID } from "crypto";
+import bcrypt from "bcryptjs";
 
 // =========================================================
 // Slice 7 — branch-aware security matrix for Products, Orders,
@@ -32,6 +33,15 @@ const RUN = Date.now().toString(36);
 const PRODUCT_SLUG = `e2e-sec-${RUN}`;
 const ACTOR_EMAIL = `e2e-sec-${RUN}@store.com`;
 const ACTOR_PASSWORD = `Pw-${RUN}-e2e!`;
+// A NULL-branch actor (branch_id = NULL, hq Role): the Users API always
+// assigns a Home Branch, so this fixture is inserted directly — the same
+// shape users.spec.ts uses — to prove verify-pickup fails closed for a
+// policy without a Home Branch (the admin layout blocks the page, the API
+// must still deny).
+const NULL_ACTOR_NAME = `E2E Sec No Branch ${RUN}`;
+const NULL_ACTOR_USERNAME = `e2e-sec-null-${RUN}`;
+const NULL_ACTOR_EMAIL = `e2e-sec-null-${RUN}@store.com`;
+const NULL_ACTOR_PASSWORD = `Pw-null-${RUN}-e2e!`;
 
 let pool: Pool;
 let jktBranchId = "";
@@ -40,6 +50,7 @@ let productId = "";
 let variantId = "";
 let sbyOrderId = "";
 let nullOrderId = "";
+let nullActorId = "";
 let auditGlobalAction = "";
 let auditSbyAction = "";
 let auditDualSbyNewAction = "";
@@ -80,13 +91,22 @@ test.beforeAll(async () => {
     `DELETE FROM homepage_section WHERE title LIKE 'E2E Sec Marketing %'`
   );
 
-  const branches = await pool.query<{ id: string; city: string }>(
-    `SELECT id, city FROM branch`
+  const branches = await pool.query<{ id: string; city: string; name: string }>(
+    `SELECT id, city, name FROM branch`
   );
   jktBranchId =
     branches.rows.find((b) => b.city === "Jakarta Pusat")?.id ??
     branches.rows[0].id;
-  sbyBranchId = branches.rows.find((b) => b.city !== "Jakarta Pusat")!.id;
+  // The seeded DB includes the local HQ branch (hqmanager's Home Branch, city
+  // "Belum dikonfigurasi") — "first non-Jakarta" would grab it and the pickup
+  // tests would no longer be cross-branch for HQ. Pick the Surabaya store
+  // branch; fall back to the first branch that is neither Jakarta Pusat nor
+  // the HQ branch.
+  sbyBranchId =
+    branches.rows.find((b) => b.city === "Surabaya")?.id ??
+    branches.rows.find(
+      (b) => b.city !== "Jakarta Pusat" && b.name !== "HQ"
+    )!.id;
 
   // Surabaya-only product: carried by the other branch, never by Jakarta.
   productId = randomUUID();
@@ -189,6 +209,20 @@ test.beforeAll(async () => {
       jktBranchId,
     ]
   );
+
+  // NULL-branch actor with edit-all grants (see NULL_ACTOR_* above).
+  nullActorId = randomUUID();
+  const nullActorHash = await bcrypt.hash(NULL_ACTOR_PASSWORD, 10);
+  await pool.query(
+    `INSERT INTO "user" (id, name, username, display_username, email, email_verified, role_id, branch_id, must_reset_password)
+     VALUES ($1, $2, $3, $3, $4, true, (SELECT id FROM admin_role WHERE "key" = 'hq'), NULL, false)`,
+    [nullActorId, NULL_ACTOR_NAME, NULL_ACTOR_USERNAME, NULL_ACTOR_EMAIL]
+  );
+  await pool.query(
+    `INSERT INTO admin_account (id, user_id, account_id, provider_id, password)
+     VALUES ($1, $2, $2, 'credential', $3)`,
+    [randomUUID(), nullActorId, nullActorHash]
+  );
 });
 
 test.afterAll(async () => {
@@ -203,6 +237,15 @@ test.afterAll(async () => {
   ]);
   await pool.query(`DELETE FROM product_variant WHERE id = $1`, [variantId]);
   await pool.query(`DELETE FROM product WHERE id = $1`, [productId]);
+  // NULL-branch actor: sessions first, then the credential account, then the
+  // user row itself.
+  await pool.query(`DELETE FROM admin_session WHERE user_id = $1`, [
+    nullActorId,
+  ]);
+  await pool.query(`DELETE FROM admin_account WHERE user_id = $1`, [
+    nullActorId,
+  ]);
+  await pool.query(`DELETE FROM "user" WHERE id = $1`, [nullActorId]);
   await pool.end();
 });
 
@@ -387,15 +430,26 @@ test.describe("branch-aware security — Surabaya viewer", () => {
     );
     expect(jktDetail.status()).toBe(404);
 
-    // Analytics: only the Surabaya order; the null-branch order is excluded.
+    // Analytics: own-branch scope counts only orders at the Home Branch —
+    // the null-branch order is excluded. Expectations derive from the DB so
+    // a concurrent spec's order at this branch cannot flake the counts.
+    const sbyOrders = await pool.query<{ id: string; user_id: string }>(
+      `SELECT id, user_id FROM orders WHERE branch_id = $1`,
+      [sbyBranchId]
+    );
     const analytics = await viewer.request.get("/api/admin/analytics");
     expect(analytics.status()).toBe(200);
     const { data: analyticsData } = await analytics.json();
-    expect(analyticsData.totalOrders).toBe(1);
-    expect(analyticsData.totalCustomers).toBe(1);
-    expect(
-      (analyticsData.recentOrders as Array<{ id: string }>).map((o) => o.id)
-    ).toEqual([sbyOrderId]);
+    expect(analyticsData.totalOrders).toBe(sbyOrders.rows.length);
+    expect(analyticsData.totalCustomers).toBe(
+      new Set(sbyOrders.rows.map((r) => r.user_id)).size
+    );
+    const recentIds = (analyticsData.recentOrders as Array<{ id: string }>).map(
+      (o) => o.id
+    );
+    // The run fixture order is in scope; the null-branch order never is.
+    expect(recentIds).toContain(sbyOrderId);
+    expect(recentIds).not.toContain(nullOrderId);
 
     // Audit log: Surabaya-tagged events plus reassignment moves involving
     // Surabaya as the old or new Branch; global events are excluded.
@@ -415,8 +469,8 @@ test.describe("branch-aware security — Surabaya viewer", () => {
 });
 
 // =========================================================
-// All-branch HQ — global scope sees everything; physical pickup
-// rule still fails closed without a Home Branch
+// All-branch HQ — global scope sees everything; the physical pickup
+// rule still denies orders outside the actor's Home Branch
 // =========================================================
 test.describe("branch-aware security — all-branch HQ", () => {
   test.describe.configure({ mode: "serial" });
@@ -520,12 +574,54 @@ test.describe("branch-aware security — all-branch HQ", () => {
     }
   });
 
-  test("pickup verification fails closed without a Home Branch even with edit-all", async () => {
+  test("pickup verification stays a physical own-branch rule even with edit-all", async () => {
+    // hqmanager's Home Branch is the local HQ branch — the Surabaya fixture
+    // order is outside it, so even an all-branch editor gets the same 404 as
+    // a branch admin (existence is never disclosed).
     const pickup = await request.post(
       `/api/admin/orders/${sbyOrderId}/verify-pickup`,
       { data: { pickupCodeInput: "E2ESBY" } }
     );
     expect(pickup.status()).toBe(404);
+  });
+});
+
+// =========================================================
+// An actor WITHOUT a Home Branch (branch_id = NULL, edit-all grants):
+// the admin layout already blocks their pages ("Akses cabang belum
+// tersedia"), but verify-pickup must still fail closed at the API —
+// defense in depth, proven with the CORRECT pickup code.
+// =========================================================
+test.describe("pickup verification — actor without a Home Branch", () => {
+  test.describe.configure({ mode: "serial" });
+
+  // Isolated empty context (see the viewer describe above).
+  test.use({ storageState: { cookies: [], origins: [] } });
+
+  test("verify-pickup returns 404 with edit-all grants and the correct code", async ({
+    browser,
+  }) => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await page.goto("/login");
+    await page
+      .getByLabel("Email atau Username")
+      .fill(NULL_ACTOR_USERNAME);
+    await page.getByLabel("Password").fill(NULL_ACTOR_PASSWORD);
+    await page
+      .getByRole("button", { name: "Masuk", exact: true })
+      .click();
+    // The shell lands on /admin/** and renders the missing-branch screen —
+    // the session cookie is set regardless, which is what the API call needs.
+    await page.waitForURL("**/admin/**");
+
+    const pickup = await page.request.post(
+      `/api/admin/orders/${sbyOrderId}/verify-pickup`,
+      { data: { pickupCodeInput: "E2ESBY" } }
+    );
+    expect(pickup.status()).toBe(404);
+
+    await context.close();
   });
 });
 

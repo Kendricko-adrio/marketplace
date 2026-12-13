@@ -48,7 +48,10 @@ test("HQ can generate a password and the target is forced to reset it", async ({
   await page.goto("/admin/users");
   const row = page.locator("tr", { hasText: targetEmail });
   await expect(row).toBeVisible();
-  await row.getByRole("button", { name: "Buka menu aksi" }).click();
+  // The kebab trigger is labelled per row: "Aksi untuk <nama>".
+  await row
+    .getByRole("button", { name: "Aksi untuk Reset E2E Target" })
+    .click();
   await page.getByRole("menuitem", { name: "Reset Password" }).click();
 
   const resetResponse = page.waitForResponse((response) =>

@@ -12,6 +12,10 @@ const h = vi.hoisted(() => {
   return {
     orderRows: [] as Array<Record<string, unknown>>,
     cancelOpRows: [] as Array<Record<string, unknown>>,
+    // Rows returned to the sweep query `db.select().from(jubelioSalesOperations)`
+    // (projection-less select). The settlement cancel-check uses a projected
+    // select, so the db mock routes on the presence of a projection.
+    sweepOpRows: [] as Array<Record<string, unknown>>,
   };
 });
 
@@ -23,13 +27,19 @@ vi.mock("@/db", () => {
   const makeDb = () => ({
     transaction: async (callback: (tx: unknown) => Promise<unknown>) =>
       callback(makeDb()),
-    select: () => ({
+    select: (projection?: unknown) => ({
       from: (table: unknown) => {
+        const rowsFor =
+          table === ORDERS
+            ? h.orderRows
+            : projection === undefined
+              ? h.sweepOpRows
+              : h.cancelOpRows;
         return {
           where: () => ({
-            limit: async () => (table === ORDERS ? h.orderRows : h.cancelOpRows),
+            limit: async () => rowsFor,
             orderBy: () => ({
-              limit: async () => (table === ORDERS ? h.orderRows : h.cancelOpRows),
+              limit: async () => rowsFor,
             }),
           }),
         };
@@ -56,9 +66,16 @@ vi.mock("@/db", () => {
 vi.mock("./jubelio-sales-lifecycle", () => ({
   ensureJubelioInvoice: vi.fn(),
   ensureJubelioPayment: vi.fn(),
-  getDefaultJubelioSalesGateway: () => ({}),
+  getDefaultJubelioSalesGateway: vi.fn(() => ({})),
   releaseConfirmedSalesOrderHold: vi.fn(),
 }));
+
+const salesOperations = vi.hoisted(() => ({
+  markJubelioSalesOperationConfirmed: vi.fn(),
+  markJubelioSalesOperationManualReview: vi.fn(),
+  markStaleJubelioSalesOperationForManualReview: vi.fn(),
+}));
+vi.mock("./jubelio-sales-operations", () => salesOperations);
 
 vi.mock("./order-finalize", () => ({
   blockOrderFulfillment: vi.fn(),
@@ -95,10 +112,11 @@ vi.mock(
   })
 );
 
-import { settleJubelioSalesOrder } from "./jubelio-sales-settlement";
+import { settleJubelioSalesOrder, reconcileJubelioSalesOperations } from "./jubelio-sales-settlement";
 import {
   ensureJubelioInvoice,
   ensureJubelioPayment,
+  getDefaultJubelioSalesGateway,
 } from "./jubelio-sales-lifecycle";
 import { blockOrderFulfillment, fulfillPaidOrder } from "./order-finalize";
 
@@ -121,6 +139,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.orderRows = [];
   h.cancelOpRows = [];
+  h.sweepOpRows = [];
 });
 
 describe("money helpers", () => {
@@ -353,5 +372,87 @@ describe("settleJubelioSalesOrder — ticket #04 delivery fulfillment gate", () 
       "order-1",
       expect.stringContaining("invoice")
     );
+  });
+});
+
+describe("reconcileJubelioSalesOperations — D9 lazy gateway", () => {
+  it("marks a stale dispatched_unknown create op for manual review WITHOUT resolving the Jubelio gateway", async () => {
+    // D9: the default gateway factory fails closed at construction when
+    // JUBELIO_SALES_TEST_ACCOUNT_ENABLED is not "true". The DB-only triage
+    // (stale create → manual_review) must still complete without ever
+    // resolving the gateway — if the sweep touched it, this test would throw.
+    h.sweepOpRows = [
+      {
+        id: "op-sweep-stale",
+        orderId: "order-1",
+        type: "create",
+        status: "dispatched_unknown",
+        salesOrderId: null,
+        dispatchedAt: new Date(Date.now() - 10 * 60_000),
+      },
+    ];
+    vi.mocked(getDefaultJubelioSalesGateway).mockImplementation(() => {
+      throw new Error(
+        "Jubelio sales gateway is disabled by default: live sales traffic outside production requires JUBELIO_SALES_TEST_ACCOUNT_ENABLED=true"
+      );
+    });
+    salesOperations.markStaleJubelioSalesOperationForManualReview.mockResolvedValueOnce(
+      { id: "op-sweep-stale" }
+    );
+
+    const result = await reconcileJubelioSalesOperations(50, {
+      staleCutoffMs: 5 * 60_000,
+    });
+
+    expect(result).toEqual({
+      scanned: 1,
+      confirmed: 0,
+      released: 0,
+      marked: 1,
+      pending: 0,
+    });
+    expect(getDefaultJubelioSalesGateway).not.toHaveBeenCalled();
+  });
+
+  it("counts a fresh (not-yet-stale) create op as pending and only resolves the gateway on the cancel branch", async () => {
+    // A fresh create op is still inside its observation window → pending.
+    // A cancel op with a persisted sales order id resolves the gateway
+    // lazily; when the gateway is unavailable the sweep records pending and
+    // keeps running instead of crashing.
+    h.sweepOpRows = [
+      {
+        id: "op-sweep-fresh",
+        orderId: "order-1",
+        type: "create",
+        status: "dispatched_unknown",
+        salesOrderId: null,
+        dispatchedAt: new Date(Date.now() - 60_000),
+      },
+      {
+        id: "op-sweep-cancel",
+        orderId: "order-1",
+        type: "cancel",
+        status: "dispatched_unknown",
+        salesOrderId: 69000999,
+        dispatchedAt: new Date(Date.now() - 10 * 60_000),
+      },
+    ];
+    vi.mocked(getDefaultJubelioSalesGateway).mockImplementation(() => {
+      throw new Error("Jubelio sales gateway is disabled by default");
+    });
+
+    const result = await reconcileJubelioSalesOperations(50, {
+      staleCutoffMs: 5 * 60_000,
+    });
+
+    expect(result).toEqual({
+      scanned: 2,
+      confirmed: 0,
+      released: 0,
+      marked: 0,
+      pending: 2,
+    });
+    // The gateway was resolved exactly once — by the cancel branch only.
+    expect(getDefaultJubelioSalesGateway).toHaveBeenCalledTimes(1);
   });
 });

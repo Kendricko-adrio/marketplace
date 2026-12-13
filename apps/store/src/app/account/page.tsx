@@ -71,8 +71,18 @@ function AccountContent() {
     phone?: string | null;
     onboardingCompleted?: boolean;
   }) | undefined;
-  const initials = user?.name
-    ? user.name
+  // Guard mounted: cookie cache session hanya terisi di client, jadi render SSR
+  // dan pass hydration pertama harus identik agar nol React hydration
+  // mismatch pada identitas user (AvatarFallback, nama, email).
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+  // Identitas kartu sidebar hanya memakai data user setelah mounted; sebelum
+  // itu tampil `??` / "Memuat..." / "" — sama persis dengan hasil SSR.
+  const displayUser = mounted ? user : undefined;
+  const initials = displayUser?.name
+    ? displayUser.name
         .split(" ")
         .map((w) => w[0])
         .join("")
@@ -177,15 +187,17 @@ function AccountContent() {
             <CardContent className="flex flex-col items-center p-6 text-center">
               <div className="relative mb-4">
                 <Avatar className="w-24 h-24 border-4 border-background">
-                  <AvatarImage src={user?.image ?? ""} />
+                  <AvatarImage src={displayUser?.image ?? ""} />
                   <AvatarFallback className="text-2xl font-bold bg-primary text-primary-foreground">
                     {initials}
                   </AvatarFallback>
                 </Avatar>
               </div>
-              <h2 className="font-bold text-lg">{user?.name ?? "Memuat..."}</h2>
+              <h2 className="font-bold text-lg">
+                {displayUser?.name ?? "Memuat..."}
+              </h2>
               <p className="text-sm text-muted-foreground">
-                {user?.email ?? ""}
+                {displayUser?.email ?? ""}
               </p>
             </CardContent>
           </Card>

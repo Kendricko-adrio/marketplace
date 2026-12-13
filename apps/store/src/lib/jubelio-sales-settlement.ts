@@ -7,6 +7,7 @@ import {
   getDefaultJubelioSalesGateway,
   releaseConfirmedSalesOrderHold,
 } from "./jubelio-sales-lifecycle";
+import type { JubelioSalesGateway } from "./jubelio-sales-client";
 import {
   markJubelioSalesOperationConfirmed,
   markJubelioSalesOperationManualReview,
@@ -452,7 +453,18 @@ export async function reconcileJubelioSalesOperations(
   let released = 0;
   let marked = 0;
   let pending = 0;
-  const gateway = getDefaultJubelioSalesGateway();
+  // D9: the gateway resolves LAZILY — only the `cancel` branch needs a GET to
+  // the provider. The default gateway fails closed at construction when
+  // JUBELIO_SALES_TEST_ACCOUNT_ENABLED is not "true", so the DB-only triage
+  // (stale `create` ops → manual_review) must never depend on it being
+  // available.
+  let gateway: JubelioSalesGateway | null = null;
+  const resolveGateway = (): JubelioSalesGateway => {
+    if (gateway === null) {
+      gateway = getDefaultJubelioSalesGateway();
+    }
+    return gateway;
+  };
 
   for (const op of rows) {
     if (!op.orderId) continue; // Unpromoted operations are owned by attempt recovery, not order settlement.
@@ -460,7 +472,7 @@ export async function reconcileJubelioSalesOperations(
 
     if (op.type === "cancel" && op.salesOrderId != null) {
       try {
-        const snapshot = await gateway.getSalesOrder(op.salesOrderId);
+        const snapshot = await resolveGateway().getSalesOrder(op.salesOrderId);
         if (snapshot.isCanceled) {
           const done = await markJubelioSalesOperationConfirmed(db, op.id, {
             salesOrderId: op.salesOrderId,

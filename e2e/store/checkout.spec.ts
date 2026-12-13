@@ -18,6 +18,46 @@ const SANDBOX_ITEM_ID = 43_842;
 const SANDBOX_LOCATION_ID = 7;
 const LEGACY_PROBE_ITEM_ID = 1_999_999_999; // does not exist in the sandbox
 
+// D6 fixture: produk legacy yang TIDAK pernah diobservasi provider. Mirror
+// on-hand positif (stock) tanpa snapshot provider (available_stock NULL +
+// provider_stock_synced_at NULL) harus fail closed di PDP: tidak ada cabang
+// layak jual dan tombol "Masukkan Keranjang" disabled. Produk seed
+// classic-leather-oxford-formal tidak bisa dipakai lagi karena seed kini
+// menyimpan snapshot provider (available_stock + provider_stock_synced_at)
+// untuk seluruh baris stoknya, sehingga tombolnya aktif.
+const UNOBSERVED_PROBE_PRODUCT_ID = "e2e-unobserved-legacy-probe";
+const UNOBSERVED_PROBE_SLUG = UNOBSERVED_PROBE_PRODUCT_ID;
+const UNOBSERVED_PROBE_VARIANT_ID = "e2e-unobserved-legacy-probe-variant";
+// Sentinel jauh dari id item sandbox (43_842), probe legacy (1_999_999_999+n),
+// dan item seed (100_001+n) agar UNIQUE jubelio_item_id tidak bentrok.
+const UNOBSERVED_PROBE_JUBELIO_ITEM_ID = 987_654_321;
+
+// Cleanup fixture D6, urutan FK-safe anak ke parent. order_item tidak perlu
+// disentuh: varian ini tidak pernah bisa masuk keranjang (add-to-cart gagal
+// closed juga di API), sehingga mustahil masuk ke order mana pun.
+async function removeUnobservedProbeFixture(
+  runner: { query: (text: string, values?: unknown[]) => Promise<unknown> }
+) {
+  await runner.query("DELETE FROM cart_item WHERE variant_id = $1", [
+    UNOBSERVED_PROBE_VARIANT_ID,
+  ]);
+  await runner.query("DELETE FROM branch_stock WHERE product_variant_id = $1", [
+    UNOBSERVED_PROBE_VARIANT_ID,
+  ]);
+  await runner.query("DELETE FROM product_image WHERE variant_id = $1", [
+    UNOBSERVED_PROBE_VARIANT_ID,
+  ]);
+  await runner.query("DELETE FROM product_variant WHERE id = $1", [
+    UNOBSERVED_PROBE_VARIANT_ID,
+  ]);
+  await runner.query("DELETE FROM product_to_category WHERE product_id = $1", [
+    UNOBSERVED_PROBE_PRODUCT_ID,
+  ]);
+  await runner.query("DELETE FROM product WHERE id = $1", [
+    UNOBSERVED_PROBE_PRODUCT_ID,
+  ]);
+}
+
 const sandboxEnabled =
   process.env.JUBELIO_SALES_TEST_ACCOUNT_ENABLED === "true" &&
   !!process.env.JUBELIO_EMAIL &&
@@ -120,6 +160,46 @@ test.beforeAll(async () => {
        AND b.jubelio_location_id = $2`,
     [temporarilyMappedVariantIds, SANDBOX_LOCATION_ID]
   );
+
+  // D6: siapkan fixture produk legacy tanpa observasi provider. Idempoten —
+  // sisa run sebelumnya dibuang dulu dengan urutan FK-safe.
+  await removeUnobservedProbeFixture(pool);
+  await pool.query(
+    `INSERT INTO product (id, name, slug, description, base_price, status)
+     VALUES ($1, $2, $3, $4, $5, 'aktif')`,
+    [
+      UNOBSERVED_PROBE_PRODUCT_ID,
+      "E2E Unobserved Legacy Probe",
+      UNOBSERVED_PROBE_SLUG,
+      "Fixture E2E: produk legacy dengan mirror stok on-hand tetapi tanpa observasi stok provider.",
+      "1500000.00",
+    ]
+  );
+  await pool.query(
+    `INSERT INTO product_variant (id, product_id, sku, color, size, price, is_default, jubelio_item_id)
+     VALUES ($1, $2, $3, 'Hitam', '40', $4, true, $5)`,
+    [
+      UNOBSERVED_PROBE_VARIANT_ID,
+      UNOBSERVED_PROBE_PRODUCT_ID,
+      "E2E-ULP-40",
+      "1500000.00",
+      UNOBSERVED_PROBE_JUBELIO_ITEM_ID,
+    ]
+  );
+  // Baris stok di cabang aktif ter-mapping: mirror on-hand positif, tetapi
+  // available_stock + provider_stock_synced_at dibiarkan NULL (default) —
+  // satu-satunya syarat sellable yang gagal adalah observasi provider.
+  const activeBranch = await pool.query(
+    `SELECT id FROM branch
+     WHERE status = 'aktif' AND jubelio_location_id IS NOT NULL
+     ORDER BY id LIMIT 1`
+  );
+  if (activeBranch.rows[0]?.id) {
+    await pool.query(
+      "INSERT INTO branch_stock (branch_id, product_variant_id, stock) VALUES ($1, $2, 5)",
+      [activeBranch.rows[0].id, UNOBSERVED_PROBE_VARIANT_ID]
+    );
+  }
   await pool.end();
 });
 
@@ -173,6 +253,8 @@ test.afterAll(async () => {
         [row.locationId, row.id]
       );
     }
+    // Buang fixture D6 (urutan FK-safe) sebelum commit.
+    await removeUnobservedProbeFixture(client);
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");
@@ -325,9 +407,14 @@ test.describe("storefront cart & checkout", () => {
   });
 
   test("unobserved legacy product cannot be added from product detail", async ({ page }) => {
-    await page.goto("/products/classic-leather-oxford-formal");
-    // These legacy rows have no provider snapshot. A positive on-hand mirror
-    // must not become an available branch without a real provider observation.
+    // Fixture D6 (beforeAll): produk dengan mirror on-hand positif tetapi
+    // TANPA observasi provider (available_stock + provider_stock_synced_at
+    // NULL) — deterministik, bukan produk seed yang kini punya stok layak jual
+    // sehingga 8 tes serial setelahnya tidak ikut terblokir.
+    await page.goto(`/products/${UNOBSERVED_PROBE_SLUG}`);
+    // A positive on-hand mirror must not become an available branch without a
+    // real provider observation: no sellable branch buttons, add-to-cart
+    // fails closed.
     await expect(page.locator("button", { hasText: /Stok: [1-9]\d*/ })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Masukkan Keranjang" })).toBeDisabled();
   });

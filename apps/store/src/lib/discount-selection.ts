@@ -19,14 +19,40 @@ import {
 } from "@/db";
 import { canonicalizePromoCode } from "@marketplace/db/src/discount-code";
 import {
+  computeMinimumShortfall,
   describeOfferEligibilityReason,
   evaluateOfferEligibility,
   parseMoney,
   type OfferEligibilityReason,
 } from "@marketplace/db/src/discount-eligibility";
 import type { OfferBenefitInput } from "@marketplace/db/src/discount-pricing";
+import {
+  ALL_GOODS_TARGET,
+  describeTargetMismatchMessage,
+  formatGoodsTargetSummary,
+  getGoodsTargetIds,
+  parseRevisionGoodsTarget,
+  resolveGoodsTarget,
+  type GoodsTarget,
+  type GoodsTargetLabelEntry,
+  type TargetLine,
+} from "@marketplace/db/src/discount-target";
+import {
+  buildTargetLines,
+  readTargetLabelsBatch,
+  readTargetLineFacts,
+  type TargetLineFact,
+  type TargetLineSource,
+} from "@/features/discounts/discount-target-repository";
 
 type Database = typeof db;
+
+export class MissingCatalogTargetFactError extends Error {
+  constructor(message = "Fakta katalog produk tidak tersedia.") {
+    super(message);
+    this.name = "MissingCatalogTargetFactError";
+  }
+}
 
 export interface PublicOfferCandidate {
   offerId: string;
@@ -50,11 +76,31 @@ export interface PublicOfferCandidate {
   minSubtotal: string;
   startAt: Date | null;
   endAt: Date | null;
+  /** Target barang dari revisi published (Fase 6). */
+  goodsTarget?: GoodsTarget;
+  /** Identitas baris checkout yang cocok (termasuk cabang pada multi-cabang). */
+  matchedLineKeys?: string[];
+  /** Daftar variantId yang cocok untuk single-branch pricing. */
+  eligibleVariantIds?: string[];
+  /** Subtotal barang target setelah Markdown. */
+  targetSubtotal?: string;
+}
+
+export interface SelectedOfferTargetDetail {
+  mode: "brands" | "products";
+  summaryLabel: string;
+  targetNames: string[];
 }
 
 export type SelectedOfferEvaluation =
   | { ok: true; candidate: PublicOfferCandidate }
-  | { ok: false; reason: OfferEligibilityReason; message: string };
+  | {
+      ok: false;
+      reason: OfferEligibilityReason;
+      message: string;
+      minimumShortfall?: string | null;
+      targetDetail?: SelectedOfferTargetDetail | null;
+    };
 
 export interface SelectedOfferInput {
   offerId: string;
@@ -64,6 +110,17 @@ export interface SelectedOfferInput {
   /** Konteks fulfillment; shipping hanya eligible untuk delivery berongkir. */
   fulfillmentMethod?: "pickup" | "delivery";
   shippingBeforeSubsidy?: string;
+  /** Fakta target baris checkout dari server (opsional bila targetLineSources diberikan). */
+  targetLines?: readonly TargetLine[];
+  /**
+   * Sumber baris ringan untuk lookup katalog lazy: query `product_variant`/`product`
+   * HANYA dijalankan bila Offer benar-benar memiliki target terbatas (`brands`/`products`).
+   */
+  targetLineSources?: readonly TargetLineSource[];
+  /** Loader fakta katalog batch yang di-cache oleh pemanggil (opsional). */
+  resolveTargetFacts?: () => Promise<ReadonlyMap<string, TargetLineFact>>;
+  /** Kunci baris `product` dengan `FOR SHARE` (ORDER BY id ASC) di transaksi reservasi. */
+  lockTargetProducts?: boolean;
   now?: Date;
   /** Default `public`; `manual` hanya untuk kode yang sudah resolve. */
   channel?: "public" | "manual";
@@ -118,6 +175,8 @@ export async function evaluateSelectedOffer(
       perClientLimit: discountOffers.perClientLimit,
       policyVersion: discountOffers.policyVersion,
       revisionId: discountOfferRevisions.id,
+      schemaVersion: discountOfferRevisions.schemaVersion,
+      goodsTarget: discountOfferRevisions.goodsTarget,
       name: discountOfferRevisions.name,
       minSubtotal: discountOfferRevisions.minSubtotal,
       startAt: discountOfferRevisions.startAt,
@@ -169,6 +228,32 @@ export async function evaluateSelectedOffer(
     .limit(1);
 
   const minSubtotal = moneyOrZero(row.minSubtotal);
+  const parsedTarget = parseRevisionGoodsTarget({
+    schemaVersion: row.schemaVersion,
+    goodsTarget: row.goodsTarget,
+  });
+  const goodsTarget = parsedTarget.valid ? parsedTarget.target : ALL_GOODS_TARGET;
+  const restricted = parsedTarget.valid && parsedTarget.target.mode !== "all";
+  let resolvedTargetLines: readonly TargetLine[] | undefined = input.targetLines;
+  if (restricted && resolvedTargetLines === undefined && input.targetLineSources && input.targetLineSources.length > 0) {
+    const facts = input.resolveTargetFacts
+      ? await input.resolveTargetFacts()
+      : await readTargetLineFacts(
+          database,
+          input.targetLineSources.map((line) => line.variantId),
+          { lockProducts: input.lockTargetProducts }
+        );
+    try {
+      resolvedTargetLines = buildTargetLines(input.targetLineSources, facts);
+    } catch {
+      throw new MissingCatalogTargetFactError();
+    }
+  }
+  const targetResult =
+    parsedTarget.valid && resolvedTargetLines !== undefined
+      ? resolveGoodsTarget(parsedTarget.target, resolvedTargetLines)
+      : null;
+
   // Payload mentah ke evaluator: kind/versi/precision tak didukung gagal di sana.
   const benefitPayload = benefitPayloadOf(row);
   const eligibility = evaluateOfferEligibility({
@@ -179,6 +264,9 @@ export async function evaluateSelectedOffer(
     subtotalAfterMarkdown: input.subtotalAfterMarkdown,
     fulfillmentMethod: input.fulfillmentMethod ?? "pickup",
     shippingBeforeSubsidy: input.shippingBeforeSubsidy ?? "0",
+    targetEvaluation: targetResult
+      ? { hasMatch: targetResult.hasMatch, targetSubtotal: targetResult.targetSubtotal }
+      : null,
     offer: {
       activationKind: row.activationKind,
       state: row.state,
@@ -191,6 +279,8 @@ export async function evaluateSelectedOffer(
       budgetAmount: row.budgetAmount === null ? null : moneyOrZero(row.budgetAmount),
       perClientLimit: row.perClientLimit,
       benefit: benefitPayload,
+      goodsTargetRestricted: restricted,
+      goodsTargetInvalid: !parsedTarget.valid,
       usage: {
         reservedCount: row.reservedCount,
         consumedCount: row.consumedCount,
@@ -202,7 +292,43 @@ export async function evaluateSelectedOffer(
   });
 
   if (!eligibility.eligible || !eligibility.benefitAmount) {
-    return ineligible(eligibility.reason ?? "BENEFIT_UNAVAILABLE");
+    const reason = eligibility.reason ?? "BENEFIT_UNAVAILABLE";
+    // Hanya Offer/kode aktif yang lolos pemeriksaan aktivasi/window boleh
+    // memberi detail target atau selisih minimum target (AC8: tidak bocor untuk kode tidak valid).
+    if (reason === "TARGET_NOT_MATCHED" && parsedTarget.valid && parsedTarget.target.mode !== "all") {
+      const ids = getGoodsTargetIds(parsedTarget.target);
+      const freshLabels = await readTargetLabelsBatch(database, {
+        brandIds: parsedTarget.target.mode === "brands" ? ids : [],
+        productIds: parsedTarget.target.mode === "products" ? ids : [],
+      });
+      const storedMap = new Map(parsedTarget.labels.map((entry) => [entry.id, entry.name] as const));
+      const labelEntries: GoodsTargetLabelEntry[] = ids.map((id) => ({
+        id,
+        name: freshLabels.get(id) ?? storedMap.get(id) ?? id,
+      }));
+      return {
+        ok: false,
+        reason,
+        message: describeTargetMismatchMessage(parsedTarget.target, labelEntries),
+        targetDetail: {
+          mode: parsedTarget.target.mode,
+          summaryLabel: formatGoodsTargetSummary(parsedTarget.target, labelEntries),
+          targetNames: labelEntries.map((entry) => entry.name),
+        },
+      };
+    }
+    if (reason === "MINIMUM_NOT_MET" && restricted && targetResult) {
+      const shortfall = computeMinimumShortfall(minSubtotal, targetResult.targetSubtotal);
+      return {
+        ok: false,
+        reason,
+        message: shortfall
+          ? `Tambah Rp${BigInt(shortfall).toLocaleString("id-ID")} lagi untuk produk yang memenuhi syarat.`
+          : describeOfferEligibilityReason(reason),
+        minimumShortfall: shortfall,
+      };
+    }
+    return ineligible(reason);
   }
   // Bentuk tervalidasi; sampai di sini eligibility sudah membuktikan payload sah.
   const benefit = benefitTermsOf(row);
@@ -222,6 +348,14 @@ export async function evaluateSelectedOffer(
       minSubtotal,
       startAt: row.startAt,
       endAt: row.endAt,
+      goodsTarget,
+      ...(restricted && targetResult
+        ? {
+            matchedLineKeys: [...targetResult.matchedLineKeys].sort(),
+            eligibleVariantIds: [...targetResult.matchedVariantIds].sort(),
+            targetSubtotal: targetResult.targetSubtotal,
+          }
+        : {}),
     },
   };
 }
@@ -242,6 +376,10 @@ export interface ResolveManualCodeInput {
   subtotalAfterMarkdown: string;
   fulfillmentMethod?: "pickup" | "delivery";
   shippingBeforeSubsidy?: string;
+  targetLines?: readonly TargetLine[];
+  targetLineSources?: readonly TargetLineSource[];
+  resolveTargetFacts?: () => Promise<ReadonlyMap<string, TargetLineFact>>;
+  lockTargetProducts?: boolean;
   now?: Date;
 }
 
@@ -274,6 +412,10 @@ export async function evaluateSelectedManualCode(
       subtotalAfterMarkdown: input.subtotalAfterMarkdown,
       fulfillmentMethod: input.fulfillmentMethod,
       shippingBeforeSubsidy: input.shippingBeforeSubsidy,
+      targetLines: input.targetLines,
+      targetLineSources: input.targetLineSources,
+      resolveTargetFacts: input.resolveTargetFacts,
+      lockTargetProducts: input.lockTargetProducts,
       now: input.now,
       channel: "manual",
       codeId: row.id,
@@ -294,6 +436,7 @@ export function mapOfferReasonToHttp(reason: OfferEligibilityReason): {
   switch (reason) {
     case "EMAIL_VERIFICATION_REQUIRED":
       return { status: 403, code: "EMAIL_VERIFICATION_REQUIRED" };
+    case "TARGET_NOT_MATCHED":
     case "MINIMUM_NOT_MET":
     case "FULFILLMENT_NOT_ELIGIBLE":
       return { status: 409, code: "PROMO_INELIGIBLE" };

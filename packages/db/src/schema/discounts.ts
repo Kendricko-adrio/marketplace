@@ -19,6 +19,7 @@ import { clients, users } from "./auth";
 import { orderItems, orders, orderGroups } from "./orders";
 import { checkoutAttempts } from "./checkout";
 import type { DiscountDraftConfiguration } from "../discount-draft";
+import type { RevisionGoodsTarget } from "../discount-target";
 
 // =========================================================
 // Discount administration — Offer identity, draft revisions, usage projection,
@@ -62,6 +63,9 @@ export const discountOfferRevisions = pgTable(
     // Snapshot parsial terpisah dari projection pricing published. NULL untuk
     // revision legacy sampai backfill/cutover editor terpadu selesai.
     draftConfiguration: jsonb("draft_configuration").$type<DiscountDraftConfiguration>(),
+    // Aturan target barang immutable untuk revisi published. NULL pada revisi
+    // legacy (schema_version = 1) atau draft yang belum diterbitkan.
+    goodsTarget: jsonb("goods_target").$type<RevisionGoodsTarget>(),
     // Terms may stay incomplete while the revision is an unpublished draft;
     // publication completeness is enforced when `published_at` is set.
     name: text("name"),
@@ -104,7 +108,11 @@ export const discountOfferRevisions = pgTable(
       .where(sql`${t.publishedAt} is null`),
     check(
       "discount_offer_revision_draft_configuration_shape",
-      sql`${t.draftConfiguration} is null or (jsonb_typeof(${t.draftConfiguration}) = 'object' and ${t.draftConfiguration}->'draftSchemaVersion' = '1'::jsonb and octet_length(${t.draftConfiguration}::text) <= 262144) is true`
+      sql`${t.draftConfiguration} is null or (jsonb_typeof(${t.draftConfiguration}) = 'object' and (${t.draftConfiguration}->'draftSchemaVersion' = '1'::jsonb or ${t.draftConfiguration}->'draftSchemaVersion' = '2'::jsonb) and octet_length(${t.draftConfiguration}::text) <= 262144) is true`
+    ),
+    check(
+      "discount_offer_revision_goods_target_shape",
+      sql`((${t.schemaVersion} = 1 and ${t.goodsTarget} is null) or (${t.goodsTarget} is not null and jsonb_typeof(${t.goodsTarget}) = 'object' and octet_length(${t.goodsTarget}::text) <= 262144 and ${t.goodsTarget}->'version' = '1'::jsonb and ((${t.schemaVersion} = 1 and ${t.goodsTarget}->>'mode' = 'all') or (${t.schemaVersion} = 2 and ${t.goodsTarget}->>'mode' = 'brands' and jsonb_typeof(${t.goodsTarget}->'brandIds') = 'array' and jsonb_array_length(${t.goodsTarget}->'brandIds') >= 1) or (${t.schemaVersion} = 2 and ${t.goodsTarget}->>'mode' = 'products' and jsonb_typeof(${t.goodsTarget}->'productIds') = 'array' and jsonb_array_length(${t.goodsTarget}->'productIds') >= 1)))) is true`
     ),
     check(
       "discount_offer_revision_no_positive",
@@ -116,7 +124,7 @@ export const discountOfferRevisions = pgTable(
     ),
     check(
       "discount_offer_revision_versions_supported",
-      sql`${t.schemaVersion} = 1 and ${t.engineVersion} = 1`
+      sql`${t.schemaVersion} in (1, 2) and ${t.engineVersion} = 1`
     ),
     check(
       "discount_offer_revision_name_shape",

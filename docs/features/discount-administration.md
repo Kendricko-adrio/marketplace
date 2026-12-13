@@ -8,11 +8,13 @@ redemption customer; pemakaian nyata (reserve/consume) dimiliki ticket 07/12.
 
 ## Editor terpadu (satu snapshot draft)
 
-Halaman Diskon memakai satu editor: identitas, potongan, minimum, jadwal,
-kuota/budget, batas per customer, dan perubahan kode disimpan sebagai **satu
-snapshot draft** pada kolom `discount_offer_revision.draft_configuration`
-(JSONB, `draftSchemaVersion: 1`, batas 256 KiB, parser strict di
-`packages/db/src/discount-draft.ts`). Tidak ada simpan per bagian.
+Halaman Diskon memakai satu editor: identitas, potongan, target produk (untuk
+potongan barang), minimum, jadwal, kuota/budget, batas per customer, dan
+perubahan kode disimpan sebagai **satu snapshot draft** pada kolom
+`discount_offer_revision.draft_configuration` (JSONB, `draftSchemaVersion: 2`,
+kompatibel membaca snapshot legacy `draftSchemaVersion: 1`, batas 256 KiB,
+parser strict di `packages/db/src/discount-draft.ts`). Tidak ada simpan per
+bagian.
 
 - **Daftar** memakai satu tabel (Nama diskon, Jenis, Potongan, Status, Sisa
   kuota, Sisa budget, Aksi) dengan filter **Semua jenis** dan **Semua status**.
@@ -83,7 +85,9 @@ Belum didukung (tidak diberi UI/publish path palsu):
 - Redemption/reservasi customer, usage per client, dan race-nya (ticket 07/12).
 - Subsidi ongkir (ticket 11) dan redemption/reservasi customer (ticket 07/12).
 - Kode manual/kupon (ticket 07/09).
-- Targeting, reward engine generik, refund, dan restore Offer arsip.
+- Targeting lanjutan di luar brand/produk induk (campuran brand + produk,
+  pengecualian produk dalam brand, target SKU/size/warna/kategori/cabang,
+  targeting ongkir), reward engine generik, refund, dan restore Offer arsip.
 
 ## 2. Gate kontrak domain
 
@@ -277,7 +281,8 @@ Response `Cache-Control: no-store`.
 |---|---|---|
 | `GET /api/admin/discounts` | `discounts:view` | `page`, `limit` (≤50), `state` |
 | `POST /api/admin/discounts` | `discounts:edit` | `{ requestKey, activationKind:'public' }` |
-| `GET /api/admin/discounts/{id}` | `discounts:view` | detail live+draft+benefit+usage |
+| `GET /api/admin/discounts/target-options` | `discounts:edit` | `kind=brands\|products`, `search`, `brandId` (khusus produk), `page`, `limit` (default 20, maks 100); label aman saja |
+| `GET /api/admin/discounts/{id}` | `discounts:view` | detail live+draft+benefit+usage+`targetLabels` |
 | `PUT /api/admin/discounts/{id}/draft` | `discounts:edit` | expected Offer+draft versions |
 | `POST /api/admin/discounts/{id}/review` | `discounts:edit` | read-only diff + fingerprint |
 | `POST /api/admin/discounts/{id}/publish` | `discounts:edit` | request key + versions + fingerprint |
@@ -406,17 +411,23 @@ revision → Offer sebelum user/role, dengan pointer dikosongkan lebih dulu.
 
 ## 9. Berkas terkait
 
-- `packages/db/src/schema/discounts.ts`, `packages/db/src/schema/index.ts`
+- `packages/db/src/schema/discounts.ts`, `packages/db/src/schema/index.ts`,
+  `packages/db/src/discount-target.ts`, `packages/db/src/discount-draft.ts`
 - `packages/db/drizzle/0038_empty_george_stacy.sql` (tabel benefit)
 - `packages/db/drizzle/0050_polite_lady_ursula.sql` (kolom `rate`/`cap_amount`,
   shape check percentage goods)
+- `packages/db/drizzle/0060_curved_lockheed.sql` (kolom `goods_target`,
+  CHECK `draftSchemaVersion` 1/2 dan `schema_version` 1/2)
 - `packages/db/src/seed-cleanup.ts`, `packages/db/src/seed.ts`
 - `apps/admin/src/lib/discounts-administration.ts` (domain + invariant)
 - `apps/admin/src/lib/discount-operations-read.ts` (usage/entry/history ops reads)
 - `apps/admin/src/lib/discount-usage-drift.ts` (targeted projection reconciliation)
 - `apps/admin/src/lib/discounts-http.ts` (envelope bersama)
+- `apps/admin/src/features/discounts/list-discount-targets-service.ts`,
+  `apps/admin/src/features/discounts/discount-targets-repository.ts` (picker target + lookup batch)
+- `apps/admin/src/app/api/admin/discounts/target-options/route.ts`
 - `apps/admin/src/app/api/admin/discounts/**`
-- `apps/admin/src/app/admin/discounts/**`
+- `apps/admin/src/app/admin/discounts/**` (termasuk `discount-target-picker.tsx`)
 - `apps/admin/src/components/AdminSidebar.tsx`
 - `apps/admin/src/lib/rbac/catalog.ts`, `seed-defaults.ts`, `grant-matrix.ts`
 - `e2e/admin/discounts-admin-mock.spec.ts`
@@ -546,3 +557,79 @@ ongkir net 10000, PPN 16500, total customer 176500, payable provider 160000;
 ongkir 12000 cap 20000 → subsidi 12000, ongkir net 0, total 166500, payable
 150000, sisa 8000 hangus. Migrasi `0051_numerous_sebastian_shaw.sql` hanya
 memperluas constraint kind/scope/shape benefit yang sudah ada.
+
+## Target produk berdasarkan brand atau produk (Fase 6)
+
+> **Verifikasi (2026-12-13):** AC1–AC12 **Verified** pada DB disposable
+> `marketplace_discounts_test_f6_t4x` (PostgreSQL 16.14, `db:push` + seed demo):
+> `verify:types:admin`/`store` lulus, unit+DB `2.830 passed / 39 skipped / 0 failed`
+> (`244` file lulus, `4` skip), mock E2E `33/33`, non-mock E2E `target-voucher.spec.ts`
+> `4/4`, dan review manual UX 9 screenshot (`360×800`, `768×1024`, `1280×800`).
+> Rincian bukti: [`.scratch/feedback-new/fase-6/ticket/verifikasi.md`](../../.scratch/feedback-new/fase-6/ticket/verifikasi.md).
+> **Catatan operasional:** DB development lokal tidak diubah dan rollout/deployment
+> dilakukan terpisah (tidak ada konfigurasi deployment baru).
+
+Voucher barang (`fixed_goods` dan `percentage_goods`, baik Coupon publik maupun
+Manual Promo Code) kini mendukung pembatasan target melalui satu kontrak domain
+`GoodsTarget` di `packages/db/src/discount-target.ts`:
+
+- **Mode tunggal per promo:** `all` (default untuk voucher lama dan draft baru),
+  `brands` (`brandIds[]`), atau `products` (`productIds[]`). Campuran brand +
+  produk, mode asing, ID tidak valid, atau target terbatas pada `shipping`
+  ditolak `400 INPUT_INVALID` / gagal validasi publish.
+- **Cakupan produk induk:** pilihan produk mencakup seluruh varian (ukuran dan
+  warna) termasuk varian baru; pencarian berdasarkan SKU memilih produk induk,
+  bukan pembatasan ke satu SKU. Mode brand mengevaluasi brand katalog terkini
+  untuk transaksi baru tanpa menghitung ulang order lama.
+- **Penyimpanan & fail-closed:**
+  - `discount_offer_revision.draft_configuration` mendukung `draftSchemaVersion: 2`
+    dengan field `goodsTarget` (batas 256 KiB tetap berlaku) dan membaca
+    `draftSchemaVersion: 1` secara kompatibel sebagai `{ mode: "all" }`. Script
+    `packages/db/src/backfill-discount-drafts.ts` tetap hanya memetakan input
+    legacy v1 (`goodsTarget: { mode: "all" }`), bukan promo bertarget.
+  - `discount_offer_revision.goods_target` (JSONB, migrasi
+    `packages/db/drizzle/0060_curved_lockheed.sql`) menyimpan snapshot target
+    immutable saat publish (`{ version: 1, mode, brandIds|productIds, labels }`)
+    dengan `schema_version = 2` untuk mode terbatas dan `schema_version = 1`
+    untuk `all`/legacy. `parseRevisionGoodsTarget` dan CHECK constraint DB
+    bersifat **fail-closed**: target kosong, rusak, field campuran, atau versi
+    tidak dikenal tidak pernah diperlakukan sebagai `all`.
+- **Picker server-side:** `GET /api/admin/discounts/target-options`
+  (`discounts:edit`) melayani `kind=brands` atau `kind=products` dengan
+  `search`, `brandId` (khusus produk), `page`, dan `limit` (default 20, maks
+  100). Pencarian SKU menggunakan `EXISTS` pada `product_variant` sehingga
+  produk multi-SKU tetap unik per produk induk dan mengembalikan `matchedSkus`,
+  tanpa mengekspos harga internal atau stok cabang.
+- **Editor, review, publish, histori, simulasi:**
+  - Tab **Pengaturan** (`discount-settings-section.tsx` +
+    `discount-target-picker.tsx`) menampilkan pilihan **Target produk** setelah
+    jenis potongan dan sebelum **Minimum belanja** (dengan hint minimum basis
+    barang target setelah harga coret lintas cabang). Pilihan bertahan lintas
+    pencarian, filter brand, dan halaman; Escape setara Batal; pergantian mode
+    atau pindah ke subsidi ongkir saat ada pilihan meminta konfirmasi **Ganti
+    target?**.
+  - Review (`review-discount-configuration-service.ts`) dan publish
+    (`publish-discount-configuration-service.ts`) memvalidasi keberadaan seluruh
+    ID target secara batch di transaksi publish, memasukkan canonical target ke
+    diff serta SHA-256 fingerprint, dan menyimpan label target untuk histori.
+  - Simulasi (`simulate-discount-configuration-service.ts`) untuk promo
+    bertarget mewajibkan ID varian katalog nyata (`readSimulationVariantFacts`),
+    menghitung basis minimum & potongan dari barang target saja, serta
+    mengembalikan `goodsTarget`, `targetSubtotal`, `minimumShortfall`, dan
+    `targetMatched` tanpa menulis state.
+
+### Urutan rollout aman dan larangan rollback
+
+Migrasi `0060_curved_lockheed.sql` menambah kolom `goods_target` dan memperluas
+CHECK constraint `schema_version in (1, 2)` serta `draftSchemaVersion in (1, 2)`:
+
+1. **Terapkan schema terlebih dahulu** pada database target sebelum mengaktifkan
+   aplikasi baru yang membaca `discount_offer_revision.goods_target`.
+2. **Deploy seluruh reader terlebih dahulu** (`apps/store` dan `apps/admin`)
+   agar setiap jalur discovery, preview, place-order, dan admin mengenali
+   `schema_version = 2` serta menolak data target rusak secara fail-closed.
+3. **Baru aktifkan penulisan dan publish voucher bertarget** setelah seluruh
+   reader berjalan pada versi yang mendukung target.
+4. **Jangan rollback ke reader lama** selama ada promo bertarget aktif
+   (`schema_version = 2`), karena reader lama tidak memeriksa `goods_target` dan
+   dapat salah memberikan diskon ke seluruh isi keranjang.

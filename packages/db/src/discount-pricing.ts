@@ -96,11 +96,21 @@ export type ParsedOfferBenefit =
 /** Input sama dengan baseline pricing, ditambah satu benefit yang sedang dievaluasi. */
 export interface EvaluatePricingInput extends BuildPricingSnapshotInput {
   benefit: OfferBenefitInput;
+  /**
+   * Opsional daftar `variantId` yang memenuhi syarat target promo goods (Fase 6).
+   * Bila disediakan, basis diskon dan alokasi hanya menyentuh baris tersebut;
+   * baris lain tetap masuk subtotal, PPN, dan total dengan `goodsDiscountAmount = "0"`.
+   * Tidak diizinkan pada benefit `shipping`.
+   */
+  eligibleVariantIds?: ReadonlySet<string> | readonly string[];
 }
 
 /** Nilai uang keluar dari evaluator selalu whole Rupiah exact (decimal string). */
 export function evaluatePricing(input: EvaluatePricingInput): PricingSnapshot {
   const benefit = parseOfferBenefit(input.benefit);
+  if (benefit.kind === "shipping" && input.eligibleVariantIds !== undefined) {
+    throw inputInvalid("eligibleVariantIds is not supported for shipping subsidy");
+  }
   const baseline = buildPricingSnapshot({
     fulfillmentMethod: input.fulfillmentMethod,
     ppnRatePercent: input.ppnRatePercent,
@@ -112,13 +122,26 @@ export function evaluatePricing(input: EvaluatePricingInput): PricingSnapshot {
     providerTax: input.providerTax,
   });
 
+  const eligibleSet =
+    input.eligibleVariantIds === undefined
+      ? null
+      : input.eligibleVariantIds instanceof Set
+        ? input.eligibleVariantIds
+        : new Set(input.eligibleVariantIds);
   const subtotal = BigInt(baseline.subtotal);
+  const eligibleSubtotal =
+    eligibleSet === null
+      ? subtotal
+      : baseline.lines.reduce(
+          (sum, line) => (eligibleSet.has(line.variantId) ? sum + BigInt(line.netLineAmount) : sum),
+          ZERO
+        );
   // Satu slot: kind shipping TIDAK memotong barang sama sekali. Nilai aktualnya
   // dihitung dari ongkir SEBELUM subsidi, bukan dari subtotal.
   const goodsDiscount = benefit.kind === "shipping"
     ? ZERO
-    : goodsBenefitAmount(benefit, subtotal);
-  const allocations = allocateGoodsDiscount(goodsDiscount, baseline.lines);
+    : goodsBenefitAmount(benefit, eligibleSubtotal);
+  const allocations = allocateGoodsDiscount(goodsDiscount, baseline.lines, eligibleSet);
   const lines = baseline.lines.map((line, index) => {
     const effectiveLineAmount = BigInt(line.netLineAmount);
     const goodsDiscountAmount = allocations[index];
@@ -230,8 +253,16 @@ function withProviderTaxAmounts(
 }
 
 /** Alokasi goods diskon proporsional effective whole-line, floor + sisa largest remainder. */
-function allocateGoodsDiscount(goodsDiscount: bigint, lines: readonly PricingSnapshotLine[]): bigint[] {
-  const bases = lines.map((line) => BigInt(line.netLineAmount));
+function allocateGoodsDiscount(
+  goodsDiscount: bigint,
+  lines: readonly PricingSnapshotLine[],
+  eligibleVariantIds: ReadonlySet<string> | null
+): bigint[] {
+  const bases = lines.map((line) =>
+    eligibleVariantIds === null || eligibleVariantIds.has(line.variantId)
+      ? BigInt(line.netLineAmount)
+      : ZERO
+  );
   const basisTotal = bases.reduce((sum, basis) => sum + basis, ZERO);
   const allocations = bases.map(() => ZERO);
   // Basis 0 (misal subtotal Rp0) tidak pernah menerima porsi; clip ke subtotal membuat

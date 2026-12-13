@@ -3,7 +3,12 @@ import { db, clients, branches, branchStocks, cartItems, carts, addresses, produ
   checkoutAttempts, checkoutRequests, discountRedemptions, jubelioSalesOperations, orderItems, orders, orderGroups, orderPaymentSessions } from "@/db";
 import { recordJubelioSalesIntent } from "@/lib/jubelio-sales-operations";
 import { findRedemptionForOrder, lockRedemptionOwners, releaseReservedRedemption } from "@/lib/discount-lifecycle";
-import { insertRedemptionReservation, lockAndEvaluateOfferReservation, writeOrderDiscountAllocations } from "@/lib/discount-reservation";
+import {
+  insertRedemptionReservation,
+  lockAndEvaluateOfferReservation,
+  RedemptionReviewChangedError,
+  writeOrderDiscountAllocations,
+} from "@/lib/discount-reservation";
 import { projectMarkdownPrice } from "@marketplace/db/src/markdown-pricing";
 import { validatePickupSlot } from "@/lib/pickup-validation";
 import { createModuleLogger } from "@/lib/logger";
@@ -235,6 +240,25 @@ export async function reserveCheckoutAttempt(
         const groupPricing = snap.group.pricingSnapshot;
         if (input.offerCandidate) {
           if (!groupPricing || groupPricing.pricingContractVersion !== 1) return reviewRequired();
+          const targetLineSources = snap.branches.flatMap((bSnap) => {
+            const bLines = bSnap.order.pricingSnapshot?.lines;
+            if (bLines && bLines.length > 0) {
+              return bLines.map((line) => ({
+                lineKey: `${bSnap.branchId}\u0000${line.variantId}`,
+                variantId: line.variantId,
+                effectiveLineAmount: (
+                  BigInt(line.effectiveUnitPrice) * BigInt(line.quantity)
+                ).toString(),
+              }));
+            }
+            return bSnap.items.map((item) => ({
+              lineKey: `${bSnap.branchId}\u0000${item.variantId}`,
+              variantId: item.variantId,
+              effectiveLineAmount: (
+                BigInt(Math.round(Number(item.price))) * BigInt(item.quantity)
+              ).toString(),
+            }));
+          });
           const decision = await lockAndEvaluateOfferReservation(tx, {
             clientId: input.clientId,
             verifiedEmail: client.emailVerified,
@@ -242,6 +266,7 @@ export async function reserveCheckoutAttempt(
             subtotalAfterMarkdown: groupPricing.subtotal,
             fulfillmentMethod: anyDelivery ? "delivery" : "pickup",
             shippingBeforeSubsidy: groupPricing.shippingBeforeSubsidy,
+            targetLineSources,
           });
           if (!decision.ok) return reviewRequired();
         } else if (
@@ -372,9 +397,24 @@ export async function reserveCheckoutAttempt(
       const pricing = input.snapshot.order.pricingSnapshot;
       if (input.offerCandidate) {
         if (!pricing || pricing.pricingContractVersion !== 1) return reviewRequired();
-        const decision = await lockAndEvaluateOfferReservation(tx, { clientId: input.clientId,
-          verifiedEmail: client.emailVerified, candidate: input.offerCandidate, subtotalAfterMarkdown: pricing.subtotal,
-          fulfillmentMethod: pricing.fulfillmentMethod, shippingBeforeSubsidy: pricing.shippingBeforeSubsidy });
+        const useBranchPrefix = Boolean(
+          input.offerCandidate.matchedLineKeys?.some((key) => key.includes("\u0000"))
+        );
+        const decision = await lockAndEvaluateOfferReservation(tx, {
+          clientId: input.clientId,
+          verifiedEmail: client.emailVerified,
+          candidate: input.offerCandidate,
+          subtotalAfterMarkdown: pricing.subtotal,
+          fulfillmentMethod: pricing.fulfillmentMethod,
+          shippingBeforeSubsidy: pricing.shippingBeforeSubsidy,
+          targetLineSources: pricing.lines.map((line) => ({
+            lineKey: useBranchPrefix ? `${input.branchId}\u0000${line.variantId}` : line.variantId,
+            variantId: line.variantId,
+            effectiveLineAmount: (
+              BigInt(line.effectiveUnitPrice) * BigInt(line.quantity)
+            ).toString(),
+          })),
+        });
         if (!decision.ok) return reviewRequired();
       } else if (pricing && (Number(pricing.goodsDiscount) > 0 || Number(pricing.shippingSubsidy) > 0)) return reviewRequired();
       const lines = [...input.snapshot.items].sort((a, b) => a.variantId.localeCompare(b.variantId));
@@ -457,6 +497,9 @@ export async function reserveCheckoutAttempt(
         if (existing.fingerprint !== input.fingerprint) throw new CheckoutAttemptReservationError("REQUEST_KEY_CONFLICT");
         return { attemptId: existing.id, created: false };
       }
+    }
+    if (error instanceof RedemptionReviewChangedError) {
+      throw new CheckoutAttemptReservationError("CHECKOUT_REVIEW_REQUIRED");
     }
     log.error("Checkout attempt reservation failed", new Error("Checkout attempt reservation unavailable"));
     if (error instanceof CheckoutAttemptReservationError) throw error;

@@ -299,4 +299,157 @@ describe("calculateMultiBranchPricing", () => {
       })
     ).toThrow(PricingContractError);
   });
+
+  it("lintas cabang bertarget: Jakarta Adidas 150.000 + Bandung Adidas 250.000 + Bandung Nike 100.000 (10%) → 15.000 / 25.000 / 0, net grup 460.000", () => {
+    const result = calculateMultiBranchPricing({
+      branches: [
+        {
+          branchId: "branch-jkt",
+          fulfillmentMethod: "pickup",
+          shippingBeforeSubsidy: "0",
+          lines: [
+            {
+              variantId: "var-adidas-jkt",
+              quantity: 1,
+              sourceUnitPrice: "150000",
+              effectiveUnitPrice: "150000",
+              markdownRevisionId: null,
+            },
+          ],
+        },
+        {
+          branchId: "branch-bdg",
+          fulfillmentMethod: "pickup",
+          shippingBeforeSubsidy: "0",
+          lines: [
+            {
+              variantId: "var-adidas-bdg",
+              quantity: 1,
+              sourceUnitPrice: "250000",
+              effectiveUnitPrice: "250000",
+              markdownRevisionId: null,
+            },
+            {
+              variantId: "var-nike-bdg",
+              quantity: 1,
+              sourceUnitPrice: "100000",
+              effectiveUnitPrice: "100000",
+              markdownRevisionId: null,
+            },
+          ],
+        },
+      ],
+      ppnRatePercent: "11",
+      providerTax: { taxId: -2, ratePercent: "11" },
+      offerBenefit: { kind: "percentage_goods", rate: "10", capAmount: null },
+      eligibleLineKeys: [
+        "branch-jkt\u0000var-adidas-jkt",
+        "branch-bdg\u0000var-adidas-bdg",
+      ],
+    });
+
+    expect(result.group.subtotal).toBe("500000");
+    expect(result.group.goodsDiscount).toBe("40000");
+    expect(result.group.netGoods).toBe("460000");
+
+    const jkt = result.branches.find((b) => b.branchId === "branch-jkt")!;
+    const bdg = result.branches.find((b) => b.branchId === "branch-bdg")!;
+
+    expect(jkt.snapshot.goodsDiscount).toBe("15000");
+    expect(jkt.snapshot.lines[0].goodsDiscountAmount).toBe("15000");
+    expect(jkt.snapshot.lines[0].netLineAmount).toBe("135000");
+
+    expect(bdg.snapshot.goodsDiscount).toBe("25000");
+    expect(
+      Object.fromEntries(bdg.snapshot.lines.map((l) => [l.variantId, l.goodsDiscountAmount]))
+    ).toEqual({
+      "var-adidas-bdg": "25000",
+      "var-nike-bdg": "0",
+    });
+    expect(
+      Object.fromEntries(bdg.snapshot.lines.map((l) => [l.variantId, l.netLineAmount]))
+    ).toEqual({
+      "var-adidas-bdg": "225000",
+      "var-nike-bdg": "100000",
+    });
+
+    const sumChildTotal = result.branches.reduce(
+      (sum, b) => sum + BigInt(b.snapshot.total),
+      BigInt(0)
+    );
+    expect(sumChildTotal.toString()).toBe(result.group.total);
+  });
+
+  it("cabang tanpa barang target menerima potongan 0 dan sisa nominal tidak berpindah ke non-target", () => {
+    const result = calculateMultiBranchPricing({
+      branches: [
+        {
+          branchId: "branch-target",
+          fulfillmentMethod: "pickup",
+          shippingBeforeSubsidy: "0",
+          lines: [
+            {
+              variantId: "var-adidas",
+              quantity: 1,
+              sourceUnitPrice: "60000",
+              effectiveUnitPrice: "60000",
+              markdownRevisionId: null,
+            },
+          ],
+        },
+        {
+          branchId: "branch-other",
+          fulfillmentMethod: "pickup",
+          shippingBeforeSubsidy: "0",
+          lines: [
+            {
+              variantId: "var-nike",
+              quantity: 1,
+              sourceUnitPrice: "200000",
+              effectiveUnitPrice: "200000",
+              markdownRevisionId: null,
+            },
+          ],
+        },
+      ],
+      ppnRatePercent: "11",
+      providerTax: null,
+      offerBenefit: { kind: "fixed_goods", amount: "100000" },
+      eligibleLineKeys: ["branch-target\u0000var-adidas"],
+    });
+
+    expect(result.group.goodsDiscount).toBe("60000");
+    expect(result.group.netGoods).toBe("200000");
+    expect(result.branches[0].snapshot.goodsDiscount).toBe("60000");
+    expect(result.branches[0].snapshot.netGoods).toBe("0");
+    expect(result.branches[1].snapshot.goodsDiscount).toBe("0");
+    expect(result.branches[1].snapshot.netGoods).toBe("200000");
+  });
+
+  it("menolak eligibleLineKeys pada subsidi ongkir", () => {
+    expect(() =>
+      calculateMultiBranchPricing({
+        branches: [
+          {
+            branchId: "branch-a",
+            fulfillmentMethod: "delivery",
+            shippingBeforeSubsidy: "20000",
+            lines: [
+              {
+                variantId: "var-1",
+                quantity: 1,
+                sourceUnitPrice: "100000",
+                effectiveUnitPrice: "100000",
+                markdownRevisionId: null,
+              },
+            ],
+          },
+        ],
+        ppnRatePercent: "11",
+        providerTax: null,
+        offerBenefit: { kind: "shipping", capAmount: "15000" },
+        eligibleLineKeys: ["branch-a\u0000var-1"],
+      })
+    ).toThrow(PricingContractError);
+  });
 });

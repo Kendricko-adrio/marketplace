@@ -1257,8 +1257,14 @@ export default function CheckoutPage() {
           });
         }
         if (String(result.code).startsWith("PROMO_")) void loadPromos(promoData?.page ?? 1);
-        return { kind: "error", message: result.code === "RATE_LIMITED"
-          ? "Terlalu banyak percobaan. Coba lagi beberapa saat lagi." : result.error || "Promo belum dapat diperiksa. Coba lagi." };
+        return {
+          kind: "error",
+          message:
+            result.code === "RATE_LIMITED"
+              ? "Terlalu banyak percobaan. Coba lagi beberapa saat lagi."
+              : result.error || "Promo belum dapat diperiksa. Coba lagi.",
+          targetDetail: result.data?.targetDetail ?? null,
+        };
       }
       const data = result.data as CheckoutPreviewData;
       if (commit && data.requiresIncreaseConfirmation && data.replacement) {
@@ -2821,7 +2827,8 @@ export default function CheckoutPage() {
                         : appliedPromo}
                       invalidated={promoInvalidation}
                       invalidationTotals={promoInvalidation?.previousTotal ? { before: Number(promoInvalidation.previousTotal), after: total } : null}
-                      disabled={submitting || promoPendingOfferId !== null}
+                      checking={promoPendingOfferId !== null || reviewing}
+                      disabled={submitting || promoPendingOfferId !== null || reviewing}
                       onOpen={() => changePromoOpen(true)}
                       onClear={() => void handleSelectOffer(null)}
                       onContinueWithout={() => void handleContinueWithoutPromo()}

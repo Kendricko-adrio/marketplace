@@ -20,6 +20,10 @@ export async function saveDiscountConfiguration(
       !Number.isInteger(input.expectedDraftVersion) || input.expectedDraftVersion < 1) {
       throw new DiscountAdministrationError(400, "INPUT_INVALID", "Request key dan versi diskon tidak valid");
     }
+    const rawDraftVersion =
+      typeof input.configuration === "object" && input.configuration !== null
+        ? (input.configuration as { draftSchemaVersion?: unknown }).draftSchemaVersion
+        : undefined;
     const parsed = parseDiscountDraftConfiguration(input.configuration);
     if (!parsed.success) {
       throw new DiscountAdministrationError(400, "INPUT_INVALID", "Periksa bagian yang ditandai", parsed.issues);
@@ -43,6 +47,17 @@ export async function saveDiscountConfiguration(
       }
       if (session.detail.version !== input.expectedOfferVersion || session.detail.draftVersion !== input.expectedDraftVersion) {
         throw new DiscountAdministrationError(409, "STALE_REVISION", "Diskon telah diubah pengguna lain. Muat versi terbaru sebelum melanjutkan.");
+      }
+      if (
+        rawDraftVersion === 1 &&
+        (session.detail.draftConfiguration.goodsTarget.mode !== "all" ||
+          session.liveConfiguration.goodsTarget.mode !== "all")
+      ) {
+        throw new DiscountAdministrationError(
+          409,
+          "TARGET_LEGACY_UNSUPPORTED",
+          "Konfigurasi versi lama tidak dapat menimpa promo bertarget brand atau produk"
+        );
       }
       if (session.detail.activationKind !== "manual_only" && (configuration.codeChanges.proposedCodes.length || configuration.codeChanges.states.length)) {
         throw new DiscountAdministrationError(400, "CODE_NOT_SUPPORTED", "Kupon publik tidak mempunyai kode promo");

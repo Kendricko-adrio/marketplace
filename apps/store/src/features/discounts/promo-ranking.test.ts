@@ -39,4 +39,43 @@ describe("rankAvailablePromos", () => {
     ]);
     expect(ranked[0]).not.toHaveProperty("benefit");
   });
+
+  it("ranks targeted promo using actual target-only benefit on mixed cart without leaking internal fields", () => {
+    const mixedBaseline = buildPricingSnapshot({
+      fulfillmentMethod: "pickup",
+      ppnRatePercent: "11",
+      lines: [
+        { variantId: "v-adidas", quantity: 1, sourceUnitPrice: "100000", effectiveUnitPrice: "100000" },
+        { variantId: "v-nike", quantity: 1, sourceUnitPrice: "200000", effectiveUnitPrice: "200000" },
+      ],
+    });
+    const targeted: AvailablePromoCandidate = {
+      ...candidate("adidas-20pct", "fixed_goods", "20000"),
+      benefitKind: "percentage_goods",
+      rate: "20",
+      capAmount: null,
+      benefit: { kind: "percentage_goods", paramsVersion: 1, rate: "20", capAmount: null },
+      eligibleLineKeys: ["v-adidas"],
+      goodsTarget: { mode: "brands", summaryLabel: "Khusus Adidas", targetNames: ["Adidas"] },
+    };
+    const general: AvailablePromoCandidate = {
+      ...candidate("all-10pct", "fixed_goods", "30000"),
+      benefitKind: "percentage_goods",
+      rate: "10",
+      capAmount: null,
+      benefit: { kind: "percentage_goods", paramsVersion: 1, rate: "10", capAmount: null },
+      goodsTarget: { mode: "all", summaryLabel: "Semua produk", targetNames: [] },
+    };
+    const ranked = rankAvailablePromos({ baseline: mixedBaseline, candidates: [targeted, general] });
+    expect(ranked.map((o) => o.offerId)).toEqual(["all-10pct", "adidas-20pct"]);
+    expect(ranked[0].recommended).toBe(true);
+    expect(ranked[1].benefitAmount).toBe("20000");
+    expect(ranked[1].goodsTarget).toEqual({
+      mode: "brands",
+      summaryLabel: "Khusus Adidas",
+      targetNames: ["Adidas"],
+    });
+    expect(ranked[1]).not.toHaveProperty("eligibleLineKeys");
+    expect(ranked[1]).not.toHaveProperty("benefit");
+  });
 });

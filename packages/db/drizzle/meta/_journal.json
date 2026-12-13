@@ -421,6 +421,13 @@
       "when": 1797154124279,
       "tag": "0059_reflective_captain_midlands",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1797171836560,
+      "tag": "0060_curved_lockheed",
+      "breakpoints": true
     }
   ]
 }

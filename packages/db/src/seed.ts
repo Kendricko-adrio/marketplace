@@ -3053,8 +3053,9 @@ Untuk pertanyaan terkait privasi, hubungi email **privacy@adfsport.id** dengan s
     // editor; gate rollout tetap 0.
     {
       const snapshot = (overrides: Record<string, unknown>) => ({
-        draftSchemaVersion: 1 as const, name: null, currency: "IDR" as const,
+        draftSchemaVersion: 2 as const, name: null, currency: "IDR" as const,
         minSubtotal: null, startAt: null, endAt: null, benefit: null,
+        goodsTarget: { mode: "all" as const },
         capacity: { quotaCount: null, budgetAmount: null, perClientLimit: null },
         codeChanges: { proposedCodes: [], states: [] }, ...overrides,
       });
@@ -3091,8 +3092,8 @@ Untuk pertanyaan terkait privasi, hubungi email **privacy@adfsport.id** dengan s
           await db.insert(schema.discountOfferRevisions).values({
             id: liveRevisionId, offerId, revisionNo: 1, name: fixture.name, currency: "IDR",
             minSubtotal: "0", startAt: null, endAt: null, schemaVersion: 1, engineVersion: 1,
-            draftVersion: 1, publishedAt: now, actorId: hqId, actorIdentity: hqId,
-            createdAt: now, updatedAt: now,
+            draftVersion: 1, publishedAt: now, goodsTarget: { version: 1, mode: "all" },
+            actorId: hqId, actorIdentity: hqId, createdAt: now, updatedAt: now,
           });
           await db.insert(schema.discountBenefits).values({
             id: generateId(), revisionId: liveRevisionId, kind: "fixed_goods", scope: "goods",
@@ -3122,6 +3123,92 @@ Untuk pertanyaan terkait privasi, hubungi email **privacy@adfsport.id** dengan s
           });
         }
         await db.insert(schema.discountOfferUsage).values({ offerId });
+      }
+    }
+
+    // Fixture voucher bertarget brand & produk (Fase 6): berdiri bersama promo
+    // legacy/umum tanpa mengubah data promo lama.
+    if (seedPlan.seedCatalogDependentFixtures) {
+      const [demoBrand] = await db
+        .select({ id: schema.brands.id, name: schema.brands.name })
+        .from(schema.brands)
+        .orderBy(asc(schema.brands.name), asc(schema.brands.id))
+        .limit(1);
+      const [demoProduct] = await db
+        .select({ id: schema.products.id, name: schema.products.name })
+        .from(schema.products)
+        .orderBy(asc(schema.products.name), asc(schema.products.id))
+        .limit(1);
+
+      if (demoBrand) {
+        const brandOfferId = generateId();
+        const brandRevId = generateId();
+        const now = new Date();
+        await db.insert(schema.discountOffers).values({
+          id: brandOfferId, key: generateId(), activationKind: "public", state: "draft",
+          currentRevisionId: null, version: 1, draftVersion: 1, quotaCount: null,
+          budgetAmount: null, perClientLimit: 1, policyVersion: 1,
+          actorId: hqId, actorIdentity: hqId, createdAt: now, updatedAt: now,
+        });
+        await db.insert(schema.discountOfferRevisions).values({
+          id: brandRevId, offerId: brandOfferId, revisionNo: 1,
+          name: `Promo Demo Khusus ${demoBrand.name}`, currency: "IDR",
+          minSubtotal: "100000", startAt: null, endAt: null,
+          schemaVersion: 2, engineVersion: 1, draftVersion: 1, publishedAt: now,
+          goodsTarget: {
+            version: 1,
+            mode: "brands",
+            brandIds: [demoBrand.id],
+            labels: [{ id: demoBrand.id, name: demoBrand.name }],
+          },
+          actorId: hqId, actorIdentity: hqId, createdAt: now, updatedAt: now,
+        });
+        await db.insert(schema.discountBenefits).values({
+          id: generateId(), revisionId: brandRevId, kind: "percentage_goods", scope: "goods",
+          rate: "10.000000", capAmount: "50000", paramsVersion: 1, createdAt: now,
+        });
+        await db.update(schema.discountOffers)
+          .set({ state: "enabled", currentRevisionId: brandRevId, quotaCount: 50, budgetAmount: "2000000" })
+          .where(eq(schema.discountOffers.id, brandOfferId));
+        await db.insert(schema.discountOfferUsage).values({ offerId: brandOfferId });
+      }
+
+      if (demoProduct) {
+        const productOfferId = generateId();
+        const productRevId = generateId();
+        const now = new Date();
+        await db.insert(schema.discountOffers).values({
+          id: productOfferId, key: generateId(), activationKind: "manual_only", state: "draft",
+          currentRevisionId: null, version: 1, draftVersion: 1, quotaCount: null,
+          budgetAmount: null, perClientLimit: 1, policyVersion: 1,
+          actorId: hqId, actorIdentity: hqId, createdAt: now, updatedAt: now,
+        });
+        await db.insert(schema.discountOfferRevisions).values({
+          id: productRevId, offerId: productOfferId, revisionNo: 1,
+          name: "Promo Demo Produk Pilihan", currency: "IDR",
+          minSubtotal: "0", startAt: null, endAt: null,
+          schemaVersion: 2, engineVersion: 1, draftVersion: 1, publishedAt: now,
+          goodsTarget: {
+            version: 1,
+            mode: "products",
+            productIds: [demoProduct.id],
+            labels: [{ id: demoProduct.id, name: demoProduct.name }],
+          },
+          actorId: hqId, actorIdentity: hqId, createdAt: now, updatedAt: now,
+        });
+        await db.insert(schema.discountBenefits).values({
+          id: generateId(), revisionId: productRevId, kind: "fixed_goods", scope: "goods",
+          fixedAmount: "30000", paramsVersion: 1, createdAt: now,
+        });
+        await db.update(schema.discountOffers)
+          .set({ state: "enabled", currentRevisionId: productRevId, quotaCount: 25, budgetAmount: "1000000" })
+          .where(eq(schema.discountOffers.id, productOfferId));
+        await db.insert(schema.discountCodes).values({
+          id: generateId(), offerId: productOfferId, activationKind: "manual_only",
+          canonicalCode: "PRODUKSPESIAL", state: "active", version: 1,
+          publishedAt: now, actorId: hqId, actorIdentity: hqId, createdAt: now, updatedAt: now,
+        });
+        await db.insert(schema.discountOfferUsage).values({ offerId: productOfferId });
       }
     }
 

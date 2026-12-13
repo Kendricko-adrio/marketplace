@@ -297,9 +297,18 @@ export function calculateMultiBranchPricing(input: {
   ppnRatePercent: string;
   providerTax: ValidatedProviderTax | null;
   offerBenefit: MultiBranchOfferBenefitInput | null;
+  /**
+   * Opsional daftar `${branchId}\u0000${variantId}` yang memenuhi syarat target
+   * promo barang (Fase 6). Bila disediakan, diskon dihitung dari subtotal target
+   * dan hanya dialokasikan ke baris tersebut; tidak diizinkan pada shipping.
+   */
+  eligibleLineKeys?: ReadonlySet<string> | readonly string[];
 }): MultiBranchPricingResult {
   if (!Array.isArray(input.branches) || input.branches.length === 0) {
     throw inputInvalid("branches must contain at least one branch");
+  }
+  if (input.offerBenefit?.kind === "shipping" && input.eligibleLineKeys !== undefined) {
+    throw inputInvalid("eligibleLineKeys is not supported for shipping subsidy");
   }
 
   const seenBranches = new Set<string>();
@@ -335,13 +344,15 @@ export function calculateMultiBranchPricing(input: {
     ZERO
   );
 
-  const { totalGoodsDiscount, totalShippingSubsidy } = computeOfferTotals(
-    input.offerBenefit,
-    groupSubtotal,
-    groupShippingBeforeSubsidy
-  );
+  const eligibleKeySet =
+    input.eligibleLineKeys === undefined
+      ? null
+      : input.eligibleLineKeys instanceof Set
+        ? input.eligibleLineKeys
+        : new Set(input.eligibleLineKeys);
 
-  // Alokasi diskon barang ke seluruh baris di seluruh cabang secara proporsional.
+  let eligibleGoodsSubtotal = ZERO;
+  // Alokasi diskon barang ke baris eligible di seluruh cabang secara proporsional.
   const flatLines: Array<{
     branchIndex: number;
     lineIndex: number;
@@ -350,14 +361,30 @@ export function calculateMultiBranchPricing(input: {
   }> = [];
   baselines.forEach((b, branchIndex) => {
     b.snapshot.lines.forEach((line, lineIndex) => {
+      const tieKey = `${b.branchId}\u0000${line.variantId}`;
+      const isEligible = eligibleKeySet === null || eligibleKeySet.has(tieKey);
+      const basis = isEligible ? BigInt(line.netLineAmount) : ZERO;
+      if (isEligible) {
+        eligibleGoodsSubtotal = boundMoney(
+          eligibleGoodsSubtotal + basis,
+          "group.eligibleGoodsSubtotal"
+        );
+      }
       flatLines.push({
         branchIndex,
         lineIndex,
-        basis: BigInt(line.netLineAmount),
-        tieKey: `${b.branchId}\u0000${line.variantId}`,
+        basis,
+        tieKey,
       });
     });
   });
+
+  const { totalGoodsDiscount, totalShippingSubsidy } = computeOfferTotals(
+    input.offerBenefit,
+    eligibleKeySet === null ? groupSubtotal : eligibleGoodsSubtotal,
+    groupShippingBeforeSubsidy
+  );
+
   const flatGoodsDiscounts = allocateProportionally(totalGoodsDiscount, flatLines);
   const branchLineDiscounts: bigint[][] = baselines.map((b) =>
     b.snapshot.lines.map(() => ZERO)

@@ -1,6 +1,7 @@
 "use client";
 
-import { Loader2, PlayCircle } from "lucide-react";
+import { Loader2, PlayCircle, Plus, Trash2 } from "lucide-react";
+import type { GoodsTarget } from "@marketplace/db/src/discount-target";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -20,6 +21,10 @@ export interface SimulationResult {
   offerId: string;
   draftRevisionId: string;
   draftVersion: number;
+  goodsTarget?: GoodsTarget;
+  targetSubtotal?: string;
+  minimumShortfall?: string | null;
+  targetMatched?: boolean;
   applied: boolean;
   eligible: boolean;
   minSubtotal: string;
@@ -44,10 +49,14 @@ export interface SimulationResult {
   notice: string;
 }
 
-export interface SimulationForm {
+export interface SimulationLineForm {
   variantId: string;
   unitPrice: string;
   quantity: string;
+}
+
+export interface SimulationForm {
+  lines: SimulationLineForm[];
   fulfillment: "pickup" | "delivery";
   shipping: string;
 }
@@ -65,6 +74,7 @@ function rupiah(value: string | null | undefined): string {
  */
 export function DiscountSimulationPanel(props: {
   form: SimulationForm;
+  goodsTarget?: GoodsTarget;
   onFormChange: (patch: Partial<SimulationForm>) => void;
   result: SimulationResult | null;
   stale: boolean;
@@ -74,7 +84,30 @@ export function DiscountSimulationPanel(props: {
   error: string | null;
   onRun: () => void;
 }) {
-  const { form, onFormChange, result, stale, dirty, busy, disabled, error } = props;
+  const { form, goodsTarget, onFormChange, result, stale, dirty, busy, disabled, error } = props;
+  const isTargeted = goodsTarget !== undefined && goodsTarget.mode !== "all";
+  const resultIsTargeted =
+    result?.goodsTarget !== undefined && result.goodsTarget.mode !== "all";
+
+  function updateLine(index: number, patch: Partial<SimulationLineForm>) {
+    const next = form.lines.map((line, i) => (i === index ? { ...line, ...patch } : line));
+    onFormChange({ lines: next });
+  }
+
+  function addLine() {
+    onFormChange({
+      lines: [
+        ...form.lines,
+        { variantId: "", unitPrice: "100000", quantity: "1" },
+      ],
+    });
+  }
+
+  function removeLine(index: number) {
+    if (form.lines.length <= 1) return;
+    onFormChange({ lines: form.lines.filter((_, i) => i !== index) });
+  }
+
   return (
     <Card>
       <CardHeader>
@@ -87,36 +120,84 @@ export function DiscountSimulationPanel(props: {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-          <div className="space-y-2">
-            <Label htmlFor="sim-variant">Variant ID</Label>
-            <Input
-              id="sim-variant"
-              value={form.variantId}
-              disabled={disabled}
-              onChange={(event) => onFormChange({ variantId: event.target.value })}
-            />
+        {isTargeted ? (
+          <p className="rounded-md border bg-muted/40 p-3 text-xs text-muted-foreground">
+            Promo ini memakai target produk/brand. Masukkan ID varian katalog yang valid
+            dan harga satuan setelah harga coret untuk menguji perhitungan target.
+          </p>
+        ) : null}
+
+        <div className="space-y-3">
+          {form.lines.map((line, index) => (
+            <div
+              key={index}
+              className="grid gap-3 rounded-md border p-3 sm:grid-cols-2 lg:grid-cols-4"
+            >
+              <div className="space-y-2 lg:col-span-2">
+                <Label htmlFor={index === 0 ? "sim-variant" : `sim-variant-${index}`}>
+                  Variant ID {index > 0 ? `#${index + 1}` : ""}
+                </Label>
+                <Input
+                  id={index === 0 ? "sim-variant" : `sim-variant-${index}`}
+                  value={line.variantId}
+                  disabled={disabled}
+                  placeholder={isTargeted ? "ID varian katalog" : "sim-1"}
+                  onChange={(event) => updateLine(index, { variantId: event.target.value })}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor={index === 0 ? "sim-price" : `sim-price-${index}`}>
+                  Harga satuan (Rp)
+                </Label>
+                <Input
+                  id={index === 0 ? "sim-price" : `sim-price-${index}`}
+                  inputMode="numeric"
+                  value={line.unitPrice}
+                  disabled={disabled}
+                  onChange={(event) => updateLine(index, { unitPrice: event.target.value })}
+                />
+              </div>
+              <div className="flex items-end gap-2">
+                <div className="min-w-0 flex-1 space-y-2">
+                  <Label htmlFor={index === 0 ? "sim-qty" : `sim-qty-${index}`}>Jumlah</Label>
+                  <Input
+                    id={index === 0 ? "sim-qty" : `sim-qty-${index}`}
+                    inputMode="numeric"
+                    value={line.quantity}
+                    disabled={disabled}
+                    onChange={(event) => updateLine(index, { quantity: event.target.value })}
+                  />
+                </div>
+                {form.lines.length > 1 ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    disabled={disabled}
+                    aria-label={`Hapus baris simulasi ${index + 1}`}
+                    onClick={() => removeLine(index)}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          ))}
+          <div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={disabled || form.lines.length >= 20}
+              onClick={addLine}
+            >
+              <Plus className="mr-1.5 h-3.5 w-3.5" />
+              Tambah baris barang
+            </Button>
           </div>
-          <div className="space-y-2">
-            <Label htmlFor="sim-price">Harga satuan (Rp)</Label>
-            <Input
-              id="sim-price"
-              inputMode="numeric"
-              value={form.unitPrice}
-              disabled={disabled}
-              onChange={(event) => onFormChange({ unitPrice: event.target.value })}
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="sim-qty">Jumlah</Label>
-            <Input
-              id="sim-qty"
-              inputMode="numeric"
-              value={form.quantity}
-              disabled={disabled}
-              onChange={(event) => onFormChange({ quantity: event.target.value })}
-            />
-          </div>
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-2">
             <Label htmlFor="sim-fulfillment">Pengiriman</Label>
             <Select
@@ -185,11 +266,24 @@ export function DiscountSimulationPanel(props: {
               <p className="font-medium">
                 {result.applied
                   ? "Potongan diterapkan"
-                  : "Potongan tidak diterapkan (minimum belum terpenuhi atau nilai potongan 0)"}
+                  : resultIsTargeted && result.targetMatched === false
+                    ? "Potongan tidak diterapkan (tidak ada barang yang cocok dengan target)"
+                    : result.minimumShortfall
+                      ? `Potongan tidak diterapkan (kurang ${rupiah(result.minimumShortfall)} untuk produk yang memenuhi syarat)`
+                      : "Potongan tidak diterapkan (minimum belum terpenuhi atau nilai potongan 0)"}
               </p>
               <dl className="mt-3 grid gap-2 sm:grid-cols-2">
                 {[
-                  ["Subtotal", rupiah(result.breakdown.subtotal)],
+                  [
+                    resultIsTargeted ? "Subtotal semua barang" : "Subtotal",
+                    rupiah(result.breakdown.subtotal),
+                  ],
+                  ...(resultIsTargeted
+                    ? [["Subtotal target", rupiah(result.targetSubtotal ?? "0")]]
+                    : []),
+                  ...(result.minimumShortfall
+                    ? [["Kekurangan minimum", rupiah(result.minimumShortfall)]]
+                    : []),
                   ["Diskon barang", rupiah(result.breakdown.goodsDiscount)],
                   ["Subtotal setelah diskon", rupiah(result.breakdown.netGoods)],
                   ["Ongkir sebelum subsidi", rupiah(result.breakdown.shippingBeforeSubsidy)],

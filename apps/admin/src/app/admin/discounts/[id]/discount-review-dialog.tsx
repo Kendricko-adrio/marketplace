@@ -29,6 +29,7 @@ export interface ReviewResult {
   changes: ReviewChange[];
   issues: { path: string; message: string }[];
   warnings: string[];
+  targetLabels?: Record<string, string>;
 }
 
 const PATH_LABEL: Record<string, string> = {
@@ -37,6 +38,7 @@ const PATH_LABEL: Record<string, string> = {
   startAt: "Mulai",
   endAt: "Berakhir",
   benefit: "Potongan",
+  goodsTarget: "Target produk",
   capacity: "Batas penggunaan",
   codeChanges: "Kode promo",
 };
@@ -74,9 +76,40 @@ function describeBenefit(value: unknown): string {
   return "—";
 }
 
-function describeValue(path: string, value: unknown): string {
+function describeGoodsTarget(
+  value: unknown,
+  targetLabels: Record<string, string>
+): { summary: string; names: string[] } {
+  if (!value || typeof value !== "object") return { summary: "Semua produk", names: [] };
+  const target = value as { mode?: string; brandIds?: string[]; productIds?: string[] };
+  if (target.mode === "all") return { summary: "Semua produk", names: [] };
+  if (target.mode === "brands") {
+    const ids = Array.isArray(target.brandIds) ? target.brandIds : [];
+    const names = ids.map((id) => targetLabels[id] ?? id);
+    return {
+      summary: ids.length === 0 ? "Brand tertentu (belum dipilih)" : `Brand tertentu (${ids.length} brand)`,
+      names,
+    };
+  }
+  if (target.mode === "products") {
+    const ids = Array.isArray(target.productIds) ? target.productIds : [];
+    const names = ids.map((id) => targetLabels[id] ?? id);
+    return {
+      summary: ids.length === 0 ? "Produk tertentu (belum dipilih)" : `Produk tertentu (${ids.length} produk)`,
+      names,
+    };
+  }
+  return { summary: "—", names: [] };
+}
+
+function describeValue(
+  path: string,
+  value: unknown,
+  targetLabels: Record<string, string> = {}
+): string {
   if (value === null || value === undefined || value === "") return "—";
   if (path === "benefit") return describeBenefit(value);
+  if (path === "goodsTarget") return describeGoodsTarget(value, targetLabels).summary;
   if (path === "startAt" || path === "endAt") return formatInstant(value);
   if (path === "minSubtotal") return formatMoney(value) ?? "—";
   if (path === "capacity") {
@@ -176,12 +209,33 @@ export function DiscountReviewDialog(props: {
 
             {props.firstPublish ? (
               <dl className="space-y-2">
-                {review.changes.map((change) => (
-                  <div key={change.path} className="flex flex-wrap justify-between gap-2 border-b pb-2 last:border-b-0">
-                    <dt className="text-muted-foreground">{PATH_LABEL[change.path] ?? change.path}</dt>
-                    <dd className="text-right">{describeValue(change.path, change.after)}</dd>
-                  </div>
-                ))}
+                {review.changes.map((change) => {
+                  const labels = review.targetLabels ?? {};
+                  const targetInfo =
+                    change.path === "goodsTarget"
+                      ? describeGoodsTarget(change.after, labels)
+                      : null;
+                  return (
+                    <div key={change.path} className="space-y-1 border-b pb-2 last:border-b-0">
+                      <div className="flex flex-wrap justify-between gap-2">
+                        <dt className="text-muted-foreground">{PATH_LABEL[change.path] ?? change.path}</dt>
+                        <dd className="text-right">{describeValue(change.path, change.after, labels)}</dd>
+                      </div>
+                      {targetInfo && targetInfo.names.length > 0 ? (
+                        <details className="text-xs text-muted-foreground">
+                          <summary className="cursor-pointer font-medium text-foreground">
+                            Lihat daftar target ({targetInfo.names.length})
+                          </summary>
+                          <ul className="mt-1 max-h-40 list-disc space-y-0.5 overflow-y-auto pl-5">
+                            {targetInfo.names.map((name) => (
+                              <li key={name}>{name}</li>
+                            ))}
+                          </ul>
+                        </details>
+                      ) : null}
+                    </div>
+                  );
+                })}
               </dl>
             ) : review.changes.length === 0 ? (
               <p className="text-muted-foreground">
@@ -189,15 +243,52 @@ export function DiscountReviewDialog(props: {
               </p>
             ) : (
               <div className="space-y-3">
-                {review.changes.map((change) => (
-                  <div key={change.path} className="rounded-md border p-3">
-                    <p className="font-medium">{PATH_LABEL[change.path] ?? change.path}</p>
-                    <p className="mt-1 text-muted-foreground">
-                      Saat ini: {describeValue(change.path, change.before)}
-                    </p>
-                    <p>Setelah publish: {describeValue(change.path, change.after)}</p>
-                  </div>
-                ))}
+                {review.changes.map((change) => {
+                  const labels = review.targetLabels ?? {};
+                  const afterTarget =
+                    change.path === "goodsTarget"
+                      ? describeGoodsTarget(change.after, labels)
+                      : null;
+                  const beforeTarget =
+                    change.path === "goodsTarget"
+                      ? describeGoodsTarget(change.before, labels)
+                      : null;
+                  return (
+                    <div key={change.path} className="rounded-md border p-3">
+                      <p className="font-medium">{PATH_LABEL[change.path] ?? change.path}</p>
+                      <p className="mt-1 text-muted-foreground">
+                        Saat ini: {describeValue(change.path, change.before, labels)}
+                      </p>
+                      {beforeTarget && beforeTarget.names.length > 0 ? (
+                        <details className="mt-1 text-xs text-muted-foreground">
+                          <summary className="cursor-pointer">
+                            Target saat ini ({beforeTarget.names.length})
+                          </summary>
+                          <ul className="mt-1 max-h-32 list-disc space-y-0.5 overflow-y-auto pl-5">
+                            {beforeTarget.names.map((name) => (
+                              <li key={name}>{name}</li>
+                            ))}
+                          </ul>
+                        </details>
+                      ) : null}
+                      <p className="mt-1">
+                        Setelah publish: {describeValue(change.path, change.after, labels)}
+                      </p>
+                      {afterTarget && afterTarget.names.length > 0 ? (
+                        <details className="mt-1 text-xs text-muted-foreground">
+                          <summary className="cursor-pointer font-medium text-foreground">
+                            Lihat daftar target ({afterTarget.names.length})
+                          </summary>
+                          <ul className="mt-1 max-h-40 list-disc space-y-0.5 overflow-y-auto pl-5">
+                            {afterTarget.names.map((name) => (
+                              <li key={name}>{name}</li>
+                            ))}
+                          </ul>
+                        </details>
+                      ) : null}
+                    </div>
+                  );
+                })}
               </div>
             )}
 

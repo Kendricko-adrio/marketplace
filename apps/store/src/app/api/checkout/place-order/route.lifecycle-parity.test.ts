@@ -5,13 +5,14 @@ import { buildCheckoutReviewContextFingerprint, createCheckoutReviewToken } from
 import { RedemptionReviewChangedError } from "@/lib/discount-reservation";
 import { DeliveryQuoteDataError } from "@/lib/delivery-quote-data";
 import { QuoteDeliveryError } from "@/lib/delivery-quote";
+import { CheckoutAttemptReservationError } from "@/features/checkout/checkout-attempt";
 
 // Boundary POST; doubles hanya pada persistence/provider existing. Tidak mock
 // modul baru hasil ekstraksi. Nilai response/provider diassert dengan literal.
 const state = vi.hoisted(() => ({
   contract: 0, sales: "confirmed", paymentFails: false, persistFails: false,
   quoteError: null as unknown, missingService: false,
-  acceptedReplay: false, attemptReplay: false, conflict: false, paused: false, liveReads: [] as string[],
+  acceptedReplay: false, attemptReplay: false, conflict: false, attemptReplayConflict: false, paused: false, liveReads: [] as string[],
   txError: null as unknown, txCount: 0,
   events: [] as string[], writes: [] as { table: string; values: Record<string, unknown> }[],
   creates: [] as unknown[], payments: [] as unknown[], attemptInputs: [] as unknown[],
@@ -109,7 +110,12 @@ vi.mock("@/lib/checkout-request", async (original) => ({
   },
 }));
 vi.mock("@/features/checkout/place-order-service", () => ({
-  replayCheckoutAttempt: async () => state.attemptReplay ? { version: 2, attemptId: "retained-attempt", state: "promoted", orderId: "retained", redirectUrl: "https://payment.invalid", replayed: true } : null,
+  replayCheckoutAttempt: async () => {
+    if (state.attemptReplayConflict) {
+      throw new CheckoutAttemptReservationError("REQUEST_KEY_CONFLICT");
+    }
+    return state.attemptReplay ? { version: 2, attemptId: "retained-attempt", state: "promoted", orderId: "retained", redirectUrl: "https://payment.invalid", replayed: true } : null;
+  },
   placeCheckout: async (input: unknown) => {
     state.attemptInputs.push(input);
     return { version: 2, attemptId: "attempt", state: "promoted", orderId: "order", redirectUrl: "https://payment.invalid", replayed: false };
@@ -154,7 +160,7 @@ const pickup = { phone: "081234567890", email: "test@example.invalid", pickupDat
 beforeEach(() => {
   state.contract = 0; state.sales = "confirmed"; state.paymentFails = false; state.persistFails = false;
   state.quoteError = null; state.missingService = false;
-  state.acceptedReplay = false; state.attemptReplay = false; state.conflict = false; state.paused = false; state.liveReads = [];
+  state.acceptedReplay = false; state.attemptReplay = false; state.conflict = false; state.attemptReplayConflict = false; state.paused = false; state.liveReads = [];
   state.txError = null; state.txCount = 0; state.events = []; state.writes = []; state.creates = []; state.payments = []; state.attemptInputs = [];
   vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-10-01T00:00:00Z"));
   let id = 0;
@@ -215,8 +221,9 @@ describe("place-order legacy and attempt orchestration parity", () => {
     expect(state.events).toEqual([]);
     expect(state.payments).toEqual([]);
   });
-  it("keeps request-key conflict ahead of all live checks", async () => {
-    state.conflict = true;
+  it.each(["accepted", "attempt"])("keeps %s request-key conflict ahead of all live checks", async (kind) => {
+    state.conflict = kind === "accepted";
+    state.attemptReplayConflict = kind === "attempt";
     const response = await submit(reviewedPickup());
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ success: false, code: "REQUEST_KEY_CONFLICT", error: "Sesi checkout ini sudah berubah. Silakan periksa kembali pesanan Anda." });

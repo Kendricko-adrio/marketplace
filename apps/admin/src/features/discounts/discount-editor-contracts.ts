@@ -10,6 +10,8 @@ export interface DiscountEditorVersions {
 export interface DiscountEditorDetail extends DiscountOfferDetailDto {
   draftConfiguration: DiscountDraftConfiguration;
   configurationSource: "draft" | "live" | "empty";
+  /** Peta ID target -> label nama aman (resolved batch dari katalog / snapshot revisi). */
+  targetLabels: Record<string, string>;
 }
 
 export interface DiscountConfigurationChangeSet {
@@ -29,6 +31,7 @@ export interface DiscountReview {
   changes: DiscountConfigurationChangeSet[];
   issues: import("@marketplace/db/src/discount-draft").DiscountDraftIssue[];
   warnings: string[];
+  targetLabels: Record<string, string>;
 }
 
 export interface PublishDiscountConfigurationInput {
@@ -50,5 +53,5 @@ export interface SaveDiscountConfigurationInput {
   requestKey: string;
   expectedOfferVersion: number;
   expectedDraftVersion: number;
-  configuration: DiscountDraftConfiguration;
+  configuration: DiscountDraftConfiguration | Record<string, unknown>;
 }

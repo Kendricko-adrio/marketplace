@@ -27,6 +27,7 @@ export const OFFER_ELIGIBILITY_REASONS = [
   "INPUT_INVALID",
   "OFFER_UNAVAILABLE",
   "WINDOW_CLOSED",
+  "TARGET_NOT_MATCHED",
   "MINIMUM_NOT_MET",
   "EMAIL_VERIFICATION_REQUIRED",
   "BENEFIT_UNAVAILABLE",
@@ -77,6 +78,14 @@ export interface OfferEligibilityInput {
   channel?: "public" | "manual";
   /** Khusus channel manual: literal canonical resolve ke Offer ini & aktif. */
   manualCodeAccepted?: boolean;
+  /**
+   * Hasil evaluasi target barang server (Fase 6). Wajib diisi bila
+   * `offer.goodsTargetRestricted === true`; bila absen, evaluator fail-closed.
+   */
+  targetEvaluation?: {
+    hasMatch: boolean;
+    targetSubtotal: string | number;
+  } | null;
   offer: {
     activationKind: string;
     state: string;
@@ -89,6 +98,10 @@ export interface OfferEligibilityInput {
     budgetAmount: string | number | null;
     perClientLimit: number;
     benefit: OfferEligibilityBenefit | null;
+    /** True bila revisi memiliki target brand/produk terbatas. */
+    goodsTargetRestricted?: boolean;
+    /** True bila data target revisi korup/versi tidak dikenal (fail-closed). */
+    goodsTargetInvalid?: boolean;
     usage: OfferEligibilityUsage;
     /** Null = belum pernah memakai Offer ini (nol). */
     clientUsage: OfferEligibilityUsage | null;
@@ -118,6 +131,8 @@ export function describeOfferEligibilityReason(
       return "Promo ini sedang tidak tersedia.";
     case "WINDOW_CLOSED":
       return "Promo ini di luar periode berlaku.";
+    case "TARGET_NOT_MATCHED":
+      return "Promo ini tidak berlaku untuk produk yang dipilih.";
     case "MINIMUM_NOT_MET":
       return "Minimum belanja untuk promo ini belum terpenuhi.";
     case "EMAIL_VERIFICATION_REQUIRED":
@@ -178,8 +193,33 @@ export function evaluateOfferEligibility(
     return ineligible("WINDOW_CLOSED");
   }
 
-  // 3. Minimum belanja memakai subtotal SETELAH Markdown, sebelum kupon/pajak.
-  if (subtotal < minSubtotal) return ineligible("MINIMUM_NOT_MET");
+  // 2b. Target barang terbatas (Fase 6): target korup, restricted tanpa fakta
+  // target server, atau kombinasi shipping + target terbatas selalu fail-closed.
+  if (input.offer.goodsTargetInvalid === true) {
+    return ineligible("BENEFIT_UNAVAILABLE");
+  }
+  const restrictedTarget = input.offer.goodsTargetRestricted === true;
+  if (restrictedTarget && input.offer.benefit?.kind === "shipping") {
+    return ineligible("BENEFIT_UNAVAILABLE");
+  }
+  let goodsBasisSubtotal = subtotal;
+  if (restrictedTarget) {
+    if (!input.targetEvaluation) {
+      return ineligible("BENEFIT_UNAVAILABLE");
+    }
+    if (input.targetEvaluation.hasMatch !== true) {
+      return ineligible("TARGET_NOT_MATCHED");
+    }
+    const targetSubtotal = parseMoney(input.targetEvaluation.targetSubtotal);
+    if (targetSubtotal === null) return ineligible("INPUT_INVALID");
+    goodsBasisSubtotal = targetSubtotal;
+  }
+
+  // 3. Minimum belanja memakai subtotal target (untuk promo barang terbatas)
+  // atau subtotal seluruh keranjang setelah Markdown (untuk semua produk/ongkir).
+  const minCheckSubtotal =
+    input.offer.benefit?.kind === "shipping" ? subtotal : goodsBasisSubtotal;
+  if (minCheckSubtotal < minSubtotal) return ineligible("MINIMUM_NOT_MET");
 
   // 4. Verified email akun wajib untuk Offer; contactEmail order bukan pengganti.
   if (input.verifiedEmail !== true) return ineligible("EMAIL_VERIFICATION_REQUIRED");
@@ -229,7 +269,7 @@ export function evaluateOfferEligibility(
       return ineligible("BENEFIT_UNAVAILABLE");
     }
   } else {
-    benefitAmount = goodsBenefitAmount(parsedBenefit, subtotal);
+    benefitAmount = goodsBenefitAmount(parsedBenefit, goodsBasisSubtotal);
   }
   if (benefitAmount <= ZERO) return ineligible("BENEFIT_UNAVAILABLE");
 
@@ -293,6 +333,20 @@ function usageOf(usage: OfferEligibilityUsage): UsageTotals | null {
   const amount = reserved + consumed;
   if (amount > MAX_MONEY) return null;
   return { count, amount };
+}
+
+/**
+ * Menghitung kekurangan minimum belanja secara exact (minSubtotal - relevantSubtotal).
+ * Mengembalikan null bila sudah terpenuhi atau input tidak valid.
+ */
+export function computeMinimumShortfall(
+  minSubtotal: string | number,
+  relevantSubtotal: string | number
+): string | null {
+  const min = parseMoney(minSubtotal);
+  const current = parseMoney(relevantSubtotal);
+  if (min === null || current === null || current >= min) return null;
+  return (min - current).toString();
 }
 
 /**

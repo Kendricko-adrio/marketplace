@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  computeMinimumShortfall,
   describeOfferEligibilityReason,
   evaluateOfferEligibility,
   parseMoney,
@@ -446,5 +447,118 @@ describe("evaluateOfferEligibility — subsidi ongkir", () => {
         })
       ).eligible
     ).toBe(true);
+  });
+});
+
+// =========================================================
+// Fase 6 — target barang pada evaluateOfferEligibility
+// =========================================================
+describe("evaluateOfferEligibility — target barang terbatas (Fase 6)", () => {
+  it("keranjang campur Adidas 200k + Nike 300k dengan min 400k gagal MINIMUM_NOT_MET dan kekurangan 200k", () => {
+    const result = evaluateOfferEligibility(
+      input({
+        subtotalAfterMarkdown: "500000",
+        targetEvaluation: { hasMatch: true, targetSubtotal: "200000" },
+        offer: baseOffer({
+          goodsTargetRestricted: true,
+          minSubtotal: "400000",
+          benefit: { kind: "percentage_goods", paramsVersion: 1, rate: "10", capAmount: null },
+        }),
+      })
+    );
+
+    expect(result).toEqual({
+      eligible: false,
+      reason: "MINIMUM_NOT_MET",
+      benefitAmount: null,
+    });
+    expect(computeMinimumShortfall("400000", "200000")).toBe("200000");
+  });
+
+  it("lintas cabang target 400k (150k + 250k) + non-target 100k dengan min 400k & 10% menghasilkan benefit 40000", () => {
+    const result = evaluateOfferEligibility(
+      input({
+        subtotalAfterMarkdown: "500000",
+        targetEvaluation: { hasMatch: true, targetSubtotal: "400000" },
+        offer: baseOffer({
+          goodsTargetRestricted: true,
+          minSubtotal: "400000",
+          benefit: { kind: "percentage_goods", paramsVersion: 1, rate: "10", capAmount: null },
+        }),
+      })
+    );
+
+    expect(result).toEqual({
+      eligible: true,
+      reason: null,
+      benefitAmount: "40000",
+    });
+    expect(computeMinimumShortfall("400000", "400000")).toBeNull();
+  });
+
+  it("tidak ada barang cocok meski minimum 0 ditolak TARGET_NOT_MATCHED", () => {
+    const result = evaluateOfferEligibility(
+      input({
+        subtotalAfterMarkdown: "300000",
+        targetEvaluation: { hasMatch: false, targetSubtotal: "0" },
+        offer: baseOffer({
+          goodsTargetRestricted: true,
+          minSubtotal: "0",
+          benefit: { kind: "fixed_goods", paramsVersion: 1, fixedAmount: "25000" },
+        }),
+      })
+    );
+
+    expect(result).toEqual({
+      eligible: false,
+      reason: "TARGET_NOT_MATCHED",
+      benefitAmount: null,
+    });
+  });
+
+  it("nominal fixed melebihi target di-clip ke subtotal target, bukan subtotal seluruh keranjang", () => {
+    const result = evaluateOfferEligibility(
+      input({
+        subtotalAfterMarkdown: "260000",
+        targetEvaluation: { hasMatch: true, targetSubtotal: "60000" },
+        offer: baseOffer({
+          goodsTargetRestricted: true,
+          minSubtotal: "0",
+          benefit: { kind: "fixed_goods", paramsVersion: 1, fixedAmount: "100000" },
+        }),
+      })
+    );
+
+    expect(result).toEqual({
+      eligible: true,
+      reason: null,
+      benefitAmount: "60000",
+    });
+  });
+
+  it("fail-closed jika target rusak, targetEvaluation absen pada promo terbatas, atau shipping bertarget", () => {
+    expect(
+      reasonOf({
+        offer: baseOffer({ goodsTargetInvalid: true }),
+      })
+    ).toBe("BENEFIT_UNAVAILABLE");
+
+    expect(
+      reasonOf({
+        offer: baseOffer({ goodsTargetRestricted: true }),
+      })
+    ).toBe("BENEFIT_UNAVAILABLE");
+
+    expect(
+      reasonOf({
+        fulfillmentMethod: "delivery",
+        shippingBeforeSubsidy: "30000",
+        targetEvaluation: { hasMatch: true, targetSubtotal: "150000" },
+        offer: baseOffer({
+          goodsTargetRestricted: true,
+          benefit: { kind: "shipping", paramsVersion: 1, capAmount: "20000" },
+        }),
+      })
+    ).toBe("BENEFIT_UNAVAILABLE");
   });
 });

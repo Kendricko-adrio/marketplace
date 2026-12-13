@@ -8,6 +8,8 @@ export type PromoDraft =
 
 export interface AvailablePromoCandidate extends AvailableOfferDto {
   benefit: OfferBenefitInput | null;
+  /** Internal ranking key matching baseline snapshot lines (stripped before HTTP). */
+  eligibleLineKeys?: string[];
 }
 export interface RankedPromoDto extends AvailableOfferDto {
   estimatedSavings: string | null;
@@ -29,7 +31,12 @@ export interface PromoPageResult {
   selectedOffer: AvailableOfferDto | null;
   selectedOfferUnavailable: boolean;
 }
+export interface PromoTargetDetail {
+  mode: "brands" | "products";
+  summaryLabel: string;
+  targetNames: string[];
+}
 export type PromoCandidateResult =
   | { kind: "ready"; name: string; benefitAmount: string }
   | { kind: "increase_confirmation"; previousTotal: string; candidateTotal: string; deltaTotal: string }
-  | { kind: "error" | "context_changed"; message: string };
+  | { kind: "error" | "context_changed"; message: string; targetDetail?: PromoTargetDetail | null };

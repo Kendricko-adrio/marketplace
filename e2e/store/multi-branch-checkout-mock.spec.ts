@@ -702,8 +702,12 @@ test.describe("Multi-branch post-checkout (/checkout/result, /account, /account/
     );
 
     await page.goto("/account?tab=orders");
-    await expect(page.getByText("Cabang Jakarta · 1 barang")).toBeVisible();
-    await expect(page.getByText("Cabang Bandung · 1 barang")).toBeVisible();
+    const jakartaSection = page.getByRole("region", { name: "Cabang Cabang Jakarta" });
+    await expect(jakartaSection.getByText("Cabang Jakarta", { exact: true })).toBeVisible();
+    await expect(jakartaSection.getByText("1 barang", { exact: true })).toBeVisible();
+    const bandungSection = page.getByRole("region", { name: "Cabang Cabang Bandung" });
+    await expect(bandungSection.getByText("Cabang Bandung", { exact: true })).toBeVisible();
+    await expect(bandungSection.getByText("1 barang", { exact: true })).toBeVisible();
     await assertNoHorizontalOverflow(page);
     await page.getByRole("button", { name: "Lihat Detail", exact: true }).click();
 
@@ -712,5 +716,295 @@ test.describe("Multi-branch post-checkout (/checkout/result, /account, /account/
     await expect(page.getByText("AWB-BDG-999")).toBeVisible();
     await expect(page.getByText("Rp 320.000").last()).toBeVisible();
     await assertNoHorizontalOverflow(page);
+  });
+});
+
+test.describe("Multi-branch Target Voucher (F6)", () => {
+  test("AC6/AC9/AC12: promo brand lintas cabang 15k/25k/0, Lihat target, invalidasi memblokir bayar & 3 viewport", async ({
+    page,
+  }) => {
+    if (process.env.E2E_PROVIDER_MOCKS !== "true") {
+      throw new Error("Multi-branch checkout mock requires E2E_PROVIDER_MOCKS=true");
+    }
+    const signIn = await page.request.post("/api/auth/sign-in/email", {
+      data: TEST_USERS.store,
+    });
+    expect(signIn.ok()).toBe(true);
+
+    const previewPayloads: Array<Record<string, unknown>> = [];
+
+    await page.route("**/api/**", async (route) => {
+      const url = new URL(route.request().url());
+      const path = url.pathname;
+      let status = 200;
+      let body: unknown = { success: true, data: [] };
+
+      if (path === "/api/auth/get-session") {
+        body = {
+          user: {
+            id: "client",
+            name: "Customer",
+            email: "test@example.invalid",
+            phone: "081234567890",
+            onboardingCompleted: true,
+          },
+          session: { id: "session", expiresAt: "2045-01-01T00:00:00Z" },
+        };
+      } else if (path === "/api/cart") {
+        body = {
+          success: true,
+          data: {
+            id: "cart-f6",
+            itemCount: 3,
+            subtotal: 500000,
+            ppnRatePercent: 0,
+            pricingContractVersion: 1,
+            items: [
+              {
+                id: "item-jkt-adi",
+                quantity: 1,
+                variantId: "var-jkt-adi",
+                branchId: "branch-jkt",
+                variant: { id: "var-jkt-adi", color: "Hitam", size: "42", price: "150000" },
+                branch: { id: "branch-jkt", name: "Cabang Jakarta", city: "Jakarta" },
+                product: { id: "prod-adi-1", name: "Adidas Runner Jakarta" },
+                image: null,
+              },
+              {
+                id: "item-bdg-adi",
+                quantity: 1,
+                variantId: "var-bdg-adi",
+                branchId: "branch-bdg",
+                variant: { id: "var-bdg-adi", color: "Putih", size: "43", price: "250000" },
+                branch: { id: "branch-bdg", name: "Cabang Bandung", city: "Bandung" },
+                product: { id: "prod-adi-2", name: "Adidas Ultraboost Bandung" },
+                image: null,
+              },
+              {
+                id: "item-bdg-nke",
+                quantity: 1,
+                variantId: "var-bdg-nke",
+                branchId: "branch-bdg",
+                variant: { id: "var-bdg-nke", color: "Biru", size: "M", price: "100000" },
+                branch: { id: "branch-bdg", name: "Cabang Bandung", city: "Bandung" },
+                product: { id: "prod-nke-1", name: "Nike Tee Bandung" },
+                image: null,
+              },
+            ],
+          },
+        };
+      } else if (path.startsWith("/api/branches/")) {
+        const branchId = path.split("/").pop();
+        body = {
+          success: true,
+          data: {
+            id: branchId,
+            name: branchId === "branch-jkt" ? "Cabang Jakarta" : "Cabang Bandung",
+            city: branchId === "branch-jkt" ? "Jakarta" : "Bandung",
+            address: "Jl. Raya No. 1",
+            operatingHours: {
+              monday: { open: "09:00", close: "21:00" },
+              tuesday: { open: "09:00", close: "21:00" },
+              wednesday: { open: "09:00", close: "21:00" },
+              thursday: { open: "09:00", close: "21:00" },
+              friday: { open: "09:00", close: "21:00" },
+              saturday: { open: "09:00", close: "21:00" },
+              sunday: { open: "09:00", close: "21:00" },
+            },
+          },
+        };
+      } else if (path === "/api/addresses") {
+        body = { success: true, data: [] };
+      } else if (path === "/api/checkout/validate-step-2") {
+        body = { success: true };
+      } else if (path === "/api/discounts/available") {
+        body = {
+          success: true,
+          data: {
+            page: 1,
+            pageSize: 10,
+            totalItems: 1,
+            totalPages: 1,
+            selectedOffer: null,
+            selectedOfferUnavailable: false,
+            items: [
+              {
+                offerId: "offer-adidas-10",
+                name: "Promo Khusus Adidas 10%",
+                benefitAmount: "40000",
+                benefitKind: "percentage_goods",
+                rate: "10",
+                capAmount: null,
+                minSubtotal: "300000",
+                endsAt: null,
+                eligible: true,
+                reason: null,
+                reasonMessage: null,
+                estimatedSavings: "40000",
+                estimatedTotal: "460000",
+                recommended: true,
+                goodsTarget: {
+                  mode: "brands",
+                  summaryLabel: "Khusus Adidas",
+                  targetNames: ["Adidas"],
+                },
+              },
+            ],
+          },
+        };
+      } else if (path === "/api/checkout/preview") {
+        const reqBody = route.request().postDataJSON() as Record<string, unknown>;
+        previewPayloads.push(reqBody);
+        const promoSelection = (reqBody.promoSelection ?? { kind: "none" }) as {
+          kind?: string;
+          offerId?: string;
+        };
+        const withPromo = promoSelection.kind === "public" && promoSelection.offerId === "offer-adidas-10";
+        body = {
+          success: true,
+          data: {
+            pricing: {
+              subtotal: "500000",
+              discount: withPromo ? "40000" : "0",
+              taxableBase: withPromo ? "460000" : "500000",
+              shippingBeforeSubsidy: "0",
+              shippingSubsidy: "0",
+              shippingCost: "0",
+              serviceFee: "0",
+              ppnRatePercent: "0",
+              ppnAmount: "0",
+              total: withPromo ? "460000" : "500000",
+            },
+            promo: withPromo
+              ? {
+                  kind: "public",
+                  offerId: "offer-adidas-10",
+                  name: "Promo Khusus Adidas 10%",
+                  benefitAmount: "40000",
+                }
+              : { kind: "none" },
+            reviewToken: withPromo ? "token-adidas.sig" : "token-none.sig",
+            expiresAt: "2045-01-01T00:00:00Z",
+            contextFingerprint: (withPromo ? "c" : "d").repeat(64),
+          },
+        };
+      } else if (path === "/api/checkout/place-order") {
+        status = 409;
+        body = {
+          success: false,
+          code: "PROMO_INELIGIBLE",
+          error: "Promo ini hanya berlaku untuk Adidas.",
+        };
+      }
+
+      await route.fulfill({ status, json: body });
+    });
+
+    await page.addInitScript(() => {
+      sessionStorage.setItem(
+        "checkoutSelectedItemIds",
+        JSON.stringify(["item-jkt-adi", "item-bdg-adi", "item-bdg-nke"])
+      );
+    });
+
+    await page.goto("/checkout");
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString().split("T")[0];
+
+    const jakartaCard = page.getByRole("region", { name: "Pengiriman Cabang Jakarta" });
+    await jakartaCard.locator("#pickupDate-branch-jkt").fill(tomorrow);
+    await jakartaCard.locator("#pickupTime-branch-jkt").click();
+    await page.getByRole("option", { name: "10:00" }).click();
+
+    const bandungCard = page.getByRole("region", { name: "Pengiriman Cabang Bandung" });
+    await bandungCard.locator("#pickupDate-branch-bdg").fill(tomorrow);
+    await bandungCard.locator("#pickupTime-branch-bdg").click();
+    await page.getByRole("option", { name: "10:00" }).click();
+
+    await page.getByRole("button", { name: /Lanjut ke Pembayaran/i }).click();
+    await expect(page.getByText("Rp 500.000").last()).toBeVisible();
+
+    // Open promo picker, inspect target detail, return, and apply
+    await page.getByRole("button", { name: "Pilih promo", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Pilih promo", exact: true });
+    await expect(dialog.getByText("Khusus Adidas", { exact: true })).toBeVisible();
+    const detailBtn = dialog.getByRole("button", {
+      name: "Lihat target Promo Khusus Adidas 10%",
+    });
+    await detailBtn.click();
+    const targetDialog = page.getByRole("dialog", {
+      name: "Promo Khusus Adidas 10%",
+      exact: true,
+    });
+    await expect(targetDialog).toBeVisible();
+    await expect(
+      targetDialog
+        .getByRole("region", { name: "Daftar target promo" })
+        .getByText("Adidas", { exact: true })
+    ).toBeVisible();
+    await targetDialog.getByRole("button", { name: "Kembali", exact: true }).click();
+    await expect(dialog).toBeVisible();
+    await expect(detailBtn).toBeFocused();
+
+    await dialog.getByRole("radio", { name: /Promo Khusus Adidas 10%/ }).check();
+    await dialog.getByRole("button", { name: "Gunakan promo", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+
+    // Combined net total reflects 40.000 discount (15k JKT + 25k BDG, 0 Nike)
+    const promoRegion = page.getByRole("region", { name: "Promo" });
+    await expect(promoRegion.getByText("Promo Khusus Adidas 10%", { exact: true })).toBeVisible();
+    await expect(page.getByText("Rp 460.000").last()).toBeVisible();
+    expect(previewPayloads.length).toBeGreaterThanOrEqual(2);
+
+    // Trigger place-order -> server invalidates promo -> payment disabled until explicit recovery
+    await page.locator("#checkout-confirm").check();
+    await page.getByRole("button", { name: /Bayar Sekarang/i }).click();
+    await expect(
+      promoRegion.getByText("Promo ini hanya berlaku untuk Adidas.", { exact: true })
+    ).toBeVisible();
+    await expect(page.getByRole("button", { name: /Bayar Sekarang/i })).toBeDisabled();
+    const continueWithoutPromoBtn = promoRegion.getByRole("button", {
+      name: "Lanjut tanpa promo",
+      exact: true,
+    });
+    await expect(continueWithoutPromoBtn).toBeVisible();
+
+    // AC12 UX review instrumentation: invalidation multi branch terlihat di 3 viewport
+    const originalViewport = page.viewportSize();
+    for (const viewport of [
+      { width: 360, height: 800 },
+      { width: 768, height: 1024 },
+      { width: 1280, height: 800 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await continueWithoutPromoBtn.scrollIntoViewIfNeeded();
+      const layout = await page.evaluate(() => ({
+        pageFits: document.documentElement.scrollWidth <= window.innerWidth + 1,
+        innerWidth: window.innerWidth,
+      }));
+      expect(
+        layout.pageFits,
+        `Multi-branch checkout overflow pada ${viewport.width}x${viewport.height}`
+      ).toBe(true);
+      const regionBox = await promoRegion.boundingBox();
+      expect(
+        regionBox,
+        `Promo region box pada ${viewport.width}x${viewport.height}`
+      ).not.toBeNull();
+      expect(regionBox!.x).toBeGreaterThanOrEqual(-1);
+      expect(regionBox!.x + regionBox!.width).toBeLessThanOrEqual(layout.innerWidth + 1);
+      const ctaBox = await continueWithoutPromoBtn.boundingBox();
+      expect(
+        ctaBox,
+        `Lanjut tanpa promo CTA box pada ${viewport.width}x${viewport.height}`
+      ).not.toBeNull();
+      expect(ctaBox!.x).toBeGreaterThanOrEqual(-1);
+      expect(ctaBox!.x + ctaBox!.width).toBeLessThanOrEqual(layout.innerWidth + 1);
+      await page.screenshot({
+        path: test.info().outputPath(`ux-${viewport.width}.png`),
+      });
+    }
+    if (originalViewport) {
+      await page.setViewportSize(originalViewport);
+    }
   });
 });

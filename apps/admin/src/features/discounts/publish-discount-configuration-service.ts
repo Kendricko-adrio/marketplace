@@ -48,7 +48,8 @@ export async function publishDiscountConfiguration(
       const change = classifyCapacityChange({ quotaCount: detail.quotaCount, budgetAmount: detail.budgetAmount, perClientLimit: detail.perClientLimit }, {
         ...capacity, perClientLimit: capacity.perClientLimit,
       });
-      const data = await session.publish(review.configuration, review.stateAfter, change.direction !== "same");
+      const resolvedLabels = Object.entries(review.targetLabels).map(([id, name]) => ({ id, name }));
+      const data = await session.publish(review.configuration, review.stateAfter, change.direction !== "same", resolvedLabels);
       await session.recordReceipt(input.requestKey, fingerprint, data, "publish_configuration");
       return { data, replayed: false };
     });

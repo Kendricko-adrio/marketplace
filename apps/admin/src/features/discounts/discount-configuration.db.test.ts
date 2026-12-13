@@ -7,11 +7,15 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   createPublicDraftOffer, saveDiscountOfferDraft, setDiscountOfferPolicy,
   reviewDiscountOffer, publishDiscountOffer, getDiscountOfferDetail,
+  simulateDiscountOffer,
 } from "@/lib/discounts-administration";
 import { saveDiscountConfiguration } from "./save-discount-configuration-service";
 import { reviewDiscountConfiguration } from "./review-discount-configuration-service";
 import { publishDiscountConfiguration } from "./publish-discount-configuration-service";
+import { simulateDiscountConfiguration } from "./simulate-discount-configuration-service";
+import { listDiscountTargets } from "./list-discount-targets-service";
 import { getDiscountEditorDetail } from "./discount-configuration-repository";
+import { readDiscountOfferHistory } from "@/lib/discount-operations-read";
 import type { DiscountDraftConfiguration } from "@marketplace/db/src/discount-draft";
 
 const url = process.env.DATABASE_URL;
@@ -46,8 +50,9 @@ async function create(activationKind: "public" | "manual_only" = "public") {
 
 function configuration(): DiscountDraftConfiguration {
   return {
-    draftSchemaVersion: 1, name: "Promo 15%", currency: "IDR", minSubtotal: "0", startAt: null, endAt: null,
+    draftSchemaVersion: 2, name: "Promo 15%", currency: "IDR", minSubtotal: "0", startAt: null, endAt: null,
     benefit: { kind: "percentage_goods", paramsVersion: 1, rate: "15", capAmount: null },
+    goodsTarget: { mode: "all" },
     capacity: { quotaCount: 200, budgetAmount: null, perClientLimit: 2 },
     codeChanges: { proposedCodes: [], states: [] },
   };
@@ -170,9 +175,21 @@ describe.skipIf(!pool)("draft konfigurasi menyeluruh (PostgreSQL disposable)", (
 
   it("constraint snapshot menolak versi asing, missing discriminator, array, dan JSON oversized", async () => {
     const created = await create();
-    for (const invalid of [{}, { draftSchemaVersion: 2 }, [], { draftSchemaVersion: 1, name: "x".repeat(262144) }]) {
+    for (const invalid of [{}, { draftSchemaVersion: 3 }, [], { draftSchemaVersion: 2, name: "x".repeat(262144) }]) {
       await expect(pool!.query("UPDATE discount_offer_revision SET draft_configuration = $1::jsonb WHERE offer_id = $2 AND published_at IS NULL", [JSON.stringify(invalid), created.id]))
         .rejects.toMatchObject({ code: "23514", constraint: "discount_offer_revision_draft_configuration_shape" });
+    }
+    for (const invalidTarget of [
+      { schemaVersion: 2, goodsTarget: null },
+      { schemaVersion: 2, goodsTarget: { version: 1, mode: "brands", brandIds: [] } },
+      { schemaVersion: 1, goodsTarget: { version: 1, mode: "brands", brandIds: ["b1"] } },
+    ]) {
+      await expect(
+        pool!.query(
+          "UPDATE discount_offer_revision SET schema_version = $1, goods_target = $2::jsonb WHERE offer_id = $3 AND published_at IS NULL",
+          [invalidTarget.schemaVersion, invalidTarget.goodsTarget === null ? null : JSON.stringify(invalidTarget.goodsTarget), created.id]
+        )
+      ).rejects.toMatchObject({ code: "23514", constraint: "discount_offer_revision_goods_target_shape" });
     }
     expect((await getDiscountEditorDetail(created.id, actor)).draftConfiguration.name).toBeNull();
   });
@@ -302,5 +319,327 @@ describe.skipIf(!pool)("draft konfigurasi menyeluruh (PostgreSQL disposable)", (
     expect(current.liveRevision?.benefit?.rate).toBe("10");
     expect(current.quotaCount).toBe(100);
     expect(current.perClientLimit).toBe(1);
+  });
+
+  it("target brand & produk: picker multi-SKU unik, simpan/review/publish, revisi lama tetap utuh, simulasi katalog, dan writer legacy fail-closed", async () => {
+    const suffix = randomUUID().slice(0, 8);
+    const brandAdidasId = `zz-brand-adidas-${suffix}`;
+    const brandNikeId = `zz-brand-nike-${suffix}`;
+    const prodAdidasId = `zz-prod-adidas-${suffix}`;
+    const prodNikeId = `zz-prod-nike-${suffix}`;
+    const varAdidas1 = `zz-var-ad1-${suffix}`;
+    const varAdidas2 = `zz-var-ad2-${suffix}`;
+    const varNike1 = `zz-var-nk1-${suffix}`;
+
+    await pool!.query(
+      `INSERT INTO brand (id, name, slug) VALUES ($1, $2, $3), ($4, $5, $6)`,
+      [brandAdidasId, `ZZ Adidas ${suffix}`, `zz-adidas-${suffix}`, brandNikeId, `ZZ Nike ${suffix}`, `zz-nike-${suffix}`]
+    );
+    await pool!.query(
+      `INSERT INTO product (id, name, slug, base_price, status, brand_id) VALUES
+        ($1, $2, $3, '200000', 'aktif', $4),
+        ($5, $6, $7, '300000', 'aktif', $8)`,
+      [
+        prodAdidasId, `ZZ Ultraboost ${suffix}`, `zz-ultraboost-${suffix}`, brandAdidasId,
+        prodNikeId, `ZZ Pegasus ${suffix}`, `zz-pegasus-${suffix}`, brandNikeId,
+      ]
+    );
+    await pool!.query(
+      `INSERT INTO product_variant (id, product_id, sku, color, size, price, is_default) VALUES
+        ($1, $2, $3, 'Hitam', '41', '200000', true),
+        ($4, $2, $5, 'Putih', '42', '200000', false),
+        ($6, $7, $8, 'Biru', '42', '300000', true)`,
+      [
+        varAdidas1, prodAdidasId, `ZZAD-${suffix}-41`,
+        varAdidas2, `ZZAD-${suffix}-42`,
+        varNike1, prodNikeId, `ZZNK-${suffix}-42`,
+      ]
+    );
+
+    try {
+      // 1. Picker multi-SKU: mencari SKU mengembalikan tepat 1 baris produk induk dengan matchedSkus
+      const productPage = await listDiscountTargets({
+        kind: "products",
+        search: `ZZAD-${suffix}`,
+        brandId: brandAdidasId,
+        page: 1,
+        limit: 20,
+      });
+      expect(productPage.kind).toBe("products");
+      expect(productPage.pagination.totalItems).toBe(1);
+      expect(productPage.items).toEqual([
+        {
+          id: prodAdidasId,
+          name: `ZZ Ultraboost ${suffix}`,
+          brandId: brandAdidasId,
+          brandName: `ZZ Adidas ${suffix}`,
+          matchedSkus: [`ZZAD-${suffix}-41`, `ZZAD-${suffix}-42`],
+        },
+      ]);
+
+      // 2. Target kosong boleh disimpan di draft tetapi diblokir di review & simulasi
+      const created = await create();
+      const emptyTargetConfig: DiscountDraftConfiguration = {
+        ...configuration(),
+        name: "Promo Khusus Adidas",
+        minSubtotal: "400000",
+        benefit: { kind: "percentage_goods", paramsVersion: 1, rate: "10", capAmount: null },
+        goodsTarget: { mode: "brands", brandIds: [] },
+      };
+      const savedEmpty = await saveDiscountConfiguration(
+        {
+          offerId: created.id,
+          requestKey: randomUUID(),
+          expectedOfferVersion: created.version,
+          expectedDraftVersion: created.draftVersion,
+          configuration: emptyTargetConfig,
+        },
+        actor
+      );
+      const emptyReview = await reviewDiscountConfiguration(
+        { offerId: created.id, expectedOfferVersion: savedEmpty.version, expectedDraftVersion: savedEmpty.draftVersion },
+        actor
+      );
+      expect(emptyReview.issues).toEqual(
+        expect.arrayContaining([expect.objectContaining({ path: "goodsTarget", message: "Pilih minimal satu brand." })])
+      );
+      await expect(
+        simulateDiscountConfiguration(
+          {
+            offerId: created.id,
+            expectedDraftVersion: savedEmpty.draftVersion,
+            fulfillmentMethod: "pickup",
+            lines: [{ variantId: varAdidas1, unitPrice: "200000", quantity: 1 }],
+          },
+          actor
+        )
+      ).rejects.toMatchObject({ code: "OFFER_NOT_PUBLISHABLE" });
+
+      // 3. Target dengan ID hilang diblokir di review
+      const missingTargetSaved = await saveDiscountConfiguration(
+        {
+          offerId: created.id,
+          requestKey: randomUUID(),
+          expectedOfferVersion: savedEmpty.version,
+          expectedDraftVersion: savedEmpty.draftVersion,
+          configuration: { ...emptyTargetConfig, goodsTarget: { mode: "brands", brandIds: ["brand-tidak-ada"] } },
+        },
+        actor
+      );
+      const missingReview = await reviewDiscountConfiguration(
+        { offerId: created.id, expectedOfferVersion: missingTargetSaved.version, expectedDraftVersion: missingTargetSaved.draftVersion },
+        actor
+      );
+      expect(missingReview.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            path: "goodsTarget",
+            message: "Sebagian target tidak tersedia. Periksa pilihan sebelum menerbitkan.",
+          }),
+        ])
+      );
+
+      // 4. Simpan target valid (Adidas), simulasi keranjang campur Adidas 200k + Nike 300k (min 400k → kurang 200k)
+      const validBrandConfig: DiscountDraftConfiguration = {
+        ...emptyTargetConfig,
+        goodsTarget: { mode: "brands", brandIds: [brandAdidasId] },
+      };
+      const savedBrand = await saveDiscountConfiguration(
+        {
+          offerId: created.id,
+          requestKey: randomUUID(),
+          expectedOfferVersion: missingTargetSaved.version,
+          expectedDraftVersion: missingTargetSaved.draftVersion,
+          configuration: validBrandConfig,
+        },
+        actor
+      );
+      expect(savedBrand.targetLabels[brandAdidasId]).toBe(`ZZ Adidas ${suffix}`);
+
+      // Varian asing ditolak pada promo bertarget
+      await expect(
+        simulateDiscountConfiguration(
+          {
+            offerId: created.id,
+            expectedDraftVersion: savedBrand.draftVersion,
+            fulfillmentMethod: "pickup",
+            lines: [{ variantId: "sim-1", unitPrice: "500000", quantity: 1 }],
+          },
+          actor
+        )
+      ).rejects.toMatchObject({ code: "INPUT_INVALID" });
+
+      // Keranjang campur kurang minimum target
+      const simShort = await simulateDiscountConfiguration(
+        {
+          offerId: created.id,
+          expectedDraftVersion: savedBrand.draftVersion,
+          fulfillmentMethod: "pickup",
+          lines: [
+            { variantId: varAdidas1, unitPrice: "200000", quantity: 1 },
+            { variantId: varNike1, unitPrice: "300000", quantity: 1 },
+          ],
+        },
+        actor
+      );
+      expect(simShort.eligible).toBe(false);
+      expect(simShort.applied).toBe(false);
+      expect(simShort.breakdown.subtotal).toBe("500000");
+      expect(simShort.targetSubtotal).toBe("200000");
+      expect(simShort.minimumShortfall).toBe("200000");
+      expect(simShort.breakdown.goodsDiscount).toBe("0");
+
+      // Keranjang memenuhi target: Adidas 400k + Nike 100k → diskon 10% hanya dari 400k = 40k
+      const simHit = await simulateDiscountConfiguration(
+        {
+          offerId: created.id,
+          expectedDraftVersion: savedBrand.draftVersion,
+          fulfillmentMethod: "pickup",
+          lines: [
+            { variantId: varAdidas1, unitPrice: "200000", quantity: 2 },
+            { variantId: varNike1, unitPrice: "100000", quantity: 1 },
+          ],
+        },
+        actor
+      );
+      expect(simHit.eligible).toBe(true);
+      expect(simHit.targetSubtotal).toBe("400000");
+      expect(simHit.minimumShortfall).toBeNull();
+      expect(simHit.breakdown.goodsDiscount).toBe("40000");
+      expect(simHit.breakdown.netGoods).toBe("460000");
+      expect(
+        Object.fromEntries(simHit.breakdown.lines.map((row) => [row.variantId, row.goodsDiscountAmount]))
+      ).toEqual({ [varAdidas1]: "40000", [varNike1]: "0" });
+
+      // 5. Review & publish revisi 1 (brand Adidas)
+      const reviewBrand = await reviewDiscountConfiguration(
+        { offerId: created.id, expectedOfferVersion: savedBrand.version, expectedDraftVersion: savedBrand.draftVersion },
+        actor
+      );
+      expect(reviewBrand.issues).toEqual([]);
+      expect(reviewBrand.changes.some((change) => change.path === "goodsTarget")).toBe(true);
+      const publishedBrand = (
+        await publishDiscountConfiguration(
+          {
+            offerId: created.id,
+            requestKey: randomUUID(),
+            expectedOfferVersion: reviewBrand.offerVersion,
+            expectedDraftVersion: reviewBrand.draftVersion,
+            expectedPolicyVersion: reviewBrand.policyVersion,
+            reviewFingerprint: reviewBrand.fingerprint,
+          },
+          actor
+        )
+      ).data;
+      expect(publishedBrand.liveRevision?.schemaVersion).toBe(2);
+      expect(publishedBrand.liveRevision?.goodsTarget).toEqual({
+        version: 1,
+        mode: "brands",
+        brandIds: [brandAdidasId],
+        labels: [{ id: brandAdidasId, name: `ZZ Adidas ${suffix}` }],
+      });
+      const firstLiveRevisionId = publishedBrand.liveRevision!.id;
+
+      // 6. Writer legacy fail-closed pada promo bertarget (tidak boleh menghapus target atau publish)
+      await expect(
+        saveDiscountOfferDraft(
+          {
+            offerId: created.id,
+            expectedOfferVersion: publishedBrand.version,
+            expectedDraftVersion: publishedBrand.draftVersion,
+            terms: {
+              name: "Timpa Legacy",
+              currency: "IDR",
+              minSubtotal: "0",
+              benefit: { kind: "fixed_goods", paramsVersion: 1, fixedAmount: "10000" },
+            },
+          },
+          actor
+        )
+      ).rejects.toMatchObject({ code: "TARGET_LEGACY_UNSUPPORTED" });
+      await expect(
+        simulateDiscountOffer(
+          {
+            offerId: created.id,
+            expectedDraftVersion: publishedBrand.draftVersion,
+            fulfillmentMethod: "pickup",
+            lines: [{ variantId: "sim-1", unitPrice: "500000", quantity: 1 }],
+          },
+          actor
+        )
+      ).rejects.toMatchObject({ code: "TARGET_LEGACY_UNSUPPORTED" });
+
+      // 7. Ubah draft kembali ke semua produk → fingerprint berubah, revisi lama tetap immutable
+      const backToAll = await saveDiscountConfiguration(
+        {
+          offerId: created.id,
+          requestKey: randomUUID(),
+          expectedOfferVersion: publishedBrand.version,
+          expectedDraftVersion: publishedBrand.draftVersion,
+          configuration: { ...validBrandConfig, goodsTarget: { mode: "all" } },
+        },
+        actor
+      );
+      const reviewAll = await reviewDiscountConfiguration(
+        { offerId: created.id, expectedOfferVersion: backToAll.version, expectedDraftVersion: backToAll.draftVersion },
+        actor
+      );
+      expect(reviewAll.fingerprint).not.toBe(reviewBrand.fingerprint);
+      expect(reviewAll.changes).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            path: "goodsTarget",
+            before: { mode: "brands", brandIds: [brandAdidasId] },
+            after: { mode: "all" },
+          }),
+        ])
+      );
+      // Stale review fingerprint ditolak
+      await expect(
+        publishDiscountConfiguration(
+          {
+            offerId: created.id,
+            requestKey: randomUUID(),
+            expectedOfferVersion: reviewAll.offerVersion,
+            expectedDraftVersion: reviewAll.draftVersion,
+            expectedPolicyVersion: reviewAll.policyVersion,
+            reviewFingerprint: reviewBrand.fingerprint,
+          },
+          actor
+        )
+      ).rejects.toMatchObject({ code: "STALE_REVISION" });
+
+      const publishedAll = (
+        await publishDiscountConfiguration(
+          {
+            offerId: created.id,
+            requestKey: randomUUID(),
+            expectedOfferVersion: reviewAll.offerVersion,
+            expectedDraftVersion: reviewAll.draftVersion,
+            expectedPolicyVersion: reviewAll.policyVersion,
+            reviewFingerprint: reviewAll.fingerprint,
+          },
+          actor
+        )
+      ).data;
+      expect(publishedAll.liveRevision?.schemaVersion).toBe(1);
+      expect(publishedAll.liveRevision?.goodsTarget).toEqual({ version: 1, mode: "all" });
+
+      // Revisi lama tetap tidak berubah di DB
+      const oldRev = await pool!.query(
+        "SELECT schema_version, goods_target FROM discount_offer_revision WHERE id = $1",
+        [firstLiveRevisionId]
+      );
+      expect(oldRev.rows[0].schema_version).toBe(2);
+      expect(oldRev.rows[0].goods_target.mode).toBe("brands");
+
+      // Histori memuat target tiap revisi
+      const history = await readDiscountOfferHistory({ offerId: created.id, actorUserId: actor });
+      expect(history.some((entry) => entry.action === "DISCOUNT_OFFER_PUBLISHED")).toBe(true);
+    } finally {
+      await pool!.query("DELETE FROM product_variant WHERE id = ANY($1::text[])", [[varAdidas1, varAdidas2, varNike1]]);
+      await pool!.query("DELETE FROM product WHERE id = ANY($1::text[])", [[prodAdidasId, prodNikeId]]);
+      await pool!.query("DELETE FROM brand WHERE id = ANY($1::text[])", [[brandAdidasId, brandNikeId]]);
+    }
   });
 });

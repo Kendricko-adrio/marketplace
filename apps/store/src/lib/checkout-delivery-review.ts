@@ -17,19 +17,18 @@ import {
   type CheckoutReviewPricing,
   type CheckoutReviewPromo,
 } from "./checkout-review";
+import { mapOfferReasonToHttp, type PublicOfferCandidate } from "./discount-selection";
 import {
-  evaluateSelectedManualCode,
-  evaluateSelectedOffer,
-  evaluateSelectedPublicOffer,
-  mapOfferReasonToHttp,
-  offerReasonMessage,
-} from "./discount-selection";
+  buildRestrictedSelectionLineTarget,
+  previewTargetPromo,
+  type PromoReviewResult,
+} from "@/features/checkout/preview-target-promo-service";
+import { readTargetLineFacts, type TargetLineFact } from "@/features/discounts/discount-target-repository";
 import {
   comparePromoReplacement,
   promoSelectionOf,
   type PromoReplacementState,
 } from "./promo-replacement";
-import { applyOfferBenefitToPricing } from "./offer-pricing";
 import type { OfferEligibilityReason } from "@marketplace/db/src/discount-eligibility";
 import type { ValidatedProviderTax } from "@marketplace/db/src/provider-tax";
 
@@ -144,32 +143,6 @@ function publicPricingOf(
   return publicPricing;
 }
 
-function promoOf(candidate: {
-  activationKind: "public" | "manual_only";
-  codeId: string | null;
-  offerId: string;
-  revisionId: string;
-  benefitId: string;
-  benefitAmount: string;
-}): CheckoutReviewPromo {
-  return candidate.activationKind === "manual_only" && candidate.codeId
-    ? {
-        kind: "manual",
-        offerId: candidate.offerId,
-        codeId: candidate.codeId,
-        revisionId: candidate.revisionId,
-        benefitId: candidate.benefitId,
-        benefitAmount: candidate.benefitAmount,
-      }
-    : {
-        kind: "public",
-        offerId: candidate.offerId,
-        revisionId: candidate.revisionId,
-        benefitId: candidate.benefitId,
-        benefitAmount: candidate.benefitAmount,
-      };
-}
-
 /**
  * Preview delivery (read/rates-only). Tidak membuat order/hold/address/intent.
  *
@@ -236,16 +209,41 @@ export async function previewDeliveryReview(
     !selectedRows.some((row) => row.variantId === item.variantId && row.quantity === item.quantity))) {
     throw new DeliveryQuoteDataError("INVALID_INPUT", "Keranjang berubah. Periksa kembali pesanan.");
   }
-  const linesForContext = (snapshot: PricingSnapshot) => snapshot.lines.map((line) => ({
-    cartItemId: selectedRows.find((row) => row.variantId === line.variantId)!.cartItemId,
-    variantId: line.variantId, branchId, quantity: line.quantity, sourceUnitPrice: line.sourceUnitPrice,
-  }));
-  const contextFingerprintOf = (snapshot: PricingSnapshot, promo: CheckoutReviewPromo) => {
+  const linesForContext = (
+    snapshot: PricingSnapshot,
+    candidate: PublicOfferCandidate | null
+  ) =>
+    snapshot.lines.map((line) => ({
+      cartItemId: selectedRows.find((row) => row.variantId === line.variantId)!.cartItemId,
+      variantId: line.variantId,
+      branchId,
+      quantity: line.quantity,
+      sourceUnitPrice: line.sourceUnitPrice,
+      ...buildRestrictedSelectionLineTarget({
+        candidate,
+        lineKey: line.variantId,
+        variantId: line.variantId,
+        goodsDiscountAmount: line.goodsDiscountAmount,
+      }),
+    }));
+  const contextFingerprintOf = (
+    snapshot: PricingSnapshot,
+    promo: CheckoutReviewPromo,
+    candidate: PublicOfferCandidate | null
+  ) => {
     const pricing = reviewPricingOf(snapshot);
-    return buildCheckoutReviewContextFingerprint({ clientId,
-      contactPhone: input.contactPhone, contactEmail: input.contactEmail, branchId,
-      fulfillmentMethod: "delivery", pickupDate: null, pickupTime: null,
-      deliverySnapshot: deliverySnapshotOf(pricing), promo, pricing, lines: linesForContext(snapshot),
+    return buildCheckoutReviewContextFingerprint({
+      clientId,
+      contactPhone: input.contactPhone,
+      contactEmail: input.contactEmail,
+      branchId,
+      fulfillmentMethod: "delivery",
+      pickupDate: null,
+      pickupTime: null,
+      deliverySnapshot: deliverySnapshotOf(pricing),
+      promo,
+      pricing,
+      lines: linesForContext(snapshot, candidate),
     });
   };
 
@@ -259,42 +257,60 @@ export async function previewDeliveryReview(
     verifiedEmail = client.emailVerified;
     return verifiedEmail;
   };
-  type PromoEvaluation =
-    | { ok: true; snapshot: PricingSnapshot; promo: CheckoutReviewPromo }
-    | { ok: false; reason: OfferEligibilityReason; message: string };
-  const toEvaluation = (evaluation: Awaited<ReturnType<typeof evaluateSelectedPublicOffer>>): PromoEvaluation => {
-    if (!evaluation.ok) {
-      return { ok: false, reason: evaluation.reason, message: offerReasonMessage(evaluation.reason) };
+  let targetFactsCache: ReadonlyMap<string, TargetLineFact> | null = null;
+  const resolveTargetFacts = async (): Promise<ReadonlyMap<string, TargetLineFact>> => {
+    if (targetFactsCache) return targetFactsCache;
+    targetFactsCache = await readTargetLineFacts(
+      db,
+      baseline.lines.map((line) => line.variantId)
+    );
+    return targetFactsCache;
+  };
+
+  const evaluateSelection = async (
+    selection: z.infer<typeof promoSelectionSchema>
+  ): Promise<PromoReviewResult<PricingSnapshot>> => {
+    if (selection.kind === "none") {
+      return { ok: true, pricing: baseline, promo: { kind: "none" }, candidate: null };
     }
-    const snapshot = applyOfferBenefitToPricing(baseline, evaluation.candidate);
-    return { ok: true, snapshot, promo: promoOf(evaluation.candidate) };
-  };
-  const evaluateSelection = async (selection: z.infer<typeof promoSelectionSchema>): Promise<PromoEvaluation> => {
-    if (selection.kind === "none") return { ok: true, snapshot: baseline, promo: { kind: "none" } };
     const emailVerified = await ensureVerifiedEmail();
-    const context = {
-      clientId, verifiedEmail: emailVerified, subtotalAfterMarkdown: baseline.subtotal,
-      fulfillmentMethod: "delivery" as const, shippingBeforeSubsidy: String(chosen.shippingCost),
-    };
-    return toEvaluation(selection.kind === "manual"
-      ? await evaluateSelectedManualCode({ ...context, code: selection.code })
-      : await evaluateSelectedPublicOffer({ ...context, offerId: selection.offerId }));
+    return previewTargetPromo({
+      mode: "single",
+      clientId,
+      verifiedEmail: emailVerified,
+      selection,
+      baseline,
+      fulfillmentMethod: "delivery",
+      shippingBeforeSubsidy: String(chosen.shippingCost),
+      resolveTargetFacts,
+    });
   };
-  const evaluatePrevious = async (selection: z.infer<typeof previousSelectionSchema>): Promise<PromoEvaluation> => {
-    if (selection.kind === "none") return { ok: true, snapshot: baseline, promo: { kind: "none" } };
+  const evaluatePrevious = async (
+    selection: z.infer<typeof previousSelectionSchema>
+  ): Promise<PromoReviewResult<PricingSnapshot>> => {
+    if (selection.kind === "none") {
+      return { ok: true, pricing: baseline, promo: { kind: "none" }, candidate: null };
+    }
     const emailVerified = await ensureVerifiedEmail();
-    const context = {
-      clientId, verifiedEmail: emailVerified, subtotalAfterMarkdown: baseline.subtotal,
-      fulfillmentMethod: "delivery" as const, shippingBeforeSubsidy: String(chosen.shippingCost),
-    };
-    return toEvaluation(selection.kind === "manual"
-      ? await evaluateSelectedOffer({ ...context, offerId: selection.offerId, channel: "manual", codeId: selection.codeId })
-      : await evaluateSelectedPublicOffer({ ...context, offerId: selection.offerId }));
+    return previewTargetPromo({
+      mode: "single",
+      clientId,
+      verifiedEmail: emailVerified,
+      selection:
+        selection.kind === "manual"
+          ? { kind: "manual_previous", offerId: selection.offerId, codeId: selection.codeId }
+          : selection,
+      baseline,
+      fulfillmentMethod: "delivery",
+      shippingBeforeSubsidy: String(chosen.shippingCost),
+      resolveTargetFacts,
+    });
   };
 
   const requested = await evaluateSelection(input.promoSelection);
   let snapshot = baseline;
   let promo: CheckoutReviewPromo = { kind: "none" };
+  let activeCandidate: PublicOfferCandidate | null = null;
   let replacement: PromoReplacementState | null = null;
   let requiresIncreaseAcknowledgement = false;
   let requiresContinueWithoutPromoAcknowledgement = false;
@@ -307,18 +323,30 @@ export async function previewDeliveryReview(
     }
     const previousResult = await evaluatePrevious(previous.promoSelection);
     if (previousResult.ok) {
-      if (contextFingerprintOf(previousResult.snapshot, previousResult.promo) !== verification.fingerprint) {
+      if (
+        contextFingerprintOf(
+          previousResult.pricing,
+          previousResult.promo,
+          previousResult.candidate
+        ) !== verification.fingerprint
+      ) {
         throw new CheckoutReviewRequiredError();
       }
-      if (!requested.ok) throw promoFailure(requested.reason, requested.message);
+      if (!requested.ok) {
+        throw promoFailure(requested.reason, requested.message, {
+          ...(requested.targetDetail ? { targetDetail: requested.targetDetail } : {}),
+          ...(requested.minimumShortfall ? { minimumShortfall: requested.minimumShortfall } : {}),
+        });
+      }
       const comparison = comparePromoReplacement(
-        { promo: previousResult.promo, total: reviewPricingOf(previousResult.snapshot).total,
-          discount: reviewPricingOf(previousResult.snapshot).discount },
-        { promo: requested.promo, total: reviewPricingOf(requested.snapshot).total,
-          discount: reviewPricingOf(requested.snapshot).discount },
+        { promo: previousResult.promo, total: reviewPricingOf(previousResult.pricing).total,
+          discount: reviewPricingOf(previousResult.pricing).discount },
+        { promo: requested.promo, total: reviewPricingOf(requested.pricing).total,
+          discount: reviewPricingOf(requested.pricing).discount },
       );
-      snapshot = requested.snapshot;
+      snapshot = requested.pricing;
       promo = requested.promo;
+      activeCandidate = requested.candidate;
       requiresIncreaseAcknowledgement = comparison.direction === "increase";
       replacement = {
         previous: { status: "valid", promo: promoSelectionOf(previousResult.promo), total: comparison.previousTotal },
@@ -329,43 +357,61 @@ export async function previewDeliveryReview(
       };
     } else {
       if (!requested.ok) throw promoFailure(requested.reason, requested.message, {
+        ...(requested.targetDetail ? { targetDetail: requested.targetDetail } : {}),
+        ...(requested.minimumShortfall ? { minimumShortfall: requested.minimumShortfall } : {}),
         previous: { status: "invalid", promo: previous.promoSelection, reason: previousResult.reason,
-          message: previousResult.message },
+          message: previousResult.message,
+          ...(previousResult.minimumShortfall ? { minimumShortfall: previousResult.minimumShortfall } : {}) },
       });
       if (requested.promo.kind === "none") {
         if (input.acknowledgeInvalidation !== true) {
           throw promoFailure(previousResult.reason, `${previousResult.message} Pilih promo lain atau lanjut tanpa promo.`, {
             previous: { status: "invalid", promo: previous.promoSelection, reason: previousResult.reason,
-              message: previousResult.message },
+              message: previousResult.message,
+              ...(previousResult.minimumShortfall ? { minimumShortfall: previousResult.minimumShortfall } : {}) },
+            baselineTotal: baseline.total,
             requiresContinueWithoutPromoAcknowledgement: true,
           });
         }
         requiresContinueWithoutPromoAcknowledgement = true;
       }
-      snapshot = requested.snapshot;
+      snapshot = requested.pricing;
       promo = requested.promo;
+      activeCandidate = requested.candidate;
       replacement = {
         previous: { status: "invalid", promo: previous.promoSelection, total: null,
           reason: previousResult.reason, message: previousResult.message },
-        candidate: { promo: promoSelectionOf(requested.promo), total: reviewPricingOf(requested.snapshot).total },
+        candidate: { promo: promoSelectionOf(requested.promo), total: reviewPricingOf(requested.pricing).total },
         direction: null,
         deltaTotal: null,
         requiresIncreaseConfirmation: false,
       };
     }
   } else if (!requested.ok) {
-    throw promoFailure(requested.reason, requested.message);
+    throw promoFailure(requested.reason, requested.message, {
+      ...(requested.targetDetail ? { targetDetail: requested.targetDetail } : {}),
+      ...(requested.minimumShortfall ? { minimumShortfall: requested.minimumShortfall } : {}),
+    });
   } else {
-    snapshot = requested.snapshot;
+    snapshot = requested.pricing;
     promo = requested.promo;
+    activeCandidate = requested.candidate;
   }
 
   const pricing = reviewPricingOf(snapshot);
   const deliverySnapshot = deliverySnapshotOf(pricing);
-  const contextFingerprint = buildCheckoutReviewContextFingerprint({ clientId,
-    contactPhone: input.contactPhone, contactEmail: input.contactEmail, branchId,
-    fulfillmentMethod: "delivery", pickupDate: null, pickupTime: null, deliverySnapshot, promo,
-    pricing, lines: linesForContext(snapshot),
+  const contextFingerprint = buildCheckoutReviewContextFingerprint({
+    clientId,
+    contactPhone: input.contactPhone,
+    contactEmail: input.contactEmail,
+    branchId,
+    fulfillmentMethod: "delivery",
+    pickupDate: null,
+    pickupTime: null,
+    deliverySnapshot,
+    promo,
+    pricing,
+    lines: linesForContext(snapshot, activeCandidate),
   });
   const { reviewToken, expiresAt } = createCheckoutReviewToken({
     contextFingerprint, promo,

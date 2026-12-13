@@ -75,6 +75,10 @@ const FIELD_ID: Record<string, string> = {
   "benefit.fixedAmount": "discount-fixed-amount",
   "benefit.rate": "discount-rate",
   "benefit.capAmount": "discount-cap",
+  goodsTarget: "discount-goods-target",
+  "goodsTarget.mode": "discount-goods-target",
+  "goodsTarget.brandIds": "discount-goods-target",
+  "goodsTarget.productIds": "discount-goods-target",
   "capacity.quotaCount": "discount-quota",
   "capacity.budgetAmount": "discount-budget",
   "capacity.perClientLimit": "discount-per-client",
@@ -183,9 +187,7 @@ export function DiscountOfferEditorClient({ offerId }: { offerId: string }) {
   const [simulation, setSimulation] = useState<SimulationResult | null>(null);
   const [simulationError, setSimulationError] = useState<string | null>(null);
   const [simForm, setSimForm] = useState<SimulationForm>({
-    variantId: "sim-1",
-    unitPrice: "150000",
-    quantity: "1",
+    lines: [{ variantId: "sim-1", unitPrice: "150000", quantity: "1" }],
     fulfillment: "pickup",
     shipping: "0",
   });
@@ -392,10 +394,14 @@ export function DiscountOfferEditorClient({ offerId }: { offerId: string }) {
         if (!saved) return;
         detail = saved;
       }
-      const quantity = Number(simForm.quantity);
-      if (!/^\d+$/.test(simForm.unitPrice) || !Number.isInteger(quantity) || quantity < 1) {
-        throw new ApiError("Isi harga satuan dan jumlah dengan angka bulat", "INPUT_INVALID", 400);
-      }
+      const lines = simForm.lines.map((line) => {
+        const variantId = line.variantId.trim();
+        const quantity = Number(line.quantity);
+        if (!variantId || !/^\d+$/.test(line.unitPrice) || !Number.isInteger(quantity) || quantity < 1) {
+          throw new ApiError("Isi variant ID, harga satuan, dan jumlah dengan angka bulat", "INPUT_INVALID", 400);
+        }
+        return { variantId, unitPrice: line.unitPrice, quantity };
+      });
       const result = await request<SimulationResult>(
         `/api/admin/discounts/${offerId}/simulate`,
         {
@@ -404,13 +410,7 @@ export function DiscountOfferEditorClient({ offerId }: { offerId: string }) {
             expectedDraftVersion: detail.draftVersion,
             fulfillmentMethod: simForm.fulfillment,
             shippingCost: simForm.fulfillment === "delivery" ? simForm.shipping : "0",
-            lines: [
-              {
-                variantId: simForm.variantId,
-                unitPrice: simForm.unitPrice,
-                quantity,
-              },
-            ],
+            lines,
           }),
         }
       );
@@ -629,9 +629,13 @@ export function DiscountOfferEditorClient({ offerId }: { offerId: string }) {
               ) : null}
               <DiscountSettingsSection
                 form={state.form}
+                targetLabels={state.targetLabels}
                 disabled={disabled}
                 fieldErrors={state.fieldErrors}
                 onChange={(patch) => dispatch({ type: "form", patch })}
+                onApplyTarget={(goodsTarget, labels) =>
+                  dispatch({ type: "target-apply", goodsTarget, labels })
+                }
               />
               {actionBar}
             </CardContent>
@@ -655,6 +659,7 @@ export function DiscountOfferEditorClient({ offerId }: { offerId: string }) {
         <TabsContent value="simulasi" className="min-w-0 space-y-6">
           <DiscountSimulationPanel
             form={simForm}
+            goodsTarget={state.form.goodsTarget}
             onFormChange={(patch) => setSimForm((current) => ({ ...current, ...patch }))}
             result={simulation}
             stale={simulationStale}

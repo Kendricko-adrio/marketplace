@@ -1,6 +1,11 @@
 import { createHash, randomUUID } from "crypto";
 import type { DiscountDraftIssue } from "@marketplace/db/src/discount-draft";
 import { createEmptyDiscountDraftConfiguration, parseDiscountDraftConfiguration } from "@marketplace/db/src/discount-draft";
+import {
+  parseRevisionGoodsTarget,
+  type GoodsTarget,
+  type RevisionGoodsTarget,
+} from "@marketplace/db/src/discount-target";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 
 import { db } from "@/db";
@@ -398,6 +403,8 @@ export interface DiscountOfferRevisionDto {
   createdAt: string;
   updatedAt: string;
   benefit: DiscountBenefitDto | null;
+  /** Aturan target barang immutable untuk revisi published; null pada revisi legacy/draft. */
+  goodsTarget?: RevisionGoodsTarget | null;
 }
 
 export interface DiscountOfferUsageDto {
@@ -649,6 +656,7 @@ function toRevisionDto(
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     benefit: toBenefitDto(benefit),
+    goodsTarget: row.goodsTarget ?? null,
   };
 }
 
@@ -815,6 +823,41 @@ async function loadOfferAggregate(
   const codes = options.forUpdate ? await codeQuery.for("update") : await codeQuery;
 
   return { offer, revisions, benefits, usage: usageRows[0] ?? null, codes };
+}
+
+/**
+ * Guard fail-closed bagi writer/simulasi legacy: menolak Offer yang revisi live
+ * atau draft-nya memiliki target terbatas (brand/produk) atau versi schema != 1,
+ * supaya jalur legacy tidak pernah menghapus target atau menerbitkan revisi
+ * bertarget sebagai promo umum.
+ */
+function assertLegacyOfferHasNoRestrictedTarget(aggregate: OfferAggregate): void {
+  const relevantRevisions = aggregate.revisions.filter(
+    (row) => row.publishedAt === null || row.id === aggregate.offer.currentRevisionId
+  );
+  for (const rev of relevantRevisions) {
+    const parsedRevTarget = parseRevisionGoodsTarget({
+      schemaVersion: rev.schemaVersion,
+      goodsTarget: rev.goodsTarget,
+    });
+    if (!parsedRevTarget.valid || parsedRevTarget.target.mode !== "all") {
+      throw new DiscountAdministrationError(
+        409,
+        "TARGET_LEGACY_UNSUPPORTED",
+        "Promo bertarget brand atau produk tidak dapat diubah melalui jalur legacy"
+      );
+    }
+    if (rev.publishedAt === null && rev.draftConfiguration !== null && rev.draftConfiguration !== undefined) {
+      const parsedDraft = parseDiscountDraftConfiguration(rev.draftConfiguration);
+      if (!parsedDraft.success || parsedDraft.configuration.goodsTarget.mode !== "all") {
+        throw new DiscountAdministrationError(
+          409,
+          "TARGET_LEGACY_UNSUPPORTED",
+          "Promo bertarget brand atau produk tidak dapat diubah melalui jalur legacy"
+        );
+      }
+    }
+  }
 }
 
 export async function readDetailDto(
@@ -2288,6 +2331,7 @@ export async function saveDiscountOfferDraft(
         );
       }
       const { offer } = aggregate;
+      assertLegacyOfferHasNoRestrictedTarget(aggregate);
       if (
         offer.version !== expectedOfferVersion ||
         offer.draftVersion !== expectedDraftVersion
@@ -2513,6 +2557,7 @@ export async function reviewDiscountOffer(
     throw new DiscountAdministrationError(404, "NOT_FOUND", "Offer not found");
   }
   const { offer } = aggregate;
+  assertLegacyOfferHasNoRestrictedTarget(aggregate);
   if (
     offer.version !== expectedOfferVersion ||
     offer.draftVersion !== expectedDraftVersion
@@ -2736,6 +2781,7 @@ export async function publishDiscountOffer(
         );
       }
       const { offer } = aggregate;
+      assertLegacyOfferHasNoRestrictedTarget(aggregate);
       if (
         offer.version !== expectedOfferVersion ||
         offer.draftVersion !== expectedDraftVersion ||
@@ -2962,6 +3008,10 @@ export interface SimulateDiscountOfferResult {
   draftRevisionId: string;
   draftVersion: number;
   benefit: OfferBenefitInput;
+  goodsTarget?: GoodsTarget;
+  targetSubtotal?: string;
+  minimumShortfall?: string | null;
+  targetMatched?: boolean;
   applied: boolean;
   eligible: boolean;
   minSubtotal: string;
@@ -3056,6 +3106,7 @@ export async function simulateDiscountOffer(
     throw new DiscountAdministrationError(404, "NOT_FOUND", "Offer not found");
   }
   const { offer } = aggregate;
+  assertLegacyOfferHasNoRestrictedTarget(aggregate);
   if (offer.draftVersion !== expectedDraftVersion) {
     throw new DiscountAdministrationError(
       409,

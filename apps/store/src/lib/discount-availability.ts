@@ -24,12 +24,25 @@ import {
   productVariants,
 } from "@/db";
 import {
+  computeMinimumShortfall,
   describeOfferEligibilityReason,
   evaluateOfferEligibility,
   parseMoney,
   type OfferEligibilityReason,
 } from "@marketplace/db/src/discount-eligibility";
+import {
+  formatGoodsTargetSummary,
+  getGoodsTargetIds,
+  parseRevisionGoodsTarget,
+  resolveGoodsTarget,
+  type GoodsTargetLabelEntry,
+} from "@marketplace/db/src/discount-target";
 import { readVariantProjections } from "@/lib/variant-price-projection";
+import {
+  buildTargetLines,
+  readTargetLabelsBatch,
+  readTargetLineFacts,
+} from "@/features/discounts/discount-target-repository";
 import { buildPricingSnapshot, type PricingLineInput, type PricingSnapshot } from "./versioned-pricing";
 import { getPpnRatePercent } from "./config";
 import type { OfferBenefitInput } from "@marketplace/db/src/discount-pricing";
@@ -47,6 +60,12 @@ export class DiscountAvailabilityError extends Error {
     super(message);
     this.name = "DiscountAvailabilityError";
   }
+}
+
+export interface AvailableOfferGoodsTargetDto {
+  mode: "all" | "brands" | "products";
+  summaryLabel: string;
+  targetNames: string[];
 }
 
 export interface AvailableOfferDto {
@@ -68,6 +87,10 @@ export interface AvailableOfferDto {
   eligible: boolean;
   reason: OfferEligibilityReason | null;
   reasonMessage: string | null;
+  /** Kekurangan nominal minimum belanja (basis target untuk promo terbatas). */
+  minimumShortfall?: string | null;
+  /** Informasi target barang aman untuk tampilan checkout. */
+  goodsTarget?: AvailableOfferGoodsTargetDto;
 }
 
 export interface AvailableOffersResult {
@@ -184,7 +207,14 @@ interface AvailabilityInput {
 
 export async function readAvailableOffers(input: AvailabilityInput, database: Database = db): Promise<AvailableOffersResult> {
   const result = await readOfferCandidates(input, database);
-  return { items: result.items.map(({ benefit, ...dto }) => { void benefit; return dto; }), nextCursor: result.nextCursor };
+  return {
+    items: result.items.map(({ benefit, eligibleLineKeys, ...dto }) => {
+      void benefit;
+      void eligibleLineKeys;
+      return dto;
+    }),
+    nextCursor: result.nextCursor,
+  };
 }
 
 /** Semua kandidat aktif, bukan semua histori; satu context dan satu batched usage read. */
@@ -246,6 +276,8 @@ async function readOfferCandidates(
       budgetAmount: discountOffers.budgetAmount,
       perClientLimit: discountOffers.perClientLimit,
       revisionId: discountOfferRevisions.id,
+      schemaVersion: discountOfferRevisions.schemaVersion,
+      goodsTarget: discountOfferRevisions.goodsTarget,
       name: discountOfferRevisions.name,
       minSubtotal: discountOfferRevisions.minSubtotal,
       startAt: discountOfferRevisions.startAt,
@@ -314,14 +346,69 @@ async function readOfferCandidates(
         );
   const clientUsage = new Map(clientUsageRows.map((row) => [row.offerId, row]));
 
-  const items: AvailablePromoCandidate[] = page.map((row) => {
+  const targetFacts = await readTargetLineFacts(
+    database,
+    context.lines.map((line) => line.variantId)
+  );
+  const singleBranch = context.linesByBranch.size === 1;
+  const targetLines = buildTargetLines(
+    context.lines.map((line, index) => ({
+      lineKey: singleBranch ? line.variantId : `promo-line-${index}`,
+      variantId: line.variantId,
+      effectiveLineAmount: (
+        BigInt(normalizeMoney(line.effectiveUnitPrice)) * BigInt(line.quantity)
+      ).toString(),
+    })),
+    targetFacts
+  );
+
+  // Evaluasi target lebih dahulu untuk menyaring promo publik yang tidak cocok
+  // atau memiliki data target rusak SEBELUM ranking dan pagination (AC7/AC11).
+  const evaluatedRows = page.flatMap((row) => {
+    const parsedTarget = parseRevisionGoodsTarget({
+      schemaVersion: row.schemaVersion,
+      goodsTarget: row.goodsTarget,
+    });
+    if (!parsedTarget.valid) {
+      return [];
+    }
+    const targetResult = resolveGoodsTarget(parsedTarget.target, targetLines);
+    if (parsedTarget.target.mode !== "all" && !targetResult.hasMatch) {
+      return [];
+    }
+    return [{ row, parsedTarget, targetResult }];
+  });
+
+  const brandIdsToLoad: string[] = [];
+  const productIdsToLoad: string[] = [];
+  for (const { parsedTarget } of evaluatedRows) {
+    if (parsedTarget.target.mode === "brands") {
+      brandIdsToLoad.push(...parsedTarget.target.brandIds);
+    } else if (parsedTarget.target.mode === "products") {
+      productIdsToLoad.push(...parsedTarget.target.productIds);
+    }
+  }
+  const freshTargetLabels =
+    brandIdsToLoad.length > 0 || productIdsToLoad.length > 0
+      ? await readTargetLabelsBatch(database, {
+          brandIds: brandIdsToLoad,
+          productIds: productIdsToLoad,
+        })
+      : new Map<string, string>();
+
+  const items: AvailablePromoCandidate[] = evaluatedRows.map(({ row, parsedTarget, targetResult }) => {
     const minSubtotal = normalizeMoney(row.minSubtotal);
+    const restricted = parsedTarget.target.mode !== "all";
     const eligibility = evaluateOfferEligibility({
       now,
       verifiedEmail: context.verifiedEmail,
       subtotalAfterMarkdown: context.subtotalAfterMarkdown.toString(),
       fulfillmentMethod: input.fulfillment?.fulfillmentMethod ?? "pickup",
       shippingBeforeSubsidy: input.fulfillment?.shippingBeforeSubsidy ?? "0",
+      targetEvaluation: {
+        hasMatch: targetResult.hasMatch,
+        targetSubtotal: targetResult.targetSubtotal,
+      },
       offer: {
         activationKind: "public",
         state: "enabled",
@@ -334,6 +421,7 @@ async function readOfferCandidates(
         budgetAmount: row.budgetAmount === null ? null : normalizeMoney(row.budgetAmount),
         perClientLimit: row.perClientLimit,
         benefit: benefitPayloadOf(row),
+        goodsTargetRestricted: restricted,
         usage: {
           reservedCount: row.reservedCount,
           consumedCount: row.consumedCount,
@@ -349,9 +437,42 @@ async function readOfferCandidates(
       row.benefitKind === "shipping"
         ? row.benefitKind
         : null;
+
+    const storedLabelMap = new Map(
+      parsedTarget.labels.map((entry) => [entry.id, entry.name] as const)
+    );
+    const labelEntries: GoodsTargetLabelEntry[] = getGoodsTargetIds(parsedTarget.target).map(
+      (id) => ({
+        id,
+        name: freshTargetLabels.get(id) ?? storedLabelMap.get(id) ?? id,
+      })
+    );
+    const goodsTargetDto: AvailableOfferGoodsTargetDto = {
+      mode: parsedTarget.target.mode,
+      summaryLabel: formatGoodsTargetSummary(parsedTarget.target, labelEntries),
+      targetNames: labelEntries.map((entry) => entry.name),
+    };
+
+    const relevantMinBasis =
+      benefitKind === "shipping"
+        ? context.subtotalAfterMarkdown.toString()
+        : restricted
+          ? targetResult.targetSubtotal
+          : context.subtotalAfterMarkdown.toString();
+    const minimumShortfall =
+      !eligibility.eligible && eligibility.reason === "MINIMUM_NOT_MET"
+        ? computeMinimumShortfall(minSubtotal, relevantMinBasis)
+        : null;
+    const reasonMessage = eligibility.eligible
+      ? null
+      : eligibility.reason === "MINIMUM_NOT_MET" && restricted && minimumShortfall
+        ? `Tambah Rp${BigInt(minimumShortfall).toLocaleString("id-ID")} lagi untuk produk yang memenuhi syarat.`
+        : describeOfferEligibilityReason(eligibility.reason);
+
     return {
       offerId: row.offerId,
-      benefit: eligibility.eligible ? benefitPayloadOf(row) as OfferBenefitInput : null,
+      benefit: eligibility.eligible ? (benefitPayloadOf(row) as OfferBenefitInput) : null,
+      eligibleLineKeys: restricted ? targetResult.matchedLineKeys : undefined,
       name: row.name ?? "",
       benefitAmount: eligibility.benefitAmount ?? "0",
       benefitKind,
@@ -361,9 +482,9 @@ async function readOfferCandidates(
       endsAt: row.endAt ? row.endAt.toISOString() : null,
       eligible: eligibility.eligible,
       reason: eligibility.reason,
-      reasonMessage: eligibility.eligible
-        ? null
-        : describeOfferEligibilityReason(eligibility.reason),
+      reasonMessage,
+      minimumShortfall,
+      goodsTarget: goodsTargetDto,
     };
   });
 

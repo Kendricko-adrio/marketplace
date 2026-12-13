@@ -315,14 +315,17 @@ Kontrak numbered dan kompatibilitas cursor: [API reference](../api-reference.md)
 | `GET /api/orders/{id}` | `promo` status milik order customer |
 | `GET /api/admin/orders/{id}` | `promo` read-only untuk ops |
 
-Modul: `packages/db/src/discount-eligibility.ts` (pure eligibility),
+Modul: `packages/db/src/discount-target.ts` (kontrak `GoodsTarget` & evaluator
+fail-closed), `packages/db/src/discount-eligibility.ts` (pure eligibility),
 `packages/db/src/discount-pricing.ts` (pure money/allocation),
-`apps/store/src/lib/discount-availability.ts` (discovery read-only),
-`discount-selection.ts` (evaluasi kandidat), `discount-reservation.ts`
-(lock + re-evaluasi + insert/counter/allocation), `discount-lifecycle.ts`
-(consume/release/late review), `promo-replacement.ts` (perbandingan total final +
-persetujuan terikat fingerprint), serta integrasi `order-finalize.ts`,
-`jubelio-sales-lifecycle.ts`, dan `checkout-recovery.ts`.
+`apps/store/src/features/discounts/discount-target-repository.ts` (lookup batch
+fakta katalog & label), `apps/store/src/features/checkout/preview-target-promo-service.ts`
+(preview target tunggal/multi-cabang), `apps/store/src/lib/discount-availability.ts`
+(discovery read-only), `discount-selection.ts` (evaluasi kandidat),
+`discount-reservation.ts` (lock + re-evaluasi + insert/counter/allocation),
+`discount-lifecycle.ts` (consume/release/late review), `promo-replacement.ts`
+(perbandingan total final + persetujuan terikat fingerprint), serta integrasi
+`order-finalize.ts`, `jubelio-sales-lifecycle.ts`, dan `checkout-recovery.ts`.
 
 ## 8. Verifikasi
 
@@ -340,7 +343,18 @@ persetujuan terikat fingerprint), serta integrasi `order-finalize.ts`,
   late settlement lewat public lifecycle interface.
 - `apps/store/src/lib/checkout-review.test.ts` — binding fingerprint promo.
 - `e2e/store/discounts-coupon-mock.spec.ts` — picker → total → place →
-  provider line discount → order detail → paid-but-blocked (mock-only).
+  provider line discount → order detail → paid-but-blocked (mock-only), termasuk
+  kasus target voucher Fase 6 (discovery >10 promo, `Lihat target`, kode manual
+  tidak cocok, invalidasi brand).
+- `packages/db/src/discount-target.test.ts` & `apps/store/src/features/checkout/target-promo.db.test.ts` —
+  unit evaluator target dan integrasi PostgreSQL disposable lintas cabang,
+  perubahan katalog, dan review basi.
+- `e2e/store/target-voucher.spec.ts` — alur non-mock deterministik dari admin
+  publish voucher brand hingga checkout lintas cabang, verifikasi alokasi DB
+  15.000 / 25.000 / 0, provider lokal, replay idempoten pasca pergantian brand
+  (AC4), kuota habis, dan invalidasi AC9 (`4/4` lulus pada DB disposable
+  `marketplace_discounts_test_f6_t4x`, 2026-12-13; rincian:
+  [`.scratch/feedback-new/fase-6/ticket/verifikasi.md`](../../.scratch/feedback-new/fase-6/ticket/verifikasi.md)).
 
 ## 8a. Ops read, privacy, dan pause (ticket 12)
 
@@ -474,3 +488,86 @@ global/per-client dipakai bersama, `consumed` tetap mensyaratkan order. Pelepasa
 hanya terjadi setelah kegagalan definitif (SO ditolak sebelum diterapkan atau
 cancel SO terkonfirmasi) atau reservation kedaluwarsa yang belum pernah dikirim,
 dan baris `released` tetap disimpan sebagai bukti.
+
+## 10. Target voucher brand dan produk (Fase 6)
+
+> **Verifikasi (2026-12-13):** AC1–AC12 **Verified** pada DB disposable
+> `marketplace_discounts_test_f6_t4x` (PostgreSQL 16.14): `verify:types:store`/
+> `admin` lulus, unit+DB `2.830 passed / 39 skipped / 0 failed`, mock E2E
+> `33/33`, non-mock E2E `target-voucher.spec.ts` `4/4` (provider lokal), dan
+> review UX 9 screenshot (`360×800`, `768×1024`, `1280×800`). Rincian:
+> [`.scratch/feedback-new/fase-6/ticket/verifikasi.md`](../../.scratch/feedback-new/fase-6/ticket/verifikasi.md).
+> **Catatan operasional:** DB development lokal tidak diubah dan rollout/deployment
+> dilakukan terpisah (tidak ada konfigurasi deployment baru).
+
+Promo potongan barang (`fixed_goods` dan `percentage_goods`) pada jalur Coupon
+publik maupun Manual Promo Code dapat dibatasi ke **Brand tertentu** atau
+**Produk tertentu** (mencakup seluruh varian/size/warna produk induk). Voucher
+ongkir (`shipping`) tidak memiliki target produk dan tetap mengikuti aturan
+existing.
+
+### Evaluasi server-side dan alokasi lintas cabang
+
+- `apps/store/src/features/discounts/discount-target-repository.ts`
+  (`readTargetLineFacts`, `readTargetLabelsBatch`, `buildTargetLines`) memuat
+  identitas `productId` dan `brandId` katalog terkini secara batch dari server.
+  Browser tidak pernah menetapkan subtotal target, daftar barang eligible, atau
+  alokasi diskon.
+- Setiap baris diikat ke `lineKey` (`variantId` untuk satu cabang,
+  `${branchId}\u0000${variantId}` untuk multi-cabang) agar varian yang sama di
+  cabang berbeda tidak tercampur.
+- **Subtotal Target** = jumlah `effectiveUnitPrice × quantity` (setelah
+  Markdown) dari seluruh baris target lintas cabang. Minimum belanja,
+  kekurangan (`minimumShortfall`), batas potongan nominal (dibatasi sebesar
+  Subtotal Target; sisa hangus), dan basis persentase memakai Subtotal Target
+  saja. Minimum `0` tetap mensyaratkan minimal satu barang cocok; Redemption
+  bernilai `0` tidak pernah dibuat.
+- Benefit dihitung sekali di tingkat grup lalu dialokasikan proporsional dalam
+  Rupiah utuh (largest remainder + tie-break deterministik) **hanya ke baris
+  target bernilai positif**. Baris non-target dan cabang tanpa target menerima
+  `Rp0`, dan alokasi nol **tidak** ditulis ke `order_discount_allocation`.
+- **Contoh acuan lintas cabang:** Cabang A Adidas Rp150.000 + Cabang B Adidas
+  Rp250.000 + Nike Rp100.000, voucher Adidas 10% minimum Rp400.000 → Subtotal
+  Target Rp400.000, benefit grup Rp40.000, alokasi item Rp15.000 / Rp25.000 /
+  Rp0, barang bersih grup Rp460.000, tepat 1 `discount_redemption` dan 1
+  pemakaian kuota.
+
+### Discovery publik, kode manual, dan invalidasi review
+
+- **Discovery (`POST /api/discounts/available`):** promo publik bertarget tanpa
+  barang cocok disembunyikan **sebelum** ranking dan pagination 10 item
+  (`totalItems`, `totalPages`, dan `selectedOfferUnavailable` mencerminkan hasil
+  setelah penyaringan target). Promo yang cocok namun kurang dari minimum tampil
+  nonaktif (`eligible: false`, `reason: "MIN_SUBTOTAL_NOT_MET"`,
+  `minimumShortfall` atas barang target saja) sementara tombol **Lihat target**
+  tetap aktif untuk membuka daftar nama target di dalam modal checkout.
+- **Kode manual:** tunduk pada aturan target yang sama dan tidak pernah masuk
+  discovery publik. Hanya kode sah yang lolos pemeriksaan existing mengembalikan
+  pesan target aman (`describeTargetMismatchMessage`) plus `targetDetail` untuk
+  aksi **Lihat target**; percobaan gagal tidak menghapus promo valid yang sudah
+  aktif.
+- **Review fingerprint & invalidasi (`previewTargetPromo`, `checkout-review.ts`):**
+  fingerprint review menyertakan `goodsDiscountAmount` per baris, sehingga
+  perubahan katalog/keranjang yang memindahkan penerima diskon tetap ditolak
+  `409 CHECKOUT_REVIEW_REQUIRED` **meskipun nominal total akhir sama**.
+- Saat promo yang sudah direview gugur (mis. brand katalog berubah), checkout
+  menahan pembayaran (`Bayar Sekarang` nonaktif) dan menampilkan alert existing
+  **`Promo sebelumnya tidak lagi berlaku`** (`PromoSelector.tsx`) beserta alasan,
+  perubahan total bila comparable, serta aksi **Pilih promo lain** dan **Lanjut
+  tanpa promo** (diikuti re-review tanpa promo sebelum membayar).
+- Di dalam transaksi place-order, `lockAndEvaluateOfferReservation`
+  (`discount-reservation.ts`) mengevaluasi ulang target, minimum, kapasitas, dan
+  alokasi sebelum commit. Revisi target rusak atau `schema_version` tak dikenal
+  ditolak secara **fail-closed** (tidak pernah jatuh balik ke semua produk).
+
+### Urutan rollout aman dan larangan rollback
+
+1. Terapkan migrasi schema `packages/db/drizzle/0060_curved_lockheed.sql`
+   sebelum menjalankan aplikasi yang membaca `discount_offer_revision.goods_target`.
+2. Deploy seluruh reader (`apps/store` dan `apps/admin`) terlebih dahulu agar
+   semua jalur checkout dan admin mengenali `schema_version = 2` secara
+   fail-closed.
+3. Baru publish promo bertarget brand/produk setelah seluruh reader aktif.
+4. **Jangan rollback ke reader lama** selama masih ada promo bertarget aktif,
+   karena reader lama mengabaikan `goods_target` dan dapat mendiskon seluruh
+   keranjang.

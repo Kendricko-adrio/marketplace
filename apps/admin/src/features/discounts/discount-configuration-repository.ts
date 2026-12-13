@@ -13,8 +13,16 @@ import {
   mapDatabaseError, SAVE_DRAFT_AUDIT_ACTION, PUBLISH_AUDIT_ACTION,
 } from "@/lib/discounts-administration";
 import { parseDiscountDraftConfiguration, type DiscountDraftConfiguration } from "@marketplace/db/src/discount-draft";
+import {
+  ALL_GOODS_TARGET,
+  buildRevisionGoodsTarget,
+  parseRevisionGoodsTarget,
+  type GoodsTarget,
+  type GoodsTargetLabelEntry,
+} from "@marketplace/db/src/discount-target";
 import type { DiscountEditorDetail } from "./discount-editor-contracts";
 import { assertDiscountConfigurationAccess, canViewDiscountConfigurationLiterals } from "./discount-configuration-policy";
+import { resolveTargetIds, type ResolvedTargetIds } from "./discount-targets-repository";
 
 type Revision = typeof discountOfferRevisions.$inferSelect;
 type Receipt = typeof discountAdminRequests.$inferSelect;
@@ -25,29 +33,83 @@ export interface DiscountConfigurationSession {
   receipt: Receipt | null;
   liveConfiguration: DiscountDraftConfiguration;
   inspectCommitments(): Promise<{ drift: boolean; maxClientCommitment: number; conflictingProposalIndexes: number[] }>;
+  resolveTargetIds(target: GoodsTarget): Promise<ResolvedTargetIds>;
   save(configuration: DiscountDraftConfiguration): Promise<DiscountEditorDetail>;
-  publish(configuration: DiscountDraftConfiguration, stateAfter: string, policyChanged: boolean): Promise<DiscountEditorDetail>;
+  publish(
+    configuration: DiscountDraftConfiguration,
+    stateAfter: string,
+    policyChanged: boolean,
+    resolvedTargetLabels?: readonly GoodsTargetLabelEntry[],
+  ): Promise<DiscountEditorDetail>;
   recordReceipt(requestKey: string, fingerprint: string, result: DiscountEditorDetail, action?: "save_configuration" | "publish_configuration"): Promise<void>;
 }
 
-/** Baseline transisi dari projection legacy; tidak mengubah kolom live. */
+/** Baseline transisi dari projection legacy/live; tidak mengubah kolom live. */
 function legacyConfiguration(detail: DiscountEditorDetail | Awaited<ReturnType<typeof readDetailDto>>): DiscountDraftConfiguration {
   if (!detail) throw new Error("Missing discount aggregate");
   const revision = detail.draftRevision ?? detail.liveRevision;
   const benefit = revision?.benefit;
+  let goodsTarget: GoodsTarget = { ...ALL_GOODS_TARGET };
+  if (revision) {
+    const parsedTarget = parseRevisionGoodsTarget({
+      schemaVersion: revision.schemaVersion,
+      goodsTarget: revision.goodsTarget ?? null,
+    });
+    if (!parsedTarget.valid) {
+      throw new DiscountAdministrationError(409, "DRAFT_INVALID", "Target pada revisi existing tidak sesuai kontrak yang didukung");
+    }
+    goodsTarget = parsedTarget.target;
+  }
   const parsed = parseDiscountDraftConfiguration({
-    draftSchemaVersion: 1, name: revision?.name ?? null, currency: "IDR",
+    draftSchemaVersion: 2, name: revision?.name ?? null, currency: "IDR",
     minSubtotal: revision?.minSubtotal ?? null, startAt: revision?.startAt ?? null, endAt: revision?.endAt ?? null,
     benefit: !benefit ? null : benefit.kind === "fixed_goods"
       ? { kind: benefit.kind, paramsVersion: benefit.paramsVersion, fixedAmount: benefit.fixedAmount }
       : benefit.kind === "shipping"
         ? { kind: benefit.kind, paramsVersion: benefit.paramsVersion, capAmount: benefit.capAmount }
         : { kind: benefit.kind, paramsVersion: benefit.paramsVersion, rate: benefit.rate, capAmount: benefit.capAmount },
+    goodsTarget,
     capacity: { quotaCount: detail.quotaCount, budgetAmount: detail.budgetAmount, perClientLimit: detail.perClientLimit },
     codeChanges: { proposedCodes: [], states: [] },
   });
   if (!parsed.success) throw new DiscountAdministrationError(409, "DRAFT_INVALID", "Draft existing tidak sesuai kontrak yang didukung");
   return parsed.configuration;
+}
+
+async function resolveEditorTargetLabels(
+  tx: Executor,
+  draftTarget: GoodsTarget,
+  liveRevision: DiscountEditorDetail["liveRevision"] | null,
+): Promise<Record<string, string>> {
+  const labels: Record<string, string> = {};
+  const liveParsed = liveRevision
+    ? parseRevisionGoodsTarget({
+        schemaVersion: liveRevision.schemaVersion,
+        goodsTarget: liveRevision.goodsTarget ?? null,
+      })
+    : null;
+  if (liveParsed?.valid) {
+    for (const entry of liveParsed.labels) {
+      labels[entry.id] = entry.name;
+    }
+  }
+  const brandIds = new Set<string>();
+  const productIds = new Set<string>();
+  if (draftTarget.mode === "brands") draftTarget.brandIds.forEach((id) => brandIds.add(id));
+  if (draftTarget.mode === "products") draftTarget.productIds.forEach((id) => productIds.add(id));
+  if (liveParsed?.valid) {
+    if (liveParsed.target.mode === "brands") liveParsed.target.brandIds.forEach((id) => brandIds.add(id));
+    if (liveParsed.target.mode === "products") liveParsed.target.productIds.forEach((id) => productIds.add(id));
+  }
+  if (brandIds.size > 0) {
+    const resolved = await resolveTargetIds({ mode: "brands", brandIds: Array.from(brandIds) }, tx);
+    for (const entry of resolved.labels) labels[entry.id] = entry.name;
+  }
+  if (productIds.size > 0) {
+    const resolved = await resolveTargetIds({ mode: "products", productIds: Array.from(productIds) }, tx);
+    for (const entry of resolved.labels) labels[entry.id] = entry.name;
+  }
+  return labels;
 }
 
 async function readEditorDetail(tx: Executor, offerId: string, includeLiterals: boolean): Promise<DiscountEditorDetail> {
@@ -63,7 +125,8 @@ async function readEditorDetail(tx: Executor, offerId: string, includeLiterals: 
   const configuration = includeLiterals ? parsed.configuration : {
     ...parsed.configuration, codeChanges: { proposedCodes: [], states: [] },
   };
-  return { ...detail, draftConfiguration: configuration, configurationSource: source };
+  const targetLabels = await resolveEditorTargetLabels(tx, configuration.goodsTarget, detail.liveRevision);
+  return { ...detail, draftConfiguration: configuration, configurationSource: source, targetLabels };
 }
 
 async function lockOffer(tx: Executor, offerId: string): Promise<void> {
@@ -109,12 +172,18 @@ async function saveSnapshot(
 async function publishSnapshot(
   tx: Executor, detail: DiscountEditorDetail, actor: LoadedPolicy, actorUserId: string,
   configuration: DiscountDraftConfiguration, stateAfter: string, policyChanged: boolean,
+  resolvedTargetLabels: readonly GoodsTargetLabelEntry[] = [],
 ): Promise<DiscountEditorDetail> {
   const draftId = detail.draftRevision?.id;
+  const draftRevisionNo = detail.draftRevision?.revisionNo ?? null;
   const benefit = configuration.benefit;
   if (!draftId || !benefit || configuration.name === null || configuration.minSubtotal === null || configuration.capacity.perClientLimit === null) {
     throw new DiscountAdministrationError(409, "OFFER_NOT_PUBLISHABLE", "Draft belum lengkap");
   }
+  if (benefit.kind === "shipping" && configuration.goodsTarget.mode !== "all") {
+    throw new DiscountAdministrationError(409, "OFFER_NOT_PUBLISHABLE", "Voucher ongkir tidak mendukung target brand atau produk");
+  }
+  const revisionTarget = buildRevisionGoodsTarget(configuration.goodsTarget, resolvedTargetLabels);
   const now = new Date();
   // Kolom published lengkap baru dimaterialisasikan di commit publish.
   await tx.insert(discountBenefits).values({
@@ -148,6 +217,8 @@ async function publishSnapshot(
     name: configuration.name, currency: configuration.currency, minSubtotal: configuration.minSubtotal,
     startAt: configuration.startAt ? new Date(configuration.startAt) : null,
     endAt: configuration.endAt ? new Date(configuration.endAt) : null,
+    schemaVersion: revisionTarget.schemaVersion,
+    goodsTarget: revisionTarget.goodsTarget,
     draftConfiguration: configuration, publishedAt: now, updatedAt: now,
   }).where(and(eq(discountOfferRevisions.id, draftId), sql`${discountOfferRevisions.publishedAt} is null`));
   await tx.update(discountOffers).set({
@@ -156,15 +227,27 @@ async function publishSnapshot(
     perClientLimit: configuration.capacity.perClientLimit,
     policyVersion: detail.policyVersion + (policyChanged ? 1 : 0), version: detail.version + 1, updatedAt: now,
   }).where(eq(discountOffers.id, detail.id));
+  const beforeLiveTarget = detail.liveRevision
+    ? parseRevisionGoodsTarget({
+        schemaVersion: detail.liveRevision.schemaVersion,
+        goodsTarget: detail.liveRevision.goodsTarget ?? null,
+      })
+    : null;
   await writeAuditEvent(tx, {
     actorId: actorUserId, actorIdentity: actorUserId, action: PUBLISH_AUDIT_ACTION,
     entityType: "discount_offer", entityId: detail.id, policyVersion: actor.policyVersion, branchScope: "global",
     changes: {
+      revisionId: draftId, revisionNo: draftRevisionNo,
       fromRevisionId: detail.currentRevisionId, toRevisionId: draftId, fromState: detail.state, toState: stateAfter,
-      before: { quotaCount: detail.quotaCount, budgetAmount: detail.budgetAmount, perClientLimit: detail.perClientLimit },
+      before: {
+        quotaCount: detail.quotaCount, budgetAmount: detail.budgetAmount, perClientLimit: detail.perClientLimit,
+        goodsTarget: beforeLiveTarget?.valid ? beforeLiveTarget.target : null,
+      },
       after: { ...configuration, codeChanges: {
         proposedCodes: configuration.codeChanges.proposedCodes.map(maskPromoCode), states: configuration.codeChanges.states,
-      } }, policyVersionAfter: detail.policyVersion + (policyChanged ? 1 : 0),
+      } },
+      goodsTarget: revisionTarget.goodsTarget,
+      policyVersionAfter: detail.policyVersion + (policyChanged ? 1 : 0),
     },
   });
   return readEditorDetail(tx, detail.id, true);
@@ -201,13 +284,14 @@ export async function withLockedDiscountConfiguration<T>(
           const conflicts = new Set(existing.map((row) => row.code));
           return { drift: drift.detected, maxClientCommitment, conflictingProposalIndexes: proposals.flatMap((code, index) => conflicts.has(code) ? [index] : []) };
         },
+        resolveTargetIds: async (target) => resolveTargetIds(target, tx),
         save: async (configuration) => {
           await assertDiscountConfigurationAccess(session, "save");
           return saveSnapshot(tx, detail, actor, input.actorUserId, configuration);
         },
-        publish: async (configuration, stateAfter, policyChanged) => {
+        publish: async (configuration, stateAfter, policyChanged, resolvedTargetLabels) => {
           await assertDiscountConfigurationAccess(session, "publish");
-          return publishSnapshot(tx, detail, actor, input.actorUserId, configuration, stateAfter, policyChanged);
+          return publishSnapshot(tx, detail, actor, input.actorUserId, configuration, stateAfter, policyChanged, resolvedTargetLabels);
         },
         recordReceipt: async (requestKey, fingerprint, result, action = "save_configuration") => {
           requireDiscountEditor(actor);

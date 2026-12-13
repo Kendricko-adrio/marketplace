@@ -13,13 +13,14 @@ function configuration(
   overrides: Partial<DiscountDraftConfiguration> = {}
 ): DiscountDraftConfiguration {
   return {
-    draftSchemaVersion: 1,
+    draftSchemaVersion: 2,
     name: "Diskon Sepatu",
     currency: "IDR",
     minSubtotal: "0",
     startAt: "2026-03-01T10:00:00.000Z",
     endAt: null,
     benefit: { kind: "percentage_goods", paramsVersion: 1, rate: "12.5", capAmount: "20000" },
+    goodsTarget: { mode: "all" },
     capacity: { quotaCount: 100, budgetAmount: "1000000", perClientLimit: 1 },
     codeChanges: { proposedCodes: [], states: [] },
     ...overrides,
@@ -86,6 +87,7 @@ function detail(
     },
     draftConfiguration: empty,
     configurationSource: "draft",
+    targetLabels: {},
     ...overrides,
   };
 }
@@ -314,6 +316,39 @@ describe("buildDraftConfiguration", () => {
         state: "archived",
       },
     ]);
+  });
+
+  it("menyertakan target brand/produk versi 2, menandai dirty, dan mereset target ke all untuk ongkir", () => {
+    const initial = createDiscountEditorState(detail());
+    expect(initial.form.goodsTarget).toEqual({ mode: "all" });
+
+    const withBrands = discountEditorReducer(initial, {
+      type: "target-apply",
+      goodsTarget: { mode: "brands", brandIds: ["brand-b", "brand-a"] },
+      labels: { "brand-a": "Adidas", "brand-b": "Nike" },
+    });
+    expect(withBrands.dirty).toBe(true);
+    expect(withBrands.targetLabels["brand-a"]).toBe("Adidas");
+
+    const builtBrands = buildDraftConfiguration(withBrands.form, withBrands);
+    expect(builtBrands.ok).toBe(true);
+    if (!builtBrands.ok) return;
+    expect(builtBrands.configuration.draftSchemaVersion).toBe(2);
+    expect(builtBrands.configuration.goodsTarget).toEqual({
+      mode: "brands",
+      brandIds: ["brand-a", "brand-b"],
+    });
+
+    const shippingForm = {
+      ...withBrands.form,
+      benefitKind: "shipping" as const,
+      capAmount: "20000",
+      goodsTarget: { mode: "all" as const },
+    };
+    const builtShipping = buildDraftConfiguration(shippingForm, withBrands);
+    expect(builtShipping.ok).toBe(true);
+    if (!builtShipping.ok) return;
+    expect(builtShipping.configuration.goodsTarget).toEqual({ mode: "all" });
   });
 });
 

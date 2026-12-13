@@ -45,10 +45,8 @@ import { QuoteDeliveryError, quoteDelivery, type DeliveryQuoteService } from "@/
 import { createJubelioShipmentGateway } from "@/lib/jubelio-shipment-client";
 import {
   calculateMultiBranchPricing,
-  type MultiBranchOfferBenefitInput,
   type MultiBranchPricingResult,
 } from "@/lib/multi-branch-pricing";
-import type { OfferBenefitInput } from "@marketplace/db/src/discount-pricing";
 import {
   admitCheckoutRequest,
   carriesManualPromoCode,
@@ -58,15 +56,16 @@ import { CheckoutInputError, readCheckoutJson } from "@/lib/checkout-input";
 import { validatePickupSlot } from "@/lib/pickup-validation";
 import { getDiscountsContractVersion } from "@/lib/config";
 import { buildPricingSnapshot, PricingContractError, type PricingSnapshot } from "@/lib/versioned-pricing";
-import { evaluatePricing } from "@marketplace/db/src/discount-pricing";
-import type { OfferEligibilityReason } from "@marketplace/db/src/discount-eligibility";
+import { mapOfferReasonToHttp, type PublicOfferCandidate } from "@/lib/discount-selection";
 import {
-  evaluateSelectedManualCode,
-  evaluateSelectedOffer,
-  evaluateSelectedPublicOffer,
-  mapOfferReasonToHttp,
-  offerReasonMessage,
-} from "@/lib/discount-selection";
+  buildRestrictedSelectionLineTarget,
+  previewTargetPromo,
+  type PromoReviewResult,
+} from "@/features/checkout/preview-target-promo-service";
+import {
+  readTargetLineFacts,
+  type TargetLineFact,
+} from "@/features/discounts/discount-target-repository";
 import { readVariantProjections } from "@/lib/variant-price-projection";
 import {
   CheckoutTaxUnavailableError,
@@ -308,22 +307,6 @@ const multiBranchPreviewRequestSchema = z
     path: ["acknowledgeInvalidation"],
   });
 
-function toMultiBranchOfferBenefit(
-  benefit: OfferBenefitInput
-): MultiBranchOfferBenefitInput {
-  if (benefit.kind === "fixed_goods") {
-    return { kind: "fixed_goods", amount: String(benefit.fixedAmount) };
-  }
-  if (benefit.kind === "percentage_goods") {
-    return {
-      kind: "percentage_goods",
-      rate: String(benefit.rate),
-      capAmount: benefit.capAmount === null ? null : String(benefit.capAmount),
-    };
-  }
-  return { kind: "shipping", capAmount: String(benefit.capAmount) };
-}
-
 async function handleMultiBranchPreview(
   clientId: string,
   input: z.infer<typeof multiBranchPreviewRequestSchema>
@@ -513,126 +496,59 @@ async function handleMultiBranchPreview(
     return verifiedEmail;
   };
 
-  type MultiPromoEval =
-    | { ok: true; result: MultiBranchPricingResult; promo: CheckoutReviewPromo }
-    | { ok: false; reason: OfferEligibilityReason; message: string };
-
-  const toMultiEval = (
-    evaluation: Awaited<ReturnType<typeof evaluateSelectedPublicOffer>>
-  ): MultiPromoEval => {
-    if (!evaluation.ok) {
-      return {
-        ok: false,
-        reason: evaluation.reason,
-        message: offerReasonMessage(evaluation.reason),
-      };
-    }
-    const candidate = evaluation.candidate;
-    const result = calculateMultiBranchPricing({
-      branches: branchPricingInputs,
-      ppnRatePercent: providerTax.ratePercent,
-      providerTax,
-      offerBenefit: toMultiBranchOfferBenefit(candidate.benefit),
-    });
-    return {
-      ok: true,
-      result,
-      promo:
-        candidate.activationKind === "manual_only" && candidate.codeId
-          ? {
-              kind: "manual",
-              offerId: candidate.offerId,
-              codeId: candidate.codeId,
-              revisionId: candidate.revisionId,
-              benefitId: candidate.benefitId,
-              benefitAmount:
-                candidate.benefit.kind === "shipping"
-                  ? result.group.shippingSubsidy
-                  : result.group.goodsDiscount,
-            }
-          : {
-              kind: "public",
-              offerId: candidate.offerId,
-              revisionId: candidate.revisionId,
-              benefitId: candidate.benefitId,
-              benefitAmount:
-                candidate.benefit.kind === "shipping"
-                  ? result.group.shippingSubsidy
-                  : result.group.goodsDiscount,
-            },
-    };
+  let multiTargetFactsCache: ReadonlyMap<string, TargetLineFact> | null = null;
+  const resolveMultiTargetFacts = async (): Promise<ReadonlyMap<string, TargetLineFact>> => {
+    if (multiTargetFactsCache) return multiTargetFactsCache;
+    multiTargetFactsCache = await readTargetLineFacts(
+      db,
+      selected.map((row) => row.variantId)
+    );
+    return multiTargetFactsCache;
   };
 
   const evaluateMultiSelection = async (
     selection: z.infer<typeof promoSelectionSchema>
-  ): Promise<MultiPromoEval> => {
+  ): Promise<PromoReviewResult<MultiBranchPricingResult>> => {
     if (selection.kind === "none") {
-      return { ok: true, result: baselineResult, promo: { kind: "none" } };
+      return { ok: true, pricing: baselineResult, promo: { kind: "none" }, candidate: null };
     }
     const emailVerified = await ensureVerifiedEmail();
-    const deliveryMeta = hasDelivery
-      ? {
-          fulfillmentMethod: "delivery" as const,
-          shippingBeforeSubsidy: baselineResult.group.shippingBeforeSubsidy,
-        }
-      : { fulfillmentMethod: "pickup" as const, shippingBeforeSubsidy: "0" };
-    if (selection.kind === "manual") {
-      return toMultiEval(
-        await evaluateSelectedManualCode({
-          code: selection.code,
-          clientId,
-          verifiedEmail: emailVerified,
-          subtotalAfterMarkdown: baselineResult.group.subtotal,
-          ...deliveryMeta,
-        })
-      );
-    }
-    return toMultiEval(
-      await evaluateSelectedPublicOffer({
-        offerId: selection.offerId,
-        clientId,
-        verifiedEmail: emailVerified,
-        subtotalAfterMarkdown: baselineResult.group.subtotal,
-        ...deliveryMeta,
-      })
-    );
+    return previewTargetPromo({
+      mode: "multi",
+      clientId,
+      verifiedEmail: emailVerified,
+      selection,
+      branchPricingInputs,
+      baselineResult,
+      ppnRatePercent: providerTax.ratePercent,
+      providerTax,
+      hasDelivery,
+      resolveTargetFacts: resolveMultiTargetFacts,
+    });
   };
 
   const evaluateMultiPrevious = async (
     selection: z.infer<typeof previousSelectionSchema>
-  ): Promise<MultiPromoEval> => {
+  ): Promise<PromoReviewResult<MultiBranchPricingResult>> => {
     if (selection.kind === "none") {
-      return { ok: true, result: baselineResult, promo: { kind: "none" } };
+      return { ok: true, pricing: baselineResult, promo: { kind: "none" }, candidate: null };
     }
     const emailVerified = await ensureVerifiedEmail();
-    const deliveryMeta = hasDelivery
-      ? {
-          fulfillmentMethod: "delivery" as const,
-          shippingBeforeSubsidy: baselineResult.group.shippingBeforeSubsidy,
-        }
-      : { fulfillmentMethod: "pickup" as const, shippingBeforeSubsidy: "0" };
-    if (selection.kind === "manual") {
-      return toMultiEval(
-        await evaluateSelectedOffer({
-          offerId: selection.offerId,
-          clientId,
-          verifiedEmail: emailVerified,
-          subtotalAfterMarkdown: baselineResult.group.subtotal,
-          channel: "manual",
-          codeId: selection.codeId,
-          ...deliveryMeta,
-        })
-      );
-    }
-    return toMultiEval(
-      await evaluateSelectedPublicOffer({
-        offerId: selection.offerId,
-        clientId,
-        verifiedEmail: emailVerified,
-        subtotalAfterMarkdown: baselineResult.group.subtotal,
-        ...deliveryMeta,
-      })
-    );
+    return previewTargetPromo({
+      mode: "multi",
+      clientId,
+      verifiedEmail: emailVerified,
+      selection:
+        selection.kind === "manual"
+          ? { kind: "manual_previous", offerId: selection.offerId, codeId: selection.codeId }
+          : selection,
+      branchPricingInputs,
+      baselineResult,
+      ppnRatePercent: providerTax.ratePercent,
+      providerTax,
+      hasDelivery,
+      resolveTargetFacts: resolveMultiTargetFacts,
+    });
   };
 
   const reviewPricingOfGroup = (res: MultiBranchPricingResult): CheckoutReviewPricing => ({
@@ -655,9 +571,16 @@ async function handleMultiBranchPreview(
 
   const fingerprintOfGroup = (
     res: MultiBranchPricingResult,
-    chosenPromo: CheckoutReviewPromo
-  ) =>
-    buildMultiBranchCheckoutReviewContextFingerprint({
+    chosenPromo: CheckoutReviewPromo,
+    candidate: PublicOfferCandidate | null
+  ) => {
+    const discountByBranchVariant = new Map<string, string>();
+    for (const b of res.branches) {
+      for (const line of b.snapshot.lines) {
+        discountByBranchVariant.set(`${b.branchId}\u0000${line.variantId}`, line.goodsDiscountAmount);
+      }
+    }
+    return buildMultiBranchCheckoutReviewContextFingerprint({
       clientId,
       contactPhone: input.phone,
       contactEmail: input.email,
@@ -673,18 +596,29 @@ async function handleMultiBranchPreview(
       })),
       promo: chosenPromo,
       pricing: reviewPricingOfGroup(res),
-      lines: selected.map((row) => ({
-        cartItemId: row.cartItemId,
-        variantId: row.variantId,
-        branchId: row.branchId!,
-        quantity: row.quantity,
-        sourceUnitPrice: row.variantPrice,
-      })),
+      lines: selected.map((row) => {
+        const lineKey = `${row.branchId!}\u0000${row.variantId}`;
+        return {
+          cartItemId: row.cartItemId,
+          variantId: row.variantId,
+          branchId: row.branchId!,
+          quantity: row.quantity,
+          sourceUnitPrice: row.variantPrice,
+          ...buildRestrictedSelectionLineTarget({
+            candidate,
+            lineKey,
+            variantId: row.variantId,
+            goodsDiscountAmount: discountByBranchVariant.get(lineKey) ?? "0",
+          }),
+        };
+      }),
     });
+  };
 
   const requested = await evaluateMultiSelection(input.promoSelection);
   let finalResult = baselineResult;
   let promo: CheckoutReviewPromo = { kind: "none" };
+  let activeMultiCandidate: PublicOfferCandidate | null = null;
   let replacement: PromoReplacementState | null = null;
   let requiresIncreaseAcknowledgement = false;
   let requiresContinueWithoutPromoAcknowledgement = false;
@@ -700,29 +634,36 @@ async function handleMultiBranchPreview(
     const previousResult = await evaluateMultiPrevious(input.previous.promoSelection);
     if (previousResult.ok) {
       if (
-        fingerprintOfGroup(previousResult.result, previousResult.promo) !==
-        previousVerification.fingerprint
+        fingerprintOfGroup(
+          previousResult.pricing,
+          previousResult.promo,
+          previousResult.candidate
+        ) !== previousVerification.fingerprint
       ) {
         throw new CheckoutReviewRequiredError();
       }
       if (!requested.ok) {
         const mapped = mapOfferReasonToHttp(requested.reason);
-        return previewFailure(mapped.status, mapped.code, requested.message);
+        return previewFailure(mapped.status, mapped.code, requested.message, {
+          ...(requested.targetDetail ? { targetDetail: requested.targetDetail } : {}),
+          ...(requested.minimumShortfall ? { minimumShortfall: requested.minimumShortfall } : {}),
+        });
       }
       const comparison = comparePromoReplacement(
         {
           promo: previousResult.promo,
-          total: previousResult.result.group.total,
-          discount: previousResult.result.group.goodsDiscount,
+          total: previousResult.pricing.group.total,
+          discount: previousResult.pricing.group.goodsDiscount,
         },
         {
           promo: requested.promo,
-          total: requested.result.group.total,
-          discount: requested.result.group.goodsDiscount,
+          total: requested.pricing.group.total,
+          discount: requested.pricing.group.goodsDiscount,
         }
       );
-      finalResult = requested.result;
+      finalResult = requested.pricing;
       promo = requested.promo;
+      activeMultiCandidate = requested.candidate;
       requiresIncreaseAcknowledgement = comparison.direction === "increase";
       replacement = {
         previous: {
@@ -742,11 +683,16 @@ async function handleMultiBranchPreview(
       if (!requested.ok) {
         const mapped = mapOfferReasonToHttp(requested.reason);
         return previewFailure(mapped.status, mapped.code, requested.message, {
+          ...(requested.targetDetail ? { targetDetail: requested.targetDetail } : {}),
+          ...(requested.minimumShortfall ? { minimumShortfall: requested.minimumShortfall } : {}),
           previous: {
             status: "invalid",
             promo: input.previous.promoSelection,
             reason: previousResult.reason,
             message: previousResult.message,
+            ...(previousResult.minimumShortfall
+              ? { minimumShortfall: previousResult.minimumShortfall }
+              : {}),
           },
         });
       }
@@ -763,15 +709,20 @@ async function handleMultiBranchPreview(
                 promo: input.previous.promoSelection,
                 reason: previousResult.reason,
                 message: previousResult.message,
+                ...(previousResult.minimumShortfall
+                  ? { minimumShortfall: previousResult.minimumShortfall }
+                  : {}),
               },
+              baselineTotal: baselineResult.group.total,
               requiresContinueWithoutPromoAcknowledgement: true,
             }
           );
         }
         requiresContinueWithoutPromoAcknowledgement = true;
       }
-      finalResult = requested.result;
+      finalResult = requested.pricing;
       promo = requested.promo;
+      activeMultiCandidate = requested.candidate;
       replacement = {
         previous: {
           status: "invalid",
@@ -782,7 +733,7 @@ async function handleMultiBranchPreview(
         },
         candidate: {
           promo: promoSelectionOf(requested.promo),
-          total: requested.result.group.total,
+          total: requested.pricing.group.total,
         },
         direction: null,
         deltaTotal: null,
@@ -791,13 +742,17 @@ async function handleMultiBranchPreview(
     }
   } else if (!requested.ok) {
     const mapped = mapOfferReasonToHttp(requested.reason);
-    return previewFailure(mapped.status, mapped.code, requested.message);
+    return previewFailure(mapped.status, mapped.code, requested.message, {
+      ...(requested.targetDetail ? { targetDetail: requested.targetDetail } : {}),
+      ...(requested.minimumShortfall ? { minimumShortfall: requested.minimumShortfall } : {}),
+    });
   } else {
-    finalResult = requested.result;
+    finalResult = requested.pricing;
     promo = requested.promo;
+    activeMultiCandidate = requested.candidate;
   }
 
-  const contextFingerprint = fingerprintOfGroup(finalResult, promo);
+  const contextFingerprint = fingerprintOfGroup(finalResult, promo, activeMultiCandidate);
   const { reviewToken, expiresAt } = createCheckoutReviewToken({
     contextFingerprint,
     promo,
@@ -1125,7 +1080,8 @@ async function previewCheckout(request: NextRequest): Promise<Response> {
     });
     const contextFingerprintOf = (
       value: PricingSnapshot,
-      chosenPromo: CheckoutReviewPromo
+      chosenPromo: CheckoutReviewPromo,
+      candidate: PublicOfferCandidate | null
     ) =>
       buildCheckoutReviewContextFingerprint({
         clientId: session.user.id,
@@ -1143,13 +1099,16 @@ async function previewCheckout(request: NextRequest): Promise<Response> {
           branchId,
           quantity: line.quantity,
           sourceUnitPrice: line.sourceUnitPrice,
+          ...buildRestrictedSelectionLineTarget({
+            candidate,
+            lineKey: line.variantId,
+            variantId: line.variantId,
+            goodsDiscountAmount: line.goodsDiscountAmount,
+          }),
         })),
       });
 
     let verifiedEmail: boolean | null = null;
-    type PromoEvaluation =
-      | { ok: true; snapshot: PricingSnapshot; promo: CheckoutReviewPromo }
-      | { ok: false; reason: OfferEligibilityReason; message: string };
     const ensureVerifiedEmail = async (): Promise<boolean> => {
       if (verifiedEmail !== null) return verifiedEmail;
       const [client] = await db
@@ -1161,82 +1120,34 @@ async function previewCheckout(request: NextRequest): Promise<Response> {
       verifiedEmail = client.emailVerified;
       return verifiedEmail;
     };
-    const toEvaluation = (
-      evaluation: Awaited<ReturnType<typeof evaluateSelectedPublicOffer>>
-    ): PromoEvaluation => {
-      if (!evaluation.ok) {
-        return {
-          ok: false,
-          reason: evaluation.reason,
-          message: offerReasonMessage(evaluation.reason),
-        };
-      }
-      const candidate = evaluation.candidate;
-      const snapshot = evaluatePricing({
-        fulfillmentMethod: "pickup",
-        ppnRatePercent,
-        lines: pricedLines,
-        providerTax,
-        // Bentuk benefit asli (fixed atau percentage rate/cap), bukan nominal
-        // yang sudah dibulatkan: allocation/rate tidak hilang dari snapshot.
-        benefit: candidate.benefit,
-      });
-      // Guard konsistensi: nominal yang direservasi WAJIB sama dengan yang
-      // dihitung pricing pada subtotal yang sama. Selisih sekecil apa pun
-      // menggagalkan permintaan, bukan menghasilkan diskon ambigu.
-      if (snapshot.goodsDiscount !== candidate.benefitAmount) {
-        throw new Error(
-          "promo benefit amount disagrees with the authoritative pricing snapshot"
-        );
-      }
-      return {
-        ok: true,
-        snapshot,
-        promo:
-          candidate.activationKind === "manual_only" && candidate.codeId
-            ? {
-                kind: "manual",
-                offerId: candidate.offerId,
-                codeId: candidate.codeId,
-                revisionId: candidate.revisionId,
-                benefitId: candidate.benefitId,
-                benefitAmount: candidate.benefitAmount,
-              }
-            : {
-                kind: "public",
-                offerId: candidate.offerId,
-                revisionId: candidate.revisionId,
-                benefitId: candidate.benefitId,
-                benefitAmount: candidate.benefitAmount,
-              },
-      };
+    let pickupTargetFactsCache: ReadonlyMap<string, TargetLineFact> | null = null;
+    const resolvePickupTargetFacts = async (): Promise<ReadonlyMap<string, TargetLineFact>> => {
+      if (pickupTargetFactsCache) return pickupTargetFactsCache;
+      pickupTargetFactsCache = await readTargetLineFacts(
+        db,
+        baseline.lines.map((line) => line.variantId)
+      );
+      return pickupTargetFactsCache;
     };
+
     /** Pilihan dari browser: kode manual masih literal, jadi di-resolve server. */
     const evaluateRequestSelection = async (
       selection: z.infer<typeof promoSelectionSchema>
-    ): Promise<PromoEvaluation> => {
+    ): Promise<PromoReviewResult<PricingSnapshot>> => {
       if (selection.kind === "none") {
-        return { ok: true, snapshot: baseline, promo: { kind: "none" } };
+        return { ok: true, pricing: baseline, promo: { kind: "none" }, candidate: null };
       }
       const emailVerified = await ensureVerifiedEmail();
-      if (selection.kind === "manual") {
-        return toEvaluation(
-          await evaluateSelectedManualCode({
-            code: selection.code,
-            clientId: session.user.id,
-            verifiedEmail: emailVerified,
-            subtotalAfterMarkdown: baseline.subtotal,
-          })
-        );
-      }
-      return toEvaluation(
-        await evaluateSelectedPublicOffer({
-          offerId: selection.offerId,
-          clientId: session.user.id,
-          verifiedEmail: emailVerified,
-          subtotalAfterMarkdown: baseline.subtotal,
-        })
-      );
+      return previewTargetPromo({
+        mode: "single",
+        clientId: session.user.id,
+        verifiedEmail: emailVerified,
+        selection,
+        baseline,
+        fulfillmentMethod: "pickup",
+        shippingBeforeSubsidy: "0",
+        resolveTargetFacts: resolvePickupTargetFacts,
+      });
     };
     /**
      * Pilihan "previous" dari token sudah berbentuk identitas tersimpan
@@ -1245,36 +1156,30 @@ async function previewCheckout(request: NextRequest): Promise<Response> {
      */
     const evaluatePreviousSelection = async (
       selection: z.infer<typeof previousSelectionSchema>
-    ): Promise<PromoEvaluation> => {
+    ): Promise<PromoReviewResult<PricingSnapshot>> => {
       if (selection.kind === "none") {
-        return { ok: true, snapshot: baseline, promo: { kind: "none" } };
+        return { ok: true, pricing: baseline, promo: { kind: "none" }, candidate: null };
       }
       const emailVerified = await ensureVerifiedEmail();
-      if (selection.kind === "manual") {
-        return toEvaluation(
-          await evaluateSelectedOffer({
-            offerId: selection.offerId,
-            clientId: session.user.id,
-            verifiedEmail: emailVerified,
-            subtotalAfterMarkdown: baseline.subtotal,
-            channel: "manual",
-            codeId: selection.codeId,
-          })
-        );
-      }
-      return toEvaluation(
-        await evaluateSelectedPublicOffer({
-          offerId: selection.offerId,
-          clientId: session.user.id,
-          verifiedEmail: emailVerified,
-          subtotalAfterMarkdown: baseline.subtotal,
-        })
-      );
+      return previewTargetPromo({
+        mode: "single",
+        clientId: session.user.id,
+        verifiedEmail: emailVerified,
+        selection:
+          selection.kind === "manual"
+            ? { kind: "manual_previous", offerId: selection.offerId, codeId: selection.codeId }
+            : selection,
+        baseline,
+        fulfillmentMethod: "pickup",
+        shippingBeforeSubsidy: "0",
+        resolveTargetFacts: resolvePickupTargetFacts,
+      });
     };
 
     const requested = await evaluateRequestSelection(parsed.data.promoSelection);
     let snapshot = baseline;
     let promo: CheckoutReviewPromo = { kind: "none" };
+    let activePickupCandidate: PublicOfferCandidate | null = null;
     let replacement: PromoReplacementState | null = null;
     let requiresIncreaseAcknowledgement = false;
     let requiresContinueWithoutPromoAcknowledgement = false;
@@ -1293,8 +1198,11 @@ async function previewCheckout(request: NextRequest): Promise<Response> {
         // Penggantian hanya dibandingkan pada KONTEKS SAMA. Cart/slot/harga yang
         // berubah membatalkan approval lama dan wajib preview ulang.
         if (
-          contextFingerprintOf(previousResult.snapshot, previousResult.promo) !==
-          previousVerification.fingerprint
+          contextFingerprintOf(
+            previousResult.pricing,
+            previousResult.promo,
+            previousResult.candidate
+          ) !== previousVerification.fingerprint
         ) {
           throw new CheckoutReviewRequiredError();
         }
@@ -1304,10 +1212,13 @@ async function previewCheckout(request: NextRequest): Promise<Response> {
           log.warn(
             `checkout preview candidate rejected — previous selection kept (outcome promo_ineligible, ${requested.reason})`
           );
-          return previewFailure(mapped.status, mapped.code, requested.message);
+          return previewFailure(mapped.status, mapped.code, requested.message, {
+            ...(requested.targetDetail ? { targetDetail: requested.targetDetail } : {}),
+            ...(requested.minimumShortfall ? { minimumShortfall: requested.minimumShortfall } : {}),
+          });
         }
-        const previousPricing = reviewPricingOf(previousResult.snapshot);
-        const candidatePricing = reviewPricingOf(requested.snapshot);
+        const previousPricing = reviewPricingOf(previousResult.pricing);
+        const candidatePricing = reviewPricingOf(requested.pricing);
         const comparison = comparePromoReplacement(
           {
             promo: previousResult.promo,
@@ -1320,8 +1231,9 @@ async function previewCheckout(request: NextRequest): Promise<Response> {
             discount: candidatePricing.discount,
           }
         );
-        snapshot = requested.snapshot;
+        snapshot = requested.pricing;
         promo = requested.promo;
+        activePickupCandidate = requested.candidate;
         requiresIncreaseAcknowledgement = comparison.direction === "increase";
         replacement = {
           previous: {
@@ -1343,11 +1255,16 @@ async function previewCheckout(request: NextRequest): Promise<Response> {
             `checkout preview replacement rejected — both promos unavailable (outcome promo_ineligible, previous ${previousResult.reason}, candidate ${requested.reason})`
           );
           return previewFailure(mapped.status, mapped.code, requested.message, {
+            ...(requested.targetDetail ? { targetDetail: requested.targetDetail } : {}),
+            ...(requested.minimumShortfall ? { minimumShortfall: requested.minimumShortfall } : {}),
             previous: {
               status: "invalid",
               promo: previous.promoSelection,
               reason: previousResult.reason,
               message: previousResult.message,
+              ...(previousResult.minimumShortfall
+                ? { minimumShortfall: previousResult.minimumShortfall }
+                : {}),
             },
           });
         }
@@ -1367,15 +1284,20 @@ async function previewCheckout(request: NextRequest): Promise<Response> {
                   promo: previous.promoSelection,
                   reason: previousResult.reason,
                   message: previousResult.message,
+                  ...(previousResult.minimumShortfall
+                    ? { minimumShortfall: previousResult.minimumShortfall }
+                    : {}),
                 },
+                baselineTotal: baseline.total,
                 requiresContinueWithoutPromoAcknowledgement: true,
               }
             );
           }
           requiresContinueWithoutPromoAcknowledgement = true;
         }
-        snapshot = requested.snapshot;
+        snapshot = requested.pricing;
         promo = requested.promo;
+        activePickupCandidate = requested.candidate;
         replacement = {
           previous: {
             status: "invalid",
@@ -1386,7 +1308,7 @@ async function previewCheckout(request: NextRequest): Promise<Response> {
           },
           candidate: {
             promo: promoSelectionOf(requested.promo),
-            total: reviewPricingOf(requested.snapshot).total,
+            total: reviewPricingOf(requested.pricing).total,
           },
           direction: null,
           deltaTotal: null,
@@ -1398,10 +1320,14 @@ async function previewCheckout(request: NextRequest): Promise<Response> {
       log.warn(
         `checkout preview promo rejected (outcome promo_ineligible, ${requested.reason})`
       );
-      return previewFailure(mapped.status, mapped.code, requested.message);
+      return previewFailure(mapped.status, mapped.code, requested.message, {
+        ...(requested.targetDetail ? { targetDetail: requested.targetDetail } : {}),
+        ...(requested.minimumShortfall ? { minimumShortfall: requested.minimumShortfall } : {}),
+      });
     } else {
-      snapshot = requested.snapshot;
+      snapshot = requested.pricing;
       promo = requested.promo;
+      activePickupCandidate = requested.candidate;
     }
 
     // Existing checkout wire names; `discount` is the v1 goods discount. The
@@ -1423,7 +1349,7 @@ async function previewCheckout(request: NextRequest): Promise<Response> {
     // and slot, the contact digests, the promo choice (none or one public
     // Coupon identity) and the pricing versions — the fingerprint is what the
     // review token signs.
-    const contextFingerprint = contextFingerprintOf(snapshot, promo);
+    const contextFingerprint = contextFingerprintOf(snapshot, promo, activePickupCandidate);
     const { reviewToken, expiresAt } = createCheckoutReviewToken({
       contextFingerprint,
       promo,

@@ -459,6 +459,42 @@ test.beforeEach(async () => {
   if (storeContext) await storeContext.request.delete("/api/cart").catch(() => {});
 });
 
+async function deleteFixtureOrdersAndGroups(ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const childOrders = await pool.query<{ id: string }>(
+    "SELECT id FROM orders WHERE order_group_id = ANY($1::text[])",
+    [ids]
+  );
+  const branchOrderIds = Array.from(
+    new Set([...ids, ...childOrders.rows.map((row) => row.id)])
+  );
+  const hasGroup = await pool.query("SELECT to_regclass('public.order_group') AS name");
+  if (hasGroup.rows[0]?.name) {
+    await pool.query(
+      "DELETE FROM jubelio_sales_operation WHERE checkout_attempt_id IN (SELECT id FROM checkout_attempt WHERE order_group_id = ANY($1::text[]))",
+      [ids]
+    );
+    await pool.query("DELETE FROM order_payment_session WHERE order_group_id = ANY($1::text[])", [
+      ids,
+    ]);
+    await pool.query(
+      "DELETE FROM discount_redemption_event WHERE redemption_id IN (SELECT id FROM discount_redemption WHERE order_group_id = ANY($1::text[]))",
+      [ids]
+    );
+    await pool.query("DELETE FROM order_discount_allocation WHERE order_id = ANY($1::text[])", [
+      branchOrderIds,
+    ]);
+    await pool.query("DELETE FROM discount_redemption WHERE order_group_id = ANY($1::text[])", [
+      ids,
+    ]);
+    await pool.query("DELETE FROM checkout_attempt WHERE order_group_id = ANY($1::text[])", [ids]);
+  }
+  await deleteRetainedOrderFixtures(pool, branchOrderIds);
+  if (hasGroup.rows[0]?.name) {
+    await pool.query("DELETE FROM order_group WHERE id = ANY($1::text[])", [ids]);
+  }
+}
+
 test.afterEach(async () => {
   if (!pool) return;
   // Bucket admission memakai jendela clock mock yang TETAP; hapus row milik
@@ -472,7 +508,7 @@ test.afterEach(async () => {
     // manual code (ticket 09) juga terhapus di sini.
     [hash("account", clientId), hash("ip", "127.0.0.1")],
   ]);
-  await deleteRetainedOrderFixtures(pool, [...fixtureOrderIds]);
+  await deleteFixtureOrdersAndGroups([...fixtureOrderIds]);
   fixtureOrderIds.clear();
   await deleteUnpromotedCheckoutAttempts(pool, [clientId]);
   await pool.query(
@@ -493,7 +529,7 @@ test.afterAll(async () => {
     } else {
       await pool.query("DELETE FROM system_config WHERE key='discounts.contractVersion'");
     }
-    await deleteRetainedOrderFixtures(pool, [...fixtureOrderIds]);
+    await deleteFixtureOrdersAndGroups([...fixtureOrderIds]);
     await pool.query(
       `DELETE FROM discount_redemption_event WHERE redemption_id IN
          (SELECT id FROM discount_redemption WHERE offer_id = ANY($1::text[]))`,
@@ -610,13 +646,13 @@ test.describe("Coupon publik pickup (ticket 07)", () => {
 
     // === DB truth: exactly one reserved Redemption + positive allocations ===
     const redemption = await pool.query(
-      `SELECT id, order_id, client_id, offer_id, revision_id, benefit_id, status, benefit_amount
-         FROM discount_redemption WHERE order_id=$1`,
+      `SELECT id, order_group_id, client_id, offer_id, revision_id, benefit_id, status, benefit_amount
+         FROM discount_redemption WHERE order_group_id=$1 OR order_id=$1`,
       [orderId]
     );
     expect(redemption.rows).toHaveLength(1);
     expect(redemption.rows[0]).toMatchObject({
-      order_id: orderId,
+      order_group_id: orderId,
       client_id: clientId,
       offer_id: OFFER_ID,
       revision_id: OFFER_REVISION_ID,
@@ -625,7 +661,10 @@ test.describe("Coupon publik pickup (ticket 07)", () => {
       benefit_amount: "25000.00",
     });
     const allocations = await pool.query(
-      `SELECT component, amount FROM order_discount_allocation WHERE order_id=$1`,
+      `SELECT a.component, a.amount
+         FROM order_discount_allocation a
+         JOIN orders o ON o.id = a.order_id
+        WHERE o.order_group_id=$1 OR o.id=$1`,
       [orderId]
     );
     expect(allocations.rows).toEqual([{ component: "offer_goods", amount: "25000.00" }]);
@@ -668,7 +707,7 @@ test.describe("Coupon publik pickup (ticket 07)", () => {
       `SELECT o.discount, o.ppn_amount, o.total,
               i.goods_discount_amount, i.net_line_amount
          FROM orders o JOIN order_item i ON i.order_id = o.id
-        WHERE o.id=$1`,
+        WHERE o.order_group_id=$1 OR o.id=$1`,
       [orderId]
     );
     expect(stored.rows).toEqual([
@@ -912,7 +951,7 @@ test.describe("Coupon publik pickup (ticket 07)", () => {
     const redemption = await pool.query(
       `SELECT offer_id, revision_id, benefit_id, status, benefit_amount,
               terms_snapshot->'benefit' AS benefit
-         FROM discount_redemption WHERE order_id=$1`,
+         FROM discount_redemption WHERE order_group_id=$1 OR order_id=$1`,
       [orderId]
     );
     expect(redemption.rows).toHaveLength(1);
@@ -930,12 +969,18 @@ test.describe("Coupon publik pickup (ticket 07)", () => {
       capAmount: "20000",
     });
     const allocations = await pool.query(
-      `SELECT component, amount FROM order_discount_allocation WHERE order_id=$1`,
+      `SELECT a.component, a.amount
+         FROM order_discount_allocation a
+         JOIN orders o ON o.id = a.order_id
+        WHERE o.order_group_id=$1 OR o.id=$1`,
       [orderId]
     );
     expect(allocations.rows).toEqual([{ component: "offer_goods", amount: "15000.00" }]);
     const order = await pool.query(
-      `SELECT goods_discount_amount, net_line_amount FROM order_item WHERE order_id=$1`,
+      `SELECT i.goods_discount_amount, i.net_line_amount
+         FROM order_item i
+         JOIN orders o ON o.id = i.order_id
+        WHERE o.order_group_id=$1 OR o.id=$1`,
       [orderId]
     );
     expect(order.rows[0]).toEqual({ goods_discount_amount: "15000.00", net_line_amount: "135000.00" });
@@ -1015,7 +1060,7 @@ test.describe("Coupon publik pickup (ticket 07)", () => {
     const redemption = await pool.query(
       `SELECT activation_kind, code_id, offer_id, revision_id, status, benefit_amount,
               terms_snapshot->'benefit' AS benefit
-         FROM discount_redemption WHERE order_id=$1`,
+         FROM discount_redemption WHERE order_group_id=$1 OR order_id=$1`,
       [orderId]
     );
     expect(redemption.rows).toHaveLength(1);
@@ -1034,12 +1079,18 @@ test.describe("Coupon publik pickup (ticket 07)", () => {
       capAmount: "20000",
     });
     const allocations = await pool.query(
-      "SELECT component, amount FROM order_discount_allocation WHERE order_id=$1",
+      `SELECT a.component, a.amount
+         FROM order_discount_allocation a
+         JOIN orders o ON o.id = a.order_id
+        WHERE o.order_group_id=$1 OR o.id=$1`,
       [orderId]
     );
     expect(allocations.rows).toEqual([{ component: "offer_goods", amount: "15000.00" }]);
     const order = await pool.query(
-      "SELECT goods_discount_amount, net_line_amount FROM order_item WHERE order_id=$1",
+      `SELECT i.goods_discount_amount, i.net_line_amount
+         FROM order_item i
+         JOIN orders o ON o.id = i.order_id
+        WHERE o.order_group_id=$1 OR o.id=$1`,
       [orderId]
     );
     expect(order.rows[0]).toEqual({
@@ -1270,14 +1321,14 @@ test.describe("Penggantian dan gugurnya promo (ticket 08)", () => {
     expect(tokenPayload.fp).toBe(acknowledgements.promoIncrease?.candidateFingerprint);
 
     const order = await pool.query(
-      "SELECT total, discount, ppn_amount FROM orders WHERE id=$1",
+      "SELECT total, discount, ppn_amount FROM orders WHERE order_group_id=$1 OR id=$1",
       [orderId]
     );
     expect(Number(order.rows[0].total)).toBe(TOTAL_AFTER_SMALL);
     expect(Number(order.rows[0].discount)).toBe(SMALL_BENEFIT);
     expect(Number(order.rows[0].ppn_amount)).toBe(PPN_AFTER_SMALL);
     const redemption = await pool.query(
-      "SELECT offer_id, benefit_amount, status FROM discount_redemption WHERE order_id=$1",
+      "SELECT offer_id, benefit_amount, status FROM discount_redemption WHERE order_group_id=$1 OR order_id=$1",
       [orderId]
     );
     expect(redemption.rows).toEqual([
@@ -1313,7 +1364,10 @@ test.describe("Penggantian dan gugurnya promo (ticket 08)", () => {
       );
       expect(replayAfterPause.status()).toBe(200);
       expect((await replayAfterPause.json()).data?.orderId).toBe(orderId);
-      const persisted = await pool.query("SELECT total FROM orders WHERE id=$1", [orderId]);
+      const persisted = await pool.query(
+        "SELECT total FROM orders WHERE order_group_id=$1 OR id=$1",
+        [orderId]
+      );
       expect(Number(persisted.rows[0].total)).toBe(TOTAL_AFTER_SMALL);
     } finally {
       await setOfferState(SMALL_OFFER_ID, "enabled");
@@ -1432,11 +1486,14 @@ test.describe("Penggantian dan gugurnya promo (ticket 08)", () => {
       expect(tokenPayload.fp).toBe(acknowledgements.continueWithoutPromo?.candidateFingerprint);
       expect((placedBody.promoSelection as { kind?: string }).kind).toBe("none");
 
-      const order = await pool.query("SELECT total, discount FROM orders WHERE id=$1", [orderId]);
+      const order = await pool.query(
+        "SELECT total, discount FROM orders WHERE order_group_id=$1 OR id=$1",
+        [orderId]
+      );
       expect(Number(order.rows[0].total)).toBe(TOTAL_WITHOUT_PROMO);
       expect(Number(order.rows[0].discount)).toBe(0);
       const redemption = await pool.query(
-        "SELECT count(*)::int AS n FROM discount_redemption WHERE order_id=$1",
+        "SELECT count(*)::int AS n FROM discount_redemption WHERE order_group_id=$1 OR order_id=$1",
         [orderId]
       );
       expect(redemption.rows[0].n).toBe(0);
@@ -1648,7 +1705,7 @@ test.describe("Penggantian dan gugurnya promo (ticket 08)", () => {
     // DB truth: tepat satu Redemption manual yang menyebut code_id kode itu.
     const redemption = await pool.query(
       `SELECT activation_kind, code_id, offer_id, status, benefit_amount
-         FROM discount_redemption WHERE order_id=$1`,
+         FROM discount_redemption WHERE order_group_id=$1 OR order_id=$1`,
       [orderId]
     );
     expect(redemption.rows).toHaveLength(1);
@@ -1660,7 +1717,10 @@ test.describe("Penggantian dan gugurnya promo (ticket 08)", () => {
       benefit_amount: "25000.00",
     });
     const allocations = await pool.query(
-      "SELECT component, amount FROM order_discount_allocation WHERE order_id=$1",
+      `SELECT a.component, a.amount
+         FROM order_discount_allocation a
+         JOIN orders o ON o.id = a.order_id
+        WHERE o.order_group_id=$1 OR o.id=$1`,
       [orderId]
     );
     expect(allocations.rows).toEqual([{ component: "offer_goods", amount: "25000.00" }]);
@@ -1747,4 +1807,517 @@ test.describe("Penggantian dan gugurnya promo (ticket 08)", () => {
     }
   });
 
+});
+
+// =========================================================
+// F6 — Target Voucher Brand dan Produk (Store picker, pagination, manual, invalidation, responsive)
+// =========================================================
+const F6_COUPON_PREFIX = "e2e-f6-target-coupon";
+const F6_BRAND_ADIDAS_ID = `${F6_COUPON_PREFIX}-brand-adidas`;
+const F6_BRAND_NIKE_ID = `${F6_COUPON_PREFIX}-brand-nike`;
+const F6_BRAND_PUMA_ID = `${F6_COUPON_PREFIX}-brand-puma`;
+const F6_PROD_ADIDAS_ID = `${F6_COUPON_PREFIX}-prod-adidas`;
+const F6_PROD_NIKE_ID = `${F6_COUPON_PREFIX}-prod-nike`;
+const F6_VAR_ADIDAS_ID = `${F6_COUPON_PREFIX}-var-adidas`;
+const F6_VAR_NIKE_ID = `${F6_COUPON_PREFIX}-var-nike`;
+const F6_MOCK_ITEM_ADIDAS = 930_601;
+const F6_MOCK_ITEM_NIKE = 930_602;
+
+const F6_OFFER_ELIGIBLE_ID = `${F6_COUPON_PREFIX}-offer-adidas-35`;
+const F6_OFFER_MIN_ID = `${F6_COUPON_PREFIX}-offer-adidas-min250`;
+const F6_OFFER_UNMATCHED_ID = `${F6_COUPON_PREFIX}-offer-puma-hidden`;
+const F6_OFFER_MANUAL_PUMA_ID = `${F6_COUPON_PREFIX}-offer-manual-puma`;
+const F6_MANUAL_PUMA_CODE = "F6PUMAONLY";
+const F6_EXTRA_OFFER_IDS = Array.from({ length: 10 }, (_, i) =>
+  `${F6_COUPON_PREFIX}-offer-extra-${String(i + 1).padStart(2, "0")}`
+);
+const F6_ALL_OFFER_IDS = [
+  F6_OFFER_ELIGIBLE_ID,
+  F6_OFFER_MIN_ID,
+  F6_OFFER_UNMATCHED_ID,
+  F6_OFFER_MANUAL_PUMA_ID,
+  ...F6_EXTRA_OFFER_IDS,
+];
+
+test.describe("Target Voucher Brand dan Produk (F6)", () => {
+  test.describe.configure({ mode: "serial", timeout: 180_000 });
+
+  async function cleanupF6StoreFixtures() {
+    if (!pool) return;
+    await pool.query(
+      `DELETE FROM discount_redemption_event WHERE redemption_id IN
+         (SELECT id FROM discount_redemption WHERE offer_id = ANY($1::text[]))`,
+      [F6_ALL_OFFER_IDS]
+    );
+    await pool.query("DELETE FROM discount_redemption WHERE offer_id = ANY($1::text[])", [
+      F6_ALL_OFFER_IDS,
+    ]);
+    await pool.query("DELETE FROM discount_code WHERE offer_id = ANY($1::text[])", [
+      F6_ALL_OFFER_IDS,
+    ]);
+    await pool.query("DELETE FROM discount_client_usage WHERE offer_id = ANY($1::text[])", [
+      F6_ALL_OFFER_IDS,
+    ]);
+    await pool.query("DELETE FROM discount_offer_usage WHERE offer_id = ANY($1::text[])", [
+      F6_ALL_OFFER_IDS,
+    ]);
+    await pool.query(
+      `DELETE FROM discount_benefit WHERE revision_id IN
+         (SELECT id FROM discount_offer_revision WHERE offer_id = ANY($1::text[]))`,
+      [F6_ALL_OFFER_IDS]
+    );
+    await pool.query(
+      "UPDATE discount_offer SET state='draft', current_revision_id=null WHERE id = ANY($1::text[])",
+      [F6_ALL_OFFER_IDS]
+    );
+    await pool.query("DELETE FROM discount_offer_revision WHERE offer_id = ANY($1::text[])", [
+      F6_ALL_OFFER_IDS,
+    ]);
+    await pool.query("DELETE FROM discount_offer WHERE id = ANY($1::text[])", [F6_ALL_OFFER_IDS]);
+    await pool.query("DELETE FROM branch_stock WHERE product_variant_id = ANY($1::text[])", [
+      [F6_VAR_ADIDAS_ID, F6_VAR_NIKE_ID],
+    ]);
+    await pool.query("DELETE FROM product WHERE id = ANY($1::text[])", [
+      [F6_PROD_ADIDAS_ID, F6_PROD_NIKE_ID],
+    ]);
+    await pool.query("DELETE FROM brand WHERE id = ANY($1::text[])", [
+      [F6_BRAND_ADIDAS_ID, F6_BRAND_NIKE_ID, F6_BRAND_PUMA_ID],
+    ]);
+  }
+
+  async function seedTargetedOffer(input: {
+    id: string;
+    name: string;
+    activationKind: "public" | "manual_only";
+    fixedAmount: string;
+    minSubtotal: string;
+    brandId: string;
+    brandName: string;
+    code?: string;
+  }) {
+    const revisionId = `${input.id}-rev`;
+    const benefitId = `${input.id}-ben`;
+    const goodsTarget = {
+      version: 1,
+      mode: "brands",
+      brandIds: [input.brandId],
+      labels: [{ id: input.brandId, name: input.brandName }],
+    };
+    await pool.query(
+      `INSERT INTO discount_offer (id, key, activation_kind, actor_identity)
+       VALUES ($1, $2, $3, 'e2e-f6-fixture')`,
+      [input.id, `${input.id}-key`, input.activationKind]
+    );
+    await pool.query(
+      `INSERT INTO discount_offer_revision
+         (id, offer_id, revision_no, schema_version, name, currency, min_subtotal, goods_target, start_at, end_at, published_at, actor_identity)
+       VALUES ($1, $2, 1, 2, $3, 'IDR', $4, $5::jsonb, now() - interval '1 day', now() + interval '30 days', now(), 'e2e-f6-fixture')`,
+      [revisionId, input.id, input.name, input.minSubtotal, JSON.stringify(goodsTarget)]
+    );
+    await pool.query(
+      `INSERT INTO discount_benefit (id, revision_id, kind, scope, fixed_amount)
+       VALUES ($1, $2, 'fixed_goods', 'goods', $3)`,
+      [benefitId, revisionId, input.fixedAmount]
+    );
+    await pool.query(
+      `UPDATE discount_offer
+          SET state='enabled', current_revision_id=$2, quota_count=20, budget_amount='2000000', per_client_limit=10
+        WHERE id=$1`,
+      [input.id, revisionId]
+    );
+    await pool.query("INSERT INTO discount_offer_usage (offer_id) VALUES ($1)", [input.id]);
+    if (input.code) {
+      await pool.query(
+        `INSERT INTO discount_code (id, offer_id, canonical_code, state, actor_identity)
+         VALUES ($1, $2, $3, 'active', 'e2e-f6-fixture')`,
+        [`${input.id}-code`, input.id, input.code]
+      );
+    }
+  }
+
+  async function reachMixedBrandPaymentStep(page: Page) {
+    const location = await pool.query("SELECT jubelio_location_id FROM branch WHERE id=$1", [
+      homeBranchId,
+    ]);
+    await mockControl("POST", "/__control/reset");
+    await mockControl("POST", "/__control/stocks/ensure", {
+      locationId: location.rows[0].jubelio_location_id,
+      itemId: F6_MOCK_ITEM_ADIDAS,
+      onHand: 5,
+      sellPrice: 150_000,
+    });
+    await mockControl("POST", "/__control/stocks/ensure", {
+      locationId: location.rows[0].jubelio_location_id,
+      itemId: F6_MOCK_ITEM_NIKE,
+      onHand: 5,
+      sellPrice: 200_000,
+    });
+
+    const addA = await storeContext.request.post("/api/cart/items", {
+      data: { variantId: F6_VAR_ADIDAS_ID, branchId: homeBranchId, quantity: 1 },
+    });
+    expect(addA.ok(), await addA.text()).toBe(true);
+    const addN = await storeContext.request.post("/api/cart/items", {
+      data: { variantId: F6_VAR_NIKE_ID, branchId: homeBranchId, quantity: 1 },
+    });
+    expect(addN.ok(), await addN.text()).toBe(true);
+
+    await page.goto("/cart");
+    await page.getByRole("checkbox").first().check();
+    await page.getByRole("button", { name: "Checkout" }).click();
+    await page.waitForURL("**/checkout");
+    await page.getByLabel("Tanggal Pickup *").fill(nextOpenDate());
+    await page.getByRole("combobox").click();
+    await page.getByRole("option", { name: PICKUP_TIME }).click();
+    await page.getByLabel("Nomor Telepon *").fill(CONTACT_PHONE);
+    await page.getByLabel("Email *").fill(CONTACT_EMAIL);
+    await page.getByRole("button", { name: "Lanjut" }).click();
+    await expect(page.getByRole("heading", { name: "Pembayaran", exact: true })).toBeVisible();
+    await expect(page.getByText("Promo", { exact: true })).toBeVisible();
+  }
+
+  test.beforeAll(async () => {
+    await cleanupF6StoreFixtures();
+
+    await pool.query(
+      `INSERT INTO brand (id, name, slug)
+       VALUES ($1, 'F6 Adidas', $2),
+              ($3, 'F6 Nike', $4),
+              ($5, 'F6 Puma', $6)`,
+      [
+        F6_BRAND_ADIDAS_ID,
+        `${F6_COUPON_PREFIX}-adidas`,
+        F6_BRAND_NIKE_ID,
+        `${F6_COUPON_PREFIX}-nike`,
+        F6_BRAND_PUMA_ID,
+        `${F6_COUPON_PREFIX}-puma`,
+      ]
+    );
+    await pool.query(
+      `INSERT INTO product (id, name, slug, base_price, status, brand_id)
+       VALUES ($1, 'F6 Sepatu Adidas', $2, '150000.00', 'aktif', $3),
+              ($4, 'F6 Sepatu Nike', $5, '200000.00', 'aktif', $6)`,
+      [
+        F6_PROD_ADIDAS_ID,
+        `${F6_COUPON_PREFIX}-sepatu-adidas`,
+        F6_BRAND_ADIDAS_ID,
+        F6_PROD_NIKE_ID,
+        `${F6_COUPON_PREFIX}-sepatu-nike`,
+        F6_BRAND_NIKE_ID,
+      ]
+    );
+    await pool.query(
+      `INSERT INTO product_variant (id, product_id, sku, price, is_default, jubelio_item_id)
+       VALUES ($1, $2, 'F6-CPN-ADI-01', '150000.00', true, $3),
+              ($4, $5, 'F6-CPN-NKE-01', '200000.00', true, $6)`,
+      [
+        F6_VAR_ADIDAS_ID,
+        F6_PROD_ADIDAS_ID,
+        F6_MOCK_ITEM_ADIDAS,
+        F6_VAR_NIKE_ID,
+        F6_PROD_NIKE_ID,
+        F6_MOCK_ITEM_NIKE,
+      ]
+    );
+    await pool.query(
+      `INSERT INTO branch_stock
+         (branch_id, product_variant_id, stock, reserved_stock, pending_remote_stock,
+          on_order_stock, provider_reserved_stock, available_stock, provider_stock_synced_at)
+       VALUES ($1, $2, 5, 0, 0, 0, 0, 5, NOW()),
+              ($1, $3, 5, 0, 0, 0, 0, 5, NOW())`,
+      [homeBranchId, F6_VAR_ADIDAS_ID, F6_VAR_NIKE_ID]
+    );
+
+    await seedTargetedOffer({
+      id: F6_OFFER_ELIGIBLE_ID,
+      name: "F6 Promo Adidas 35rb",
+      activationKind: "public",
+      fixedAmount: "35000",
+      minSubtotal: "100000",
+      brandId: F6_BRAND_ADIDAS_ID,
+      brandName: "F6 Adidas",
+    });
+    await seedTargetedOffer({
+      id: F6_OFFER_MIN_ID,
+      name: "F6 Adidas Min 250rb",
+      activationKind: "public",
+      fixedAmount: "30000",
+      minSubtotal: "250000",
+      brandId: F6_BRAND_ADIDAS_ID,
+      brandName: "F6 Adidas",
+    });
+    await seedTargetedOffer({
+      id: F6_OFFER_UNMATCHED_ID,
+      name: "F6 Khusus Brand Lain",
+      activationKind: "public",
+      fixedAmount: "50000",
+      minSubtotal: "0",
+      brandId: F6_BRAND_PUMA_ID,
+      brandName: "F6 Puma",
+    });
+    await seedTargetedOffer({
+      id: F6_OFFER_MANUAL_PUMA_ID,
+      name: "F6 Manual Khusus Puma",
+      activationKind: "manual_only",
+      fixedAmount: "40000",
+      minSubtotal: "0",
+      brandId: F6_BRAND_PUMA_ID,
+      brandName: "F6 Puma",
+      code: F6_MANUAL_PUMA_CODE,
+    });
+    for (let i = 0; i < F6_EXTRA_OFFER_IDS.length; i++) {
+      await seedTargetedOffer({
+        id: F6_EXTRA_OFFER_IDS[i],
+        name: `F6 Extra Adidas ${String(i + 1).padStart(2, "0")}`,
+        activationKind: "public",
+        fixedAmount: String(5000 + i * 500),
+        minSubtotal: "0",
+        brandId: F6_BRAND_ADIDAS_ID,
+        brandName: "F6 Adidas",
+      });
+    }
+  });
+
+  test.afterEach(async () => {
+    if (!pool) return;
+    await pool.query(
+      "UPDATE branch_stock SET pending_remote_stock=0, available_stock=5, stock=5 WHERE product_variant_id = ANY($1::text[])",
+      [[F6_VAR_ADIDAS_ID, F6_VAR_NIKE_ID]]
+    );
+  });
+
+  test.afterAll(async () => {
+    await cleanupF6StoreFixtures();
+  });
+
+  test("AC7/AC8/AC12: penyaringan publik >10 promo, Lihat target pada promo minimum kurang, kode manual tidak cocok tidak menghapus promo aktif, 3 viewport", async () => {
+    const page = await storeContext.newPage();
+    try {
+      await reachMixedBrandPaymentStep(page);
+      await openPromoPicker(page);
+      const dialog = page.getByRole("dialog", { name: "Pilih promo", exact: true });
+      const promoRegion = page.getByRole("region", { name: "Promo" });
+
+      // 1. Unmatched public offer hidden before ranking/pagination; eligible top offer on page 1
+      await expect(dialog.getByText("F6 Khusus Brand Lain")).toHaveCount(0);
+      await expect(dialog.getByText("F6 Promo Adidas 35rb", { exact: true })).toBeVisible();
+      await expect(dialog.getByText("Khusus F6 Adidas", { exact: true }).first()).toBeVisible();
+
+      // 2. Navigate to page 2 (>10 matching promos) and inspect disabled below-minimum targeted offer
+      const page1Ids = await dialog
+        .locator('input[type="radio"][name="promo-draft"]')
+        .evaluateAll((els) => els.map((el) => (el as HTMLInputElement).value));
+      expect(page1Ids).toHaveLength(10);
+
+      await Promise.all([
+        page.waitForResponse((r) => r.url().endsWith("/api/discounts/available")),
+        dialog.getByRole("button", { name: "Halaman promo berikutnya" }).click(),
+      ]);
+      await expect(dialog.getByText(/2 \/ /)).toBeVisible();
+      await expect(dialog.getByText("F6 Khusus Brand Lain")).toHaveCount(0);
+
+      const page2Ids = await dialog
+        .locator('input[type="radio"][name="promo-draft"]')
+        .evaluateAll((els) => els.map((el) => (el as HTMLInputElement).value));
+      expect(page2Ids.length).toBeGreaterThan(0);
+      // Zero duplicates across page 1 and page 2
+      for (const id of page2Ids) {
+        expect(page1Ids).not.toContain(id);
+      }
+
+      // Advance to the page containing the ineligible below-minimum offer if seeded DB adds extra pages
+      const minRadio = dialog.getByRole("radio", { name: /F6 Adidas Min 250rb/ });
+      while ((await minRadio.count()) === 0) {
+        const nextBtn = dialog.getByRole("button", { name: "Halaman promo berikutnya" });
+        if (await nextBtn.isDisabled()) break;
+        await Promise.all([
+          page.waitForResponse((r) => r.url().endsWith("/api/discounts/available")),
+          nextBtn.click(),
+        ]);
+      }
+
+      // Disabled below-minimum targeted offer shows exact shortfall and active "Lihat target"
+      await expect(minRadio).toBeDisabled();
+      await expect(
+        dialog.getByText("Tambah Rp100.000 lagi untuk produk yang memenuhi syarat.", { exact: true })
+      ).toBeVisible();
+
+      const viewTargetBtn = dialog.getByRole("button", {
+        name: "Lihat target F6 Adidas Min 250rb",
+      });
+      await expect(viewTargetBtn).toBeEnabled();
+
+      // AC12 UX review instrumentation: dialog Pilih promo dengan target kurang minimum di 3 viewport
+      const originalViewport = page.viewportSize();
+      const applyPromoBtn = dialog.getByRole("button", { name: "Gunakan promo", exact: true });
+      for (const viewport of [
+        { width: 360, height: 800 },
+        { width: 768, height: 1024 },
+        { width: 1280, height: 800 },
+      ]) {
+        await page.setViewportSize(viewport);
+        await expect(dialog).toBeVisible();
+        await viewTargetBtn.scrollIntoViewIfNeeded();
+        const layout = await page.evaluate(() => ({
+          pageFits: document.documentElement.scrollWidth <= window.innerWidth + 1,
+          innerWidth: window.innerWidth,
+        }));
+        expect(
+          layout.pageFits,
+          `Checkout promo dialog overflow pada ${viewport.width}x${viewport.height}`
+        ).toBe(true);
+        const dialogBox = await dialog.boundingBox();
+        expect(
+          dialogBox,
+          `Checkout promo dialog box pada ${viewport.width}x${viewport.height}`
+        ).not.toBeNull();
+        expect(dialogBox!.x).toBeGreaterThanOrEqual(-1);
+        expect(dialogBox!.x + dialogBox!.width).toBeLessThanOrEqual(layout.innerWidth + 1);
+        const viewTargetBox = await viewTargetBtn.boundingBox();
+        expect(
+          viewTargetBox,
+          `Lihat target CTA box pada ${viewport.width}x${viewport.height}`
+        ).not.toBeNull();
+        expect(viewTargetBox!.x).toBeGreaterThanOrEqual(-1);
+        expect(viewTargetBox!.x + viewTargetBox!.width).toBeLessThanOrEqual(layout.innerWidth + 1);
+        const applyBox = await applyPromoBtn.boundingBox();
+        expect(
+          applyBox,
+          `Gunakan promo CTA box pada ${viewport.width}x${viewport.height}`
+        ).not.toBeNull();
+        expect(applyBox!.x).toBeGreaterThanOrEqual(-1);
+        expect(applyBox!.x + applyBox!.width).toBeLessThanOrEqual(layout.innerWidth + 1);
+        await page.screenshot({
+          path: test.info().outputPath(`ux-${viewport.width}.png`),
+        });
+      }
+      if (originalViewport) {
+        await page.setViewportSize(originalViewport);
+      }
+
+      await viewTargetBtn.click();
+
+      // Target detail view opens inside dialog without leaving checkout
+      await expect(page).toHaveURL(/\/checkout$/);
+      const targetDialog = page.getByRole("dialog", {
+        name: "F6 Adidas Min 250rb",
+        exact: true,
+      });
+      await expect(targetDialog).toBeVisible();
+      const targetRegion = targetDialog.getByRole("region", { name: "Daftar target promo" });
+      await expect(targetRegion).toBeVisible();
+      await expect(targetRegion.getByText("F6 Adidas", { exact: true })).toBeVisible();
+
+      // Back returns to list and restores focus to trigger
+      await targetDialog.getByRole("button", { name: "Kembali", exact: true }).click();
+      await expect(dialog).toBeVisible();
+      await expect(viewTargetBtn).toBeFocused();
+
+      // 3. Return to page 1 and apply valid targeted promo (350k - 35k = 315k + PPN 34.650 = 349.650)
+      while (await dialog.getByRole("button", { name: "Halaman promo sebelumnya" }).isEnabled()) {
+        await Promise.all([
+          page.waitForResponse((r) => r.url().endsWith("/api/discounts/available")),
+          dialog.getByRole("button", { name: "Halaman promo sebelumnya" }).click(),
+        ]);
+      }
+      await dialog.getByRole("radio", { name: /F6 Promo Adidas 35rb/ }).check();
+      await dialog.getByRole("button", { name: "Gunakan promo", exact: true }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(promoRegion.getByText("F6 Promo Adidas 35rb", { exact: true })).toBeVisible();
+      await expect(page.getByText("Rp 349.650").first()).toBeVisible();
+
+      // 4. Valid manual code for non-matching brand shows safe target mismatch + Lihat target,
+      //    and does NOT clear previously applied valid promo
+      await openPromoPicker(page);
+      await dialog.getByLabel("Kode promo", { exact: true }).fill(F6_MANUAL_PUMA_CODE);
+      const previewWait = page.waitForResponse((r) => r.url().endsWith("/api/checkout/preview"));
+      await dialog.getByRole("button", { name: "Periksa", exact: true }).click();
+      const previewRes = await previewWait;
+      expect(previewRes.status()).toBe(409);
+      const alertBox = dialog.getByRole("alert");
+      await expect(
+        alertBox.getByText("Promo ini hanya berlaku untuk F6 Puma.", { exact: true })
+      ).toBeVisible();
+      await alertBox.getByRole("button", { name: "Lihat target", exact: true }).click();
+      const manualTargetDialog = page.getByRole("dialog", {
+        name: "Target kode promo",
+        exact: true,
+      });
+      await expect(manualTargetDialog).toBeVisible();
+      await expect(
+        manualTargetDialog
+          .getByRole("region", { name: "Daftar target promo" })
+          .getByText("F6 Puma", { exact: true })
+      ).toBeVisible();
+      await manualTargetDialog.getByRole("button", { name: "Kembali", exact: true }).click();
+      await expect(dialog).toBeVisible();
+      await expect(alertBox.getByRole("button", { name: "Lihat target", exact: true })).toBeFocused();
+      await dialog.getByRole("button", { name: "Batal", exact: true }).click();
+      await expect(dialog).toHaveCount(0);
+
+      // Active valid promo & discounted total remain intact
+      await expect(promoRegion.getByText("F6 Promo Adidas 35rb", { exact: true })).toBeVisible();
+      await expect(page.getByText("Rp 349.650").first()).toBeVisible();
+
+      // 5. Responsive check across 3 required viewports
+      for (const viewport of [
+        { width: 360, height: 800 },
+        { width: 768, height: 1024 },
+        { width: 1280, height: 800 },
+      ]) {
+        await page.setViewportSize(viewport);
+        const fits = await page.evaluate(
+          () => document.documentElement.scrollWidth <= window.innerWidth + 1
+        );
+        expect(fits, `Checkout overflow pada ${viewport.width}x${viewport.height}`).toBe(true);
+      }
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("AC9: perubahan brand katalog setelah review menggugurkan promo, memblokir bayar, dan menuntut Lanjut tanpa promo", async () => {
+    const page = await storeContext.newPage();
+    try {
+      await reachMixedBrandPaymentStep(page);
+      await choosePromo(page, /F6 Promo Adidas 35rb/);
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(page.getByText("Rp 349.650").first()).toBeVisible();
+
+      // Simulate catalog brand reassignment between review and commit
+      await pool.query("UPDATE product SET brand_id=$2 WHERE id=$1", [
+        F6_PROD_ADIDAS_ID,
+        F6_BRAND_NIKE_ID,
+      ]);
+
+      let placePayload: { success: boolean; code?: string; orderId?: string } = { success: false };
+      await page.route("**/api/checkout/place-order", async (route) => {
+        const response = await route.fetch();
+        placePayload = await response.json();
+        await route.fulfill({ response });
+      });
+
+      await page.getByRole("checkbox").check();
+      await expect(page.getByRole("checkbox")).toBeChecked();
+      await Promise.all([
+        page.waitForResponse((r) => r.url().endsWith("/api/checkout/place-order")),
+        page.getByRole("button", { name: "Bayar Sekarang" }).click(),
+      ]);
+
+      // Commit rejected; no order created; payment button disabled until explicit recovery
+      expect(placePayload.success).toBe(false);
+      expect(placePayload.orderId).toBeUndefined();
+      await expect(page.getByRole("button", { name: "Bayar Sekarang" })).toBeDisabled();
+      const promoRegion = page.getByRole("region", { name: "Promo" });
+      await expect(
+        promoRegion.getByRole("button", { name: "Lanjut tanpa promo", exact: true })
+      ).toBeVisible();
+    } finally {
+      await pool.query("UPDATE product SET brand_id=$2 WHERE id=$1", [
+        F6_PROD_ADIDAS_ID,
+        F6_BRAND_ADIDAS_ID,
+      ]);
+      await page.close();
+    }
+  });
 });

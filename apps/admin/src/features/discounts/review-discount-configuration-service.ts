@@ -27,6 +27,17 @@ export async function buildDiscountConfigurationReview(session: DiscountConfigur
   }
   const commitment = await session.inspectCommitments();
   if (commitment.drift) issues.push({ path: "capacity", message: "Pemakaian tidak sesuai ledger. Hubungi admin untuk pemeriksaan." });
+  const resolvedTarget = await session.resolveTargetIds(configuration.goodsTarget);
+  if (resolvedTarget.missingIds.length > 0) {
+    issues.push({
+      path: "goodsTarget",
+      message: "Sebagian target tidak tersedia. Periksa pilihan sebelum menerbitkan.",
+    });
+  }
+  const targetLabels: Record<string, string> = { ...detail.targetLabels };
+  for (const entry of resolvedTarget.labels) {
+    targetLabels[entry.id] = entry.name;
+  }
   const usedCount = (detail.usage?.reservedCount ?? 0) + (detail.usage?.consumedCount ?? 0);
   const usedAmount = BigInt(detail.usage?.reservedAmount ?? "0") + BigInt(detail.usage?.consumedAmount ?? "0");
   if (capacity.quotaCount !== null && capacity.quotaCount < usedCount) {
@@ -56,7 +67,7 @@ export async function buildDiscountConfigurationReview(session: DiscountConfigur
     liveRevisionId: detail.currentRevisionId, draftRevisionId: detail.draftRevision?.id ?? null, stateAfter, configuration,
   })).digest("hex");
   const changes: DiscountConfigurationChangeSet[] = [];
-  for (const path of ["name", "minSubtotal", "startAt", "endAt", "benefit", "capacity", "codeChanges"] as const) {
+  for (const path of ["name", "minSubtotal", "startAt", "endAt", "benefit", "goodsTarget", "capacity", "codeChanges"] as const) {
     if (!detail.liveRevision || JSON.stringify(before[path]) !== JSON.stringify(configuration[path])) changes.push({ path, before: detail.liveRevision ? before[path] : null, after: configuration[path] });
   }
   const warnings: string[] = [];
@@ -67,7 +78,7 @@ export async function buildDiscountConfigurationReview(session: DiscountConfigur
     warnings.push("Belum ada kode aktif; customer belum dapat memakai promo ini");
   }
   return { offerId: detail.id, offerVersion: detail.version, draftVersion: detail.draftVersion, policyVersion: detail.policyVersion,
-    fingerprint, stateAfter, configuration, changes, issues, warnings };
+    fingerprint, stateAfter, configuration, changes, issues, warnings, targetLabels };
 }
 
 export async function reviewDiscountConfiguration(

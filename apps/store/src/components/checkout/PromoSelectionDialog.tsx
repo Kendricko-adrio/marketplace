@@ -6,8 +6,13 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import { ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
-import type { PromoCandidateResult, PromoDraft, PromoPageResult } from "@/features/discounts/promo-picker-contract";
+import { ArrowLeft, ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
+import type {
+  PromoCandidateResult,
+  PromoDraft,
+  PromoPageResult,
+  PromoTargetDetail,
+} from "@/features/discounts/promo-picker-contract";
 
 interface PromoSelectionDialogProps {
   open: boolean;
@@ -25,6 +30,14 @@ interface PromoSelectionDialogProps {
   onCancelIncrease: () => void;
   onRetry: () => void;
 }
+
+interface TargetViewState {
+  title: string;
+  mode: "brands" | "products";
+  summaryLabel: string;
+  targetNames: string[];
+}
+
 const money = (value: string) => BigInt(value).toLocaleString("id-ID");
 function same(a: PromoDraft, b: PromoDraft): boolean {
   return a.kind === b.kind && (a.kind === "none" ||
@@ -38,41 +51,75 @@ export function PromoSelectionDialog(props: PromoSelectionDialogProps) {
   const [name, setName] = useState(props.activeName);
   const [code, setCode] = useState("");
   const [message, setMessage] = useState<string | null>(null);
+  const [codeTargetDetail, setCodeTargetDetail] = useState<PromoTargetDetail | null>(null);
+  const [targetView, setTargetView] = useState<TargetViewState | null>(null);
   const [codeValid, setCodeValid] = useState(false);
   const [checkedBenefit, setCheckedBenefit] = useState<string | null>(null);
   const [pending, setPending] = useState<"check" | "apply" | null>(null);
   const [increase, setIncrease] = useState<Extract<PromoCandidateResult, { kind: "increase_confirmation" }> | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const lastTargetTriggerIdRef = useRef<string | null>(null);
   const session = useRef(0);
   const [draftContext, setDraftContext] = useState(props.contextKey);
   if (draftContext !== props.contextKey) {
     setDraftContext(props.contextKey);
     setDraft({ kind: "none" }); setName(""); setCodeValid(false); setIncrease(null); setPending(null);
+    setCodeTargetDetail(null); setTargetView(null);
     setMessage("Pesanan berubah. Pilih promo kembali.");
   }
-  useLayoutEffect(() => { session.current++; }, [props.contextKey]);
+  useLayoutEffect(() => {
+    session.current++;
+    lastTargetTriggerIdRef.current = null;
+  }, [props.contextKey]);
   useEffect(() => () => { session.current++; }, []);
   useEffect(() => { if (listRef.current) listRef.current.scrollTop = 0; }, [data?.page]);
-  function close(open: boolean) { if (!open) session.current++; props.onOpenChange(open); }
+  useEffect(() => {
+    if (targetView !== null) return;
+    const triggerId = lastTargetTriggerIdRef.current;
+    if (!triggerId) return;
+    lastTargetTriggerIdRef.current = null;
+    document.getElementById(triggerId)?.focus();
+  }, [targetView]);
+  function close(open: boolean) {
+    if (!open) {
+      session.current++;
+      lastTargetTriggerIdRef.current = null;
+      setTargetView(null);
+    }
+    props.onOpenChange(open);
+  }
+  function openTargetDetail(view: TargetViewState, triggerId: string) {
+    lastTargetTriggerIdRef.current = triggerId;
+    setTargetView(view);
+  }
+  function closeTargetDetail() {
+    setTargetView(null);
+  }
   async function checkCode() {
     const id = ++session.current;
-    setPending("check"); setMessage(null);
+    setPending("check"); setMessage(null); setCodeTargetDetail(null);
     const result = await props.onCheckCode(code);
     if (id !== session.current) return;
     setPending(null);
     if (result.kind === "ready") {
       setDraft({ kind: "manual", code: code.trim().toUpperCase() }); setName(result.name); setCodeValid(true); setCheckedBenefit(result.benefitAmount);
-    } else if (result.kind === "error" || result.kind === "context_changed") setMessage(result.message);
+    } else if (result.kind === "error" || result.kind === "context_changed") {
+      setMessage(result.message);
+      setCodeTargetDetail(result.targetDetail ?? null);
+    }
   }
   async function apply() {
     const id = ++session.current;
-    setPending("apply"); setMessage(null);
+    setPending("apply"); setMessage(null); setCodeTargetDetail(null);
     const result = await props.onUsePromo(draft);
     if (id !== session.current) return;
     setPending(null);
     if (result.kind === "ready") close(false);
     else if (result.kind === "increase_confirmation") setIncrease(result);
-    else setMessage(result.message);
+    else {
+      setMessage(result.message);
+      setCodeTargetDetail(result.targetDetail ?? null);
+    }
   }
   return (
     <Dialog open={props.open} onOpenChange={close}>
@@ -80,12 +127,41 @@ export function PromoSelectionDialog(props: PromoSelectionDialogProps) {
         closeButtonSize="comfortable"
         onCloseAutoFocus={event => { event.preventDefault(); document.getElementById("promo-picker-trigger")?.focus(); }}>
         <DialogHeader className="shrink-0 border-b p-4 pr-10 text-left sm:p-6">
-          <DialogTitle>{increase ? "Total pesanan naik" : "Pilih promo"}</DialogTitle>
-          <DialogDescription>{increase
-            ? "Mengganti promo membuat total final lebih tinggi. Pilihan promo kamu yang sekarang tetap berlaku sampai kamu mengonfirmasi."
-            : "Gunakan satu promo untuk pesanan ini."}</DialogDescription>
+          <DialogTitle>
+            {targetView ? targetView.title : increase ? "Total pesanan naik" : "Pilih promo"}
+          </DialogTitle>
+          <DialogDescription>
+            {targetView
+              ? targetView.mode === "brands"
+                ? "Promo berlaku untuk produk dari brand berikut."
+                : "Promo berlaku untuk semua ukuran dan warna produk berikut."
+              : increase
+                ? "Mengganti promo membuat total final lebih tinggi. Pilihan promo kamu yang sekarang tetap berlaku sampai kamu mengonfirmasi."
+                : "Gunakan satu promo untuk pesanan ini."}
+          </DialogDescription>
         </DialogHeader>
-        {increase ? <>
+        {targetView ? <>
+          <div role="region" aria-label="Daftar target promo" tabIndex={0}
+            className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:px-6">
+            <p className="mb-3 text-xs font-medium text-muted-foreground">
+              {targetView.summaryLabel} ({targetView.targetNames.length}{" "}
+              {targetView.mode === "brands" ? "brand" : "produk"})
+            </p>
+            <ul className="divide-y rounded-md border text-sm">
+              {targetView.targetNames.map((targetName, index) => (
+                <li key={`${targetName}-${index}`} className="break-words px-3 py-2">
+                  {targetName}
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div className="flex shrink-0 justify-start border-t p-4 sm:px-6">
+            <Button type="button" variant="outline" onClick={closeTargetDetail}>
+              <ArrowLeft className="mr-1.5 h-4 w-4" />
+              Kembali
+            </Button>
+          </div>
+        </> : increase ? <>
           <dl className="space-y-3 overflow-y-auto p-4 text-sm sm:p-6">
             <div className="flex justify-between gap-3"><dt>Total sekarang</dt><dd>Rp {money(increase.previousTotal)}</dd></div>
             <div className="flex justify-between gap-3"><dt>Total setelah ganti</dt><dd>Rp {money(increase.candidateTotal)}</dd></div>
@@ -103,14 +179,40 @@ export function PromoSelectionDialog(props: PromoSelectionDialogProps) {
                 placeholder="Masukkan kode promo" className="checkout-prompt min-w-0 font-mono uppercase"
                 disabled={pending !== null}
                 onChange={event => {
-                  setCode(event.target.value); setCodeValid(false); setMessage(null);
+                  setCode(event.target.value); setCodeValid(false); setMessage(null); setCodeTargetDetail(null);
                   if (draft.kind === "manual") { setDraft({ kind: "none" }); setName(""); }
                 }} />
               <Button type="submit" variant="outline" disabled={pending !== null || code.trim().length < 3}>
                 {pending === "check" ? "Memeriksa…" : "Periksa"}
               </Button>
             </form>
-            {message && <p role="alert" className="text-sm text-destructive">{message}</p>}
+            {message && (
+              <div role="alert" className="space-y-1">
+                <p className="text-sm text-destructive">{message}</p>
+                {codeTargetDetail && codeTargetDetail.targetNames.length > 0 ? (
+                  <Button
+                    id="promo-target-trigger-manual"
+                    type="button"
+                    variant="link"
+                    size="sm"
+                    className="h-auto p-0 text-xs"
+                    onClick={() =>
+                      openTargetDetail(
+                        {
+                          title: "Target kode promo",
+                          mode: codeTargetDetail.mode,
+                          summaryLabel: codeTargetDetail.summaryLabel,
+                          targetNames: codeTargetDetail.targetNames,
+                        },
+                        "promo-target-trigger-manual"
+                      )
+                    }
+                  >
+                    Lihat target
+                  </Button>
+                ) : null}
+              </div>
+            )}
             {codeValid && <div className="space-y-1">
               <p role="status" className="text-xs text-muted-foreground">Kode promo valid. Pilih Gunakan promo untuk menerapkan.</p>
               {checkedBenefit && <p className="text-sm font-medium">{name} · Potongan Rp {money(checkedBenefit)}</p>}
@@ -132,18 +234,61 @@ export function PromoSelectionDialog(props: PromoSelectionDialogProps) {
                   const benefit = offer.benefitKind === "percentage_goods"
                     ? `Diskon ${offer.rate}%${offer.capAmount ? ` (maks Rp ${money(offer.capAmount)})` : ""}`
                     : `${offer.benefitKind === "shipping" ? "Subsidi ongkir" : "Potongan"} Rp ${money(offer.benefitAmount)}`;
-                  return <label key={offer.offerId} className={`flex items-start gap-3 rounded-lg border p-3 ${selected ? "border-primary bg-primary/5" : "border-input"} ${offer.eligible ? "cursor-pointer hover:bg-muted/50" : "cursor-not-allowed"}`}>
-                    <input type="radio" name="promo-draft" value={offer.offerId} checked={selected} disabled={!offer.eligible}
-                      className="mt-1 h-4 w-4 shrink-0 accent-primary" onChange={() => { setDraft({ kind: "public", offerId: offer.offerId }); setName(offer.name); setCodeValid(false); }} />
-                    <div className="min-w-0 flex-1 space-y-1 text-sm">
-                      <div className="flex flex-wrap items-center gap-2"><span className="break-words font-medium">{offer.name}</span>{offer.recommended && <Badge>Paling hemat</Badge>}{selected && <Badge variant="outline">Dipilih</Badge>}</div>
-                      <span className="block text-xs text-muted-foreground">{benefit}</span>
-                      {offer.estimatedSavings && <span className="block text-xs font-medium">Hemat total Rp {money(offer.estimatedSavings)}</span>}
-                      {BigInt(offer.minSubtotal) > BigInt(0) && <span className="block text-xs text-muted-foreground">Min. belanja Rp {money(offer.minSubtotal)}</span>}
-                      {offer.endsAt && <span className="block text-xs text-muted-foreground">Berlaku sampai {new Date(offer.endsAt).toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Jakarta" })}</span>}
-                      {!offer.eligible && <span className="block text-xs text-muted-foreground">{offer.reasonMessage}</span>}
+                  const hasTargetDetail =
+                    offer.goodsTarget !== undefined &&
+                    offer.goodsTarget.mode !== "all" &&
+                    offer.goodsTarget.targetNames.length > 0;
+                  return (
+                    <div
+                      key={offer.offerId}
+                      className={`rounded-lg border p-3 ${selected ? "border-primary bg-primary/5" : "border-input"} ${offer.eligible ? "hover:bg-muted/50" : ""}`}
+                    >
+                      <label className={`flex items-start gap-3 ${offer.eligible ? "cursor-pointer" : "cursor-not-allowed"}`}>
+                        <input type="radio" name="promo-draft" value={offer.offerId} checked={selected} disabled={!offer.eligible}
+                          className="mt-1 h-4 w-4 shrink-0 accent-primary" onChange={() => { setDraft({ kind: "public", offerId: offer.offerId }); setName(offer.name); setCodeValid(false); }} />
+                        <div className="min-w-0 flex-1 space-y-1 text-sm">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="break-words font-medium">{offer.name}</span>
+                            {offer.recommended && <Badge>Paling hemat</Badge>}
+                            {selected && <Badge variant="outline">Dipilih</Badge>}
+                            {offer.goodsTarget && offer.goodsTarget.mode !== "all" ? (
+                              <Badge variant="secondary">{offer.goodsTarget.summaryLabel}</Badge>
+                            ) : null}
+                          </div>
+                          <span className="block text-xs text-muted-foreground">{benefit}</span>
+                          {offer.estimatedSavings && <span className="block text-xs font-medium">Hemat total Rp {money(offer.estimatedSavings)}</span>}
+                          {BigInt(offer.minSubtotal) > BigInt(0) && <span className="block text-xs text-muted-foreground">Min. belanja Rp {money(offer.minSubtotal)}</span>}
+                          {offer.endsAt && <span className="block text-xs text-muted-foreground">Berlaku sampai {new Date(offer.endsAt).toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Jakarta" })}</span>}
+                          {!offer.eligible && <span className="block text-xs text-muted-foreground">{offer.reasonMessage}</span>}
+                        </div>
+                      </label>
+                      {hasTargetDetail && offer.goodsTarget ? (
+                        <div className="mt-2 pl-7">
+                          <Button
+                            id={`promo-target-trigger-${offer.offerId}`}
+                            type="button"
+                            variant="link"
+                            size="sm"
+                            className="h-auto p-0 text-xs"
+                            aria-label={`Lihat target ${offer.name}`}
+                            onClick={() =>
+                              openTargetDetail(
+                                {
+                                  title: offer.name,
+                                  mode: offer.goodsTarget!.mode as "brands" | "products",
+                                  summaryLabel: offer.goodsTarget!.summaryLabel,
+                                  targetNames: offer.goodsTarget!.targetNames,
+                                },
+                                `promo-target-trigger-${offer.offerId}`
+                              )
+                            }
+                          >
+                            Lihat target
+                          </Button>
+                        </div>
+                      ) : null}
                     </div>
-                  </label>;
+                  );
                 })}
               </fieldset>}
           </div>

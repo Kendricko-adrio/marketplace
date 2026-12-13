@@ -16,6 +16,7 @@
  * modul ini memisahkan `lockAndEvaluateOfferReservation` dari
  * `insertRedemptionReservation`.
  */
+import { createHash } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import {
   discountClientUsage,
@@ -29,10 +30,16 @@ import {
 import type { PricingSnapshot } from "./versioned-pricing";
 import {
   evaluateSelectedOffer,
+  MissingCatalogTargetFactError,
   offerReasonMessage,
   type PublicOfferCandidate,
 } from "./discount-selection";
 import type { OfferEligibilityReason } from "@marketplace/db/src/discount-eligibility";
+import {
+  canonicalGoodsTargetKey,
+  getGoodsTargetIds,
+  type GoodsTarget,
+} from "@marketplace/db/src/discount-target";
 import type { RedemptionTx, RedemptionOwnerInput } from "./discount-lifecycle";
 
 /** Review context changed between preview and the authoritative commit. */
@@ -46,6 +53,13 @@ export class RedemptionReviewChangedError extends Error {
 export type ReservationDecision =
   | { ok: true; candidate: PublicOfferCandidate }
   | { ok: false; reason: OfferEligibilityReason; message: string };
+
+export interface ReservationTargetLineSource {
+  lineKey: string;
+  variantId: string;
+  /** Nilai baris setelah Markdown, sebelum potongan kupon (effectiveUnitPrice × quantity). */
+  effectiveLineAmount: string;
+}
 
 /**
  * Lock group 3 lalu evaluasi ulang authoritative. Lock Offer identity lebih
@@ -62,6 +76,11 @@ export async function lockAndEvaluateOfferReservation(
     /** Konteks authoritative reservasi (shipping hanya delivery berongkir). */
     fulfillmentMethod?: "pickup" | "delivery";
     shippingBeforeSubsidy?: string;
+    /**
+     * Daftar baris checkout untuk re-evaluasi fakta katalog (product/brand terkini)
+     * di dalam transaksi sebelum commit (Fase 6, AC9).
+     */
+    targetLineSources?: readonly ReservationTargetLineSource[];
   }
 ): Promise<ReservationDecision> {
   const candidate = input.candidate;
@@ -100,22 +119,43 @@ export async function lockAndEvaluateOfferReservation(
       .for("update");
   }
 
-  const fresh = await evaluateSelectedOffer(
-    {
-      offerId: candidate.offerId,
-      clientId: input.clientId,
-      verifiedEmail: input.verifiedEmail,
-      subtotalAfterMarkdown: input.subtotalAfterMarkdown,
-      fulfillmentMethod: input.fulfillmentMethod ?? "pickup",
-      shippingBeforeSubsidy: input.shippingBeforeSubsidy ?? "0",
-      channel: candidate.activationKind === "manual_only" ? "manual" : "public",
-      codeId: candidate.codeId,
-    },
-    tx as unknown as Parameters<typeof evaluateSelectedOffer>[1]
-  );
+  // Untuk Offer bertarget terbatas (`brands`/`products`), `evaluateSelectedOffer`
+  // mengunci baris `product` dengan `FOR SHARE` (`ORDER BY id ASC`) di dalam
+  // transaksi ini setelah lock Group 3 dan sebelum Group 4 (`product_variant
+  // FOR UPDATE`), sehingga perubahan `product.brand_id` tidak bisa menyelinap
+  // antara pembacaan dan commit. Offer `mode: "all"` / `shipping` tidak
+  // menjalankan query katalog maupun lock `product`.
+  let fresh;
+  try {
+    fresh = await evaluateSelectedOffer(
+      {
+        offerId: candidate.offerId,
+        clientId: input.clientId,
+        verifiedEmail: input.verifiedEmail,
+        subtotalAfterMarkdown: input.subtotalAfterMarkdown,
+        fulfillmentMethod: input.fulfillmentMethod ?? "pickup",
+        shippingBeforeSubsidy: input.shippingBeforeSubsidy ?? "0",
+        targetLineSources: input.targetLineSources,
+        lockTargetProducts: true,
+        channel: candidate.activationKind === "manual_only" ? "manual" : "public",
+        codeId: candidate.codeId,
+      },
+      tx as unknown as Parameters<typeof evaluateSelectedOffer>[1]
+    );
+  } catch (error) {
+    if (error instanceof MissingCatalogTargetFactError) {
+      throw new RedemptionReviewChangedError();
+    }
+    throw error;
+  }
   if (!fresh.ok) {
     return { ok: false, reason: fresh.reason, message: offerReasonMessage(fresh.reason) };
   }
+  const matchedKeysChanged =
+    JSON.stringify(fresh.candidate.matchedLineKeys ?? null) !==
+    JSON.stringify(candidate.matchedLineKeys ?? null);
+  const targetSubtotalChanged =
+    (fresh.candidate.targetSubtotal ?? null) !== (candidate.targetSubtotal ?? null);
   if (
     fresh.candidate.revisionId !== candidate.revisionId ||
     fresh.candidate.benefitId !== candidate.benefitId ||
@@ -123,11 +163,24 @@ export async function lockAndEvaluateOfferReservation(
     fresh.candidate.activationKind !== candidate.activationKind ||
     fresh.candidate.codeId !== candidate.codeId ||
     fresh.candidate.benefitAmount !== candidate.benefitAmount ||
-    fresh.candidate.policyVersion !== candidate.policyVersion
+    fresh.candidate.policyVersion !== candidate.policyVersion ||
+    matchedKeysChanged ||
+    targetSubtotalChanged
   ) {
     throw new RedemptionReviewChangedError();
   }
   return { ok: true, candidate: fresh.candidate };
+}
+
+function boundedTargetSnapshot(target: GoodsTarget | undefined) {
+  if (!target || target.mode === "all") {
+    return { mode: "all" as const, count: 0 };
+  }
+  return {
+    mode: target.mode,
+    count: getGoodsTargetIds(target).length,
+    hash: createHash("sha256").update(canonicalGoodsTargetKey(target), "utf8").digest("hex"),
+  };
 }
 
 /**
@@ -171,6 +224,9 @@ export async function insertRedemptionReservation(
       // Bentuk benefit tersimpan (fixed nominal atau percentage rate+cap):
       // nominal yang sudah dibulatkan saja tidak cukup untuk audit.
       benefit: candidate.benefit,
+      // Ringkasan target berbatas (selalu << 4096 byte); daftar lengkap berada
+      // pada kolom immutable `discount_offer_revision.goods_target`.
+      goodsTarget: boundedTargetSnapshot(candidate.goodsTarget),
     },
     resultSnapshot: {
       version: 1,

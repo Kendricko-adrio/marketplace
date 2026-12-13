@@ -6,6 +6,7 @@ import {
   type DiscountDraftConfiguration,
   type DiscountDraftIssue,
 } from "@marketplace/db/src/discount-draft";
+import { ALL_GOODS_TARGET, type GoodsTarget } from "@marketplace/db/src/discount-target";
 import type { DiscountEditorDetail } from "@/features/discounts/discount-editor-contracts";
 import {
   formatMoneyInput,
@@ -40,6 +41,7 @@ export interface DiscountEditorForm {
   fixedAmount: string;
   rate: string;
   capAmount: string;
+  goodsTarget: GoodsTarget;
   quota: string;
   budget: string;
   perClient: string;
@@ -59,6 +61,7 @@ export interface CodeStateTarget {
 export interface DiscountEditorState {
   detail: DiscountEditorDetail;
   form: DiscountEditorForm;
+  targetLabels: Record<string, string>;
   codeProposals: CodeProposal[];
   codeStates: Record<string, CodeStateTarget>;
   /** Buffer input kode baru; disimpan di state agar pindah tab tidak menghapusnya. */
@@ -79,6 +82,7 @@ export interface DiscountEditorState {
 
 export type DiscountEditorEvent =
   | { type: "form"; patch: Partial<DiscountEditorForm> }
+  | { type: "target-apply"; goodsTarget: GoodsTarget; labels?: Record<string, string> }
   | { type: "code-add"; raw: string }
   | { type: "new-code"; value: string }
   | { type: "code-remove"; key: string }
@@ -134,6 +138,7 @@ export function formFromConfiguration(
       benefit === null || benefit.kind === "fixed_goods" ? null : benefit.capAmount,
       false
     ),
+    goodsTarget: configuration.goodsTarget ?? { ...ALL_GOODS_TARGET },
     quota: configuration.capacity.quotaCount?.toString() ?? "",
     budget: formatMoneyInput(configuration.capacity.budgetAmount, false),
     // Nilai awal 1 mengikuti existing; batas per customer wajib diisi saat publish.
@@ -188,6 +193,7 @@ export function createDiscountEditorState(
   return {
     detail,
     form,
+    targetLabels: detail.targetLabels ?? {},
     codeProposals,
     codeStates,
     newCode: "",
@@ -213,6 +219,7 @@ function resaved(state: DiscountEditorState, detail: DiscountEditorDetail): Disc
     ...state,
     detail,
     form,
+    targetLabels: { ...state.targetLabels, ...(detail.targetLabels ?? {}) },
     codeProposals,
     codeStates,
     newCode: "",
@@ -246,6 +253,24 @@ export function discountEditorReducer(
       return {
         ...state,
         form,
+        dirty: serializeEditorDraft(form, state.codeProposals, state.codeStates) !== state.baseline,
+        review: null,
+        reviewOpen: false,
+        fieldErrors: {},
+        notice: null,
+      };
+    }
+    case "target-apply": {
+      const form: DiscountEditorForm = {
+        ...state.form,
+        goodsTarget: event.goodsTarget,
+      };
+      return {
+        ...state,
+        form,
+        targetLabels: event.labels
+          ? { ...state.targetLabels, ...event.labels }
+          : state.targetLabels,
         dirty: serializeEditorDraft(form, state.codeProposals, state.codeStates) !== state.baseline,
         review: null,
         reviewOpen: false,
@@ -451,13 +476,14 @@ export function buildDraftConfiguration(
   if (issues.length) return { ok: false, issues };
 
   const parsed = parseDiscountDraftConfiguration({
-    draftSchemaVersion: 1,
+    draftSchemaVersion: 2,
     name: form.name.trim() || null,
     currency: "IDR",
     minSubtotal: minSubtotal.status === "valid" ? minSubtotal.canonical : null,
     startAt: fromWibInput(form.startAt),
     endAt: fromWibInput(form.endAt),
     benefit,
+    goodsTarget: form.benefitKind === "shipping" ? { mode: "all" } : form.goodsTarget,
     capacity: {
       quotaCount: quota.value,
       budgetAmount: budget.status === "valid" ? budget.canonical : null,

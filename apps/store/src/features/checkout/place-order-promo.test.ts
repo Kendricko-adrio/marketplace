@@ -16,17 +16,52 @@ describe("place-order single-slot promo evaluation", () => {
   it("keeps pickup eligibility parameters omitted and returns public identity plus final pricing", async () => {
     mocks.publicOffer.mockResolvedValue({ ok: true, candidate });
     const result = await evaluatePromoSelection({ selection: { kind: "public", offerId: "offer" }, clientId: "client", verifiedEmail: true, pricingSnapshot: baseline(), fulfillmentMethod: "pickup" });
-    expect(mocks.publicOffer).toHaveBeenCalledWith({ offerId: "offer", clientId: "client", verifiedEmail: true, subtotalAfterMarkdown: "2000" });
+    expect(mocks.publicOffer).toHaveBeenCalledWith({
+      offerId: "offer",
+      clientId: "client",
+      verifiedEmail: true,
+      subtotalAfterMarkdown: "2000",
+      targetLineSources: [{ lineKey: "variant", variantId: "variant", effectiveLineAmount: "2000" }],
+    });
     expect(result).toMatchObject({ ok: true, candidate, promo: { kind: "public", offerId: "offer", revisionId: "revision", benefitId: "benefit", benefitAmount: "200" }, pricingSnapshot: { goodsDiscount: "200", total: "1998" } });
   });
   it("keeps manual identity and original shipping context for delivery", async () => {
     mocks.manualCode.mockResolvedValue({ ok: true, candidate: { ...candidate, activationKind: "manual_only", codeId: "code" } });
     const result = await evaluatePromoSelection({ selection: { kind: "manual", code: "SAVE" }, clientId: "client", verifiedEmail: true, pricingSnapshot: baseline(true), fulfillmentMethod: "delivery", shippingBeforeSubsidy: "500" });
-    expect(mocks.manualCode).toHaveBeenCalledWith({ code: "SAVE", clientId: "client", verifiedEmail: true, subtotalAfterMarkdown: "2000", fulfillmentMethod: "delivery", shippingBeforeSubsidy: "500" });
+    expect(mocks.manualCode).toHaveBeenCalledWith({
+      code: "SAVE",
+      clientId: "client",
+      verifiedEmail: true,
+      subtotalAfterMarkdown: "2000",
+      fulfillmentMethod: "delivery",
+      shippingBeforeSubsidy: "500",
+      targetLineSources: [{ lineKey: "variant", variantId: "variant", effectiveLineAmount: "2000" }],
+    });
     expect(result).toMatchObject({ ok: true, promo: { kind: "manual", codeId: "code" }, pricingSnapshot: { total: "2498", goodsDiscount: "200" } });
   });
   it("does not turn eligibility rejection into a quote exception", async () => {
     mocks.publicOffer.mockResolvedValue({ ok: false, reason: "OFFER_UNAVAILABLE", message: "Unused provider copy" });
     expect(await evaluatePromoSelection({ selection: { kind: "public", offerId: "offer" }, clientId: "client", verifiedEmail: false, pricingSnapshot: baseline(), fulfillmentMethod: "pickup" })).toEqual({ ok: false, reason: "OFFER_UNAVAILABLE", mapped: { code: "PROMO_UNAVAILABLE", status: 409 }, message: "Promo ini sedang tidak tersedia." });
+  });
+  it("preserves safe target mismatch message without falling back to generic copy", async () => {
+    mocks.publicOffer.mockResolvedValue({
+      ok: false,
+      reason: "TARGET_NOT_MATCHED",
+      message: "Promo ini hanya berlaku untuk Adidas.",
+    });
+    expect(
+      await evaluatePromoSelection({
+        selection: { kind: "public", offerId: "offer" },
+        clientId: "client",
+        verifiedEmail: true,
+        pricingSnapshot: baseline(),
+        fulfillmentMethod: "pickup",
+      })
+    ).toEqual({
+      ok: false,
+      reason: "TARGET_NOT_MATCHED",
+      mapped: { code: "PROMO_INELIGIBLE", status: 409 },
+      message: "Promo ini hanya berlaku untuk Adidas.",
+    });
   });
 });

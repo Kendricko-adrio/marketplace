@@ -49,6 +49,38 @@ function rupiah(value: unknown): string | null {
   return `Rp ${BigInt(value).toLocaleString("id-ID")}`;
 }
 
+function describeTarget(value: unknown): string | null {
+  if (!value || typeof value !== "object") return null;
+  const target = value as {
+    mode?: string;
+    brandIds?: string[];
+    productIds?: string[];
+    labels?: { id: string; name: string }[];
+  };
+  if (target.mode === "all") return "Semua produk";
+  if (target.mode === "brands") {
+    const count = Array.isArray(target.brandIds) ? target.brandIds.length : 0;
+    const labelNames = Array.isArray(target.labels)
+      ? target.labels.map((entry) => entry.name).filter(Boolean)
+      : [];
+    if (labelNames.length > 0 && labelNames.length <= 3) {
+      return `Brand tertentu: ${labelNames.join(", ")}`;
+    }
+    return `Brand tertentu (${count} brand)`;
+  }
+  if (target.mode === "products") {
+    const count = Array.isArray(target.productIds) ? target.productIds.length : 0;
+    const labelNames = Array.isArray(target.labels)
+      ? target.labels.map((entry) => entry.name).filter(Boolean)
+      : [];
+    if (labelNames.length > 0 && labelNames.length <= 2) {
+      return `Produk tertentu: ${labelNames.join(", ")}`;
+    }
+    return `Produk tertentu (${count} produk)`;
+  }
+  return null;
+}
+
 /** Perubahan dibaca manusiawi; request key, fingerprint, dan JSON mentah tidak ditampilkan. */
 function describeChanges(changes: unknown): string[] {
   if (!changes || typeof changes !== "object" || Array.isArray(changes)) return [];
@@ -86,6 +118,13 @@ function describeChanges(changes: unknown): string[] {
     if (row.kind === "fixed_goods") lines.push(`Potongan: nominal ${money("fixedAmount") ?? "—"}`);
     if (row.kind === "percentage_goods") lines.push(`Potongan: ${row.rate}% barang`);
     if (row.kind === "shipping") lines.push(`Potongan: subsidi ongkir maks ${money("capAmount") ?? "—"}`);
+  }
+  const prevTarget = describeTarget(before.goodsTarget);
+  const nextTarget = describeTarget(event.goodsTarget ?? after.goodsTarget);
+  if (nextTarget && prevTarget !== nextTarget) {
+    lines.push(prevTarget ? `Target produk: ${prevTarget} → ${nextTarget}` : `Target produk: ${nextTarget}`);
+  } else if (nextTarget && event.goodsTarget) {
+    lines.push(`Target produk: ${nextTarget}`);
   }
   if (event.policyVersionAfter !== undefined) {
     lines.push(`Versi aturan: ${event.policyVersionAfter}`);

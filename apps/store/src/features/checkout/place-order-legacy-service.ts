@@ -137,6 +137,13 @@ export async function placeOrderLegacy({
             subtotalAfterMarkdown: pricingSnapshot.subtotal,
             fulfillmentMethod: isDelivery ? "delivery" : "pickup",
             shippingBeforeSubsidy: isDelivery ? pricingSnapshot.shippingBeforeSubsidy : "0",
+            targetLineSources: pricingSnapshot.lines.map((line) => ({
+              lineKey: `${branchId}\u0000${line.variantId}`,
+              variantId: line.variantId,
+              effectiveLineAmount: (
+                BigInt(line.effectiveUnitPrice) * BigInt(line.quantity)
+              ).toString(),
+            })),
           });
           if (!decision.ok) {
             const mapped = mapOfferReasonToHttp(decision.reason);

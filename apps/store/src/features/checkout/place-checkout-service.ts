@@ -32,6 +32,7 @@ import {
   mapOfferReasonToHttp,
   offerReasonMessage,
 } from "@/lib/discount-selection";
+import { buildRestrictedSelectionLineTarget } from "@/features/checkout/preview-target-promo-service";
 import { evaluatePromoAcknowledgements, type PromoAcknowledgements } from "@/lib/promo-replacement";
 import { pickupDateToInstant, validatePickupSlot } from "@/lib/pickup-validation";
 import { getConfigNumber, getConfigString, getPpnRatePercent, getDiscountsContractVersion } from "@/lib/config";
@@ -123,10 +124,29 @@ export async function placeCheckoutOrder({
     if (accepted) return { kind: "accepted" as const, result: accepted, replay: true };
     // Pre-order replay is answered before any stock/pricing re-check: the
     // retained attempt owns that outcome. Same key + different intent is 409.
-    const replayedAttempt = await replayCheckoutAttempt({ clientId: recovery.identity.clientId,
-      requestKey: recovery.identity.requestKey, fingerprint: recovery.identity.fingerprint },
-      { initializePayment: initializeCheckoutPayment });
-    if (replayedAttempt) return { kind: "attempt" as const, result: replayedAttempt };
+    try {
+      const replayedAttempt = await replayCheckoutAttempt({ clientId: recovery.identity.clientId,
+        requestKey: recovery.identity.requestKey, fingerprint: recovery.identity.fingerprint },
+        { initializePayment: initializeCheckoutPayment });
+      if (replayedAttempt) return { kind: "attempt" as const, result: replayedAttempt };
+    } catch (replayError) {
+      const decision = classifyPlaceOrderError("attempt", replayError);
+      if (decision.kind === "attempt-reservation" && decision.error.code === "REQUEST_KEY_CONFLICT") {
+        const conflictError = decision.error;
+        log.warn(`checkout attempt replay rejected (code ${conflictError.code})`);
+        return {
+          kind: "rejected" as const,
+          reason: "attempt-reservation" as const,
+          data: {
+            success: false,
+            code: conflictError.code,
+            error: conflictError.message,
+            ...(conflictError.requestKey ? { data: { requestKey: conflictError.requestKey } } : {}),
+          },
+        };
+      }
+      throw replayError;
+    }
   }
   if (await isCheckoutPaused()) {
     log.warn("checkout rejected — new checkouts are paused");
@@ -310,7 +330,7 @@ export async function placeCheckoutOrder({
       return { kind: "rejected" as const, reason: "account-missing" as const, data: { success: false, code: "NOT_FOUND", error: "Akun tidak ditemukan.", } };
     }
     const evaluation = await evaluatePromoSelection({ selection: requestedSelection, clientId: actor.id,
-      verifiedEmail: clientRow.emailVerified, pricingSnapshot, fulfillmentMethod: "pickup" });
+      verifiedEmail: clientRow.emailVerified, pricingSnapshot, fulfillmentMethod: "pickup", branchId });
     if (!evaluation.ok) {
       const mapped = evaluation.mapped;
       log.warn(
@@ -332,6 +352,12 @@ export async function placeCheckoutOrder({
         cartItemId: selectedItems.find((item) => item.variantId === line.variantId)!.cartItemId,
         variantId: line.variantId, branchId, quantity: line.quantity,
         sourceUnitPrice: line.sourceUnitPrice,
+        ...buildRestrictedSelectionLineTarget({
+          candidate: offerCandidate,
+          lineKey: `${branchId}\u0000${line.variantId}`,
+          variantId: line.variantId,
+          goodsDiscountAmount: line.goodsDiscountAmount,
+        }),
       })),
     });
     if (!reviewed || reviewed.fingerprint !== currentFingerprint) throw new CheckoutReviewRequiredError();
@@ -406,6 +432,12 @@ export async function placeCheckoutOrder({
       lines: pricingSnapshot.lines.map((line) => ({
         cartItemId: selectedItems.find((item) => item.variantId === line.variantId)!.cartItemId,
         variantId: line.variantId, branchId, quantity: line.quantity, sourceUnitPrice: line.sourceUnitPrice,
+        ...buildRestrictedSelectionLineTarget({
+          candidate: offerCandidate,
+          lineKey: `${branchId}\u0000${line.variantId}`,
+          variantId: line.variantId,
+          goodsDiscountAmount: line.goodsDiscountAmount,
+        }),
       })),
     });
     if (!reviewed || reviewed.fingerprint !== currentFingerprint) throw new CheckoutReviewRequiredError();
@@ -756,6 +788,13 @@ async function placeMultiBranchCheckoutOrder({
     if (!clientRow) {
       return { kind: "rejected" as const, reason: "account-missing" as const, data: { success: false, code: "NOT_FOUND", error: "Akun tidak ditemukan." } };
     }
+    const targetLineSources = baselinePricing.branches.flatMap((b) =>
+      b.snapshot.lines.map((line) => ({
+        lineKey: `${b.branchId}\u0000${line.variantId}`,
+        variantId: line.variantId,
+        effectiveLineAmount: line.netLineAmount,
+      }))
+    );
     const deliveryMeta = anyDelivery
       ? { fulfillmentMethod: "delivery" as const, shippingBeforeSubsidy: baselinePricing.group.shippingBeforeSubsidy }
       : { fulfillmentMethod: "pickup" as const, shippingBeforeSubsidy: "0" };
@@ -765,6 +804,7 @@ async function placeMultiBranchCheckoutOrder({
           clientId: actor.id,
           verifiedEmail: clientRow.emailVerified,
           subtotalAfterMarkdown: baselinePricing.group.subtotal,
+          targetLineSources,
           ...deliveryMeta,
         })
       : await evaluateSelectedPublicOffer({
@@ -772,11 +812,17 @@ async function placeMultiBranchCheckoutOrder({
           clientId: actor.id,
           verifiedEmail: clientRow.emailVerified,
           subtotalAfterMarkdown: baselinePricing.group.subtotal,
+          targetLineSources,
           ...deliveryMeta,
         });
     if (!evalResult.ok) {
       const mapped = mapOfferReasonToHttp(evalResult.reason);
-      return { kind: "rejected" as const, reason: "promo-ineligible" as const, data: { success: false, code: mapped.code, error: offerReasonMessage(evalResult.reason) }, eligibility: mapped };
+      const message =
+        evalResult.reason === "TARGET_NOT_MATCHED" ||
+        (evalResult.reason === "MINIMUM_NOT_MET" && evalResult.minimumShortfall != null)
+          ? evalResult.message
+          : offerReasonMessage(evalResult.reason);
+      return { kind: "rejected" as const, reason: "promo-ineligible" as const, data: { success: false, code: mapped.code, error: message }, eligibility: mapped };
     }
     offerCandidate = evalResult.candidate;
     const benefit: MultiBranchOfferBenefitInput = offerCandidate.benefit.kind === "fixed_goods"
@@ -789,6 +835,9 @@ async function placeMultiBranchCheckoutOrder({
       ppnRatePercent: providerTax.ratePercent,
       providerTax,
       offerBenefit: benefit,
+      ...(offerCandidate.benefit.kind !== "shipping" && offerCandidate.matchedLineKeys !== undefined
+        ? { eligibleLineKeys: offerCandidate.matchedLineKeys }
+        : {}),
     });
     const benefitAmount = offerCandidate.benefit.kind === "shipping"
       ? finalPricing.group.shippingSubsidy
@@ -798,6 +847,12 @@ async function placeMultiBranchCheckoutOrder({
       : { kind: "public", offerId: offerCandidate.offerId, revisionId: offerCandidate.revisionId, benefitId: offerCandidate.benefitId, benefitAmount };
   }
 
+  const multiDiscountByBranchVariant = new Map<string, string>();
+  for (const b of finalPricing.branches) {
+    for (const line of b.snapshot.lines) {
+      multiDiscountByBranchVariant.set(`${b.branchId}\u0000${line.variantId}`, line.goodsDiscountAmount);
+    }
+  }
   const currentFingerprint = buildMultiBranchCheckoutReviewContextFingerprint({
     clientId: actor.id,
     contactPhone: input.phone,
@@ -830,13 +885,22 @@ async function placeMultiBranchCheckoutOrder({
       providerContractVersion: 3,
       providerTax,
     },
-    lines: selectedItems.map((item) => ({
-      cartItemId: item.cartItemId,
-      variantId: item.variantId,
-      branchId: item.branchId!,
-      quantity: item.quantity,
-      sourceUnitPrice: item.variantPrice,
-    })),
+    lines: selectedItems.map((item) => {
+      const lineKey = `${item.branchId!}\u0000${item.variantId}`;
+      return {
+        cartItemId: item.cartItemId,
+        variantId: item.variantId,
+        branchId: item.branchId!,
+        quantity: item.quantity,
+        sourceUnitPrice: item.variantPrice,
+        ...buildRestrictedSelectionLineTarget({
+          candidate: offerCandidate,
+          lineKey,
+          variantId: item.variantId,
+          goodsDiscountAmount: multiDiscountByBranchVariant.get(lineKey) ?? "0",
+        }),
+      };
+    }),
   });
   if (reviewed.fingerprint !== currentFingerprint) throw new CheckoutReviewRequiredError();
   requirePromoAcknowledgements(reviewed, currentFingerprint, input.acknowledgements);

@@ -118,7 +118,7 @@ export async function placeDeliveryQuote({
       }
       const evaluation = await evaluatePromoSelection({ selection, clientId: sessionUserId,
         verifiedEmail: clientRow.emailVerified, pricingSnapshot: deliveryBaseline, fulfillmentMethod: "delivery",
-        shippingBeforeSubsidy: String(chosen.shippingCost) });
+        shippingBeforeSubsidy: String(chosen.shippingCost), branchId });
       if (!evaluation.ok) {
         log.warn(
           `delivery promo rejected before commit (outcome promo_ineligible, ${evaluation.reason})`

@@ -1,4 +1,9 @@
 import { canonicalizePromoCode } from "./discount-code";
+import {
+  ALL_GOODS_TARGET,
+  normalizeGoodsTarget,
+  type GoodsTarget,
+} from "./discount-target";
 
 export type DiscountDraftBenefit =
   | { kind: "fixed_goods"; paramsVersion: 1; fixedAmount: string | null }
@@ -6,13 +11,14 @@ export type DiscountDraftBenefit =
   | { kind: "shipping"; paramsVersion: 1; capAmount: string | null };
 
 export interface DiscountDraftConfiguration {
-  draftSchemaVersion: 1;
+  draftSchemaVersion: 2;
   name: string | null;
   currency: "IDR";
   minSubtotal: string | null;
   startAt: string | null;
   endAt: string | null;
   benefit: DiscountDraftBenefit | null;
+  goodsTarget: GoodsTarget;
   capacity: {
     quotaCount: number | null;
     budgetAmount: string | null;
@@ -32,17 +38,18 @@ export interface DiscountDraftIssue {
 /**
  * Snapshot draft kosong untuk Offer yang baru dibuat: satu sumber kebenaran
  * draft sejak awal, tanpa mengarang nama/benefit/kuota. Semua field opsional
- * tetap null sampai editor menyimpannya.
+ * tetap null sampai editor menyimpannya; target default adalah semua produk.
  */
 export function createEmptyDiscountDraftConfiguration(): DiscountDraftConfiguration {
   return {
-    draftSchemaVersion: 1,
+    draftSchemaVersion: 2,
     name: null,
     currency: "IDR",
     minSubtotal: null,
     startAt: null,
     endAt: null,
     benefit: null,
+    goodsTarget: { ...ALL_GOODS_TARGET },
     capacity: { quotaCount: null, budgetAmount: null, perClientLimit: null },
     codeChanges: { proposedCodes: [], states: [] },
   };
@@ -54,7 +61,9 @@ export type DraftParseResult =
 
 const MONEY_MAX = BigInt("9999999999999");
 const COUNT_MAX = 2147483647;
-const ROOT_FIELDS = ["draftSchemaVersion", "name", "currency", "minSubtotal", "startAt", "endAt", "benefit", "capacity", "codeChanges"];
+const DRAFT_MAX_BYTES = 262144;
+const ROOT_FIELDS_V1 = ["draftSchemaVersion", "name", "currency", "minSubtotal", "startAt", "endAt", "benefit", "capacity", "codeChanges"];
+const ROOT_FIELDS_V2 = ["draftSchemaVersion", "name", "currency", "minSubtotal", "startAt", "endAt", "benefit", "goodsTarget", "capacity", "codeChanges"];
 
 /** Validator internal: setiap hasil dibangun ulang; input tidak dimutasi atau diteruskan sebagai JSON bebas. */
 class DraftParser {
@@ -205,20 +214,41 @@ class DraftParser {
 /** Snapshot draft milik aplikasi, bukan payload pricing atau mutasi live. */
 export function parseDiscountDraftConfiguration(input: unknown): DraftParseResult {
   const parser = new DraftParser();
-  const value = parser.object(input, "", ROOT_FIELDS);
-  if (value.draftSchemaVersion !== 1) parser.issue("draftSchemaVersion", "Versi draft tidak didukung");
+  const rawVersion =
+    typeof input === "object" && input !== null && !Array.isArray(input)
+      ? (input as Record<string, unknown>).draftSchemaVersion
+      : undefined;
+  const expectedFields = rawVersion === 1 ? ROOT_FIELDS_V1 : ROOT_FIELDS_V2;
+  const value = parser.object(input, "", expectedFields);
+  if (value.draftSchemaVersion !== 1 && value.draftSchemaVersion !== 2) {
+    parser.issue("draftSchemaVersion", "Versi draft tidak didukung");
+  }
   if (value.currency !== "IDR") parser.issue("currency", "Mata uang harus IDR");
   const name = typeof value.name === "string" ? value.name.trim() || null : null;
   if ((value.name !== null && typeof value.name !== "string") || (name !== null && name.length > 120)) {
     parser.issue("name", "Nama diskon maksimal 120 karakter");
   }
+  const benefit = parser.benefit(value.benefit);
+  let goodsTarget: GoodsTarget = { ...ALL_GOODS_TARGET };
+  if (value.draftSchemaVersion === 2) {
+    const normalizedTarget = normalizeGoodsTarget(value.goodsTarget, { allowEmptySelection: true });
+    if (!normalizedTarget.ok) {
+      parser.issue(normalizedTarget.path, normalizedTarget.message);
+    } else {
+      goodsTarget = normalizedTarget.target;
+    }
+  }
+  if (benefit?.kind === "shipping" && goodsTarget.mode !== "all") {
+    parser.issue("goodsTarget", "Voucher ongkir tidak mendukung target brand atau produk");
+  }
   const capacity = parser.object(value.capacity, "capacity", ["quotaCount", "budgetAmount", "perClientLimit"]);
   const configuration: DiscountDraftConfiguration = {
-    draftSchemaVersion: 1, name, currency: "IDR",
+    draftSchemaVersion: 2, name, currency: "IDR",
     minSubtotal: parser.money(value.minSubtotal, "minSubtotal"),
     startAt: parser.instant(value.startAt, "startAt"),
     endAt: parser.instant(value.endAt, "endAt"),
-    benefit: parser.benefit(value.benefit),
+    benefit,
+    goodsTarget,
     capacity: {
       quotaCount: parser.count(capacity.quotaCount, "capacity.quotaCount"),
       budgetAmount: parser.money(capacity.budgetAmount, "capacity.budgetAmount"),
@@ -228,6 +258,9 @@ export function parseDiscountDraftConfiguration(input: unknown): DraftParseResul
   };
   if (configuration.startAt !== null && configuration.endAt !== null && Date.parse(configuration.startAt) >= Date.parse(configuration.endAt)) {
     parser.issue("endAt", "Tanggal berakhir harus setelah tanggal mulai");
+  }
+  if (new TextEncoder().encode(JSON.stringify(configuration)).length > DRAFT_MAX_BYTES) {
+    parser.issue("goodsTarget", "Ukuran konfigurasi draft melebihi batas maksimum");
   }
   return parser.issues.length ? { success: false, issues: parser.issues } : { success: true, configuration };
 }
@@ -244,6 +277,13 @@ export function validateDiscountDraftForPublish(configuration: DiscountDraftConf
     issues.push({ path: "benefit.rate", message: "Isi persentase diskon" });
   } else if (benefit.kind === "shipping" && benefit.capAmount === null) {
     issues.push({ path: "benefit.capAmount", message: "Isi maksimum subsidi ongkir" });
+  }
+  if (benefit?.kind === "shipping" && configuration.goodsTarget.mode !== "all") {
+    issues.push({ path: "goodsTarget", message: "Voucher ongkir tidak mendukung target brand atau produk" });
+  } else if (configuration.goodsTarget.mode === "brands" && configuration.goodsTarget.brandIds.length === 0) {
+    issues.push({ path: "goodsTarget", message: "Pilih minimal satu brand." });
+  } else if (configuration.goodsTarget.mode === "products" && configuration.goodsTarget.productIds.length === 0) {
+    issues.push({ path: "goodsTarget", message: "Pilih minimal satu produk." });
   }
   if (configuration.minSubtotal === null) issues.push({ path: "minSubtotal", message: "Isi minimum belanja" });
   if (configuration.capacity.quotaCount === null && configuration.capacity.budgetAmount === null) {

@@ -21,6 +21,8 @@ import type { PricingSnapshot } from "./versioned-pricing";
 export interface OfferBenefitCandidate {
   benefit: OfferBenefitInput;
   benefitAmount: string;
+  /** Opsional daftar `variantId` yang memenuhi syarat target promo goods (Fase 6). */
+  eligibleVariantIds?: readonly string[] | ReadonlySet<string>;
 }
 
 export function applyOfferBenefitToPricing(
@@ -44,6 +46,9 @@ export function applyOfferBenefitToPricing(
     providerTax:
       baseline.providerContractVersion === 3 ? baseline.providerTax : undefined,
     benefit: candidate.benefit,
+    ...(candidate.benefit.kind !== "shipping" && candidate.eligibleVariantIds !== undefined
+      ? { eligibleVariantIds: candidate.eligibleVariantIds }
+      : {}),
   });
   const actual =
     candidate.benefit.kind === "shipping"

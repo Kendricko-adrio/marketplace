@@ -26,37 +26,55 @@ const log = createModuleLogger("admin-discount-draft");
 type RouteContext = { params: Promise<{ id: string }> };
 
 const money = z.union([z.string(), z.null()]);
+const benefitSchema = z.union([
+  z.strictObject({ kind: z.literal("fixed_goods"), paramsVersion: z.literal(1), fixedAmount: money }),
+  z.strictObject({ kind: z.literal("shipping"), paramsVersion: z.literal(1), capAmount: money }),
+  z.strictObject({ kind: z.literal("percentage_goods"), paramsVersion: z.literal(1), rate: money, capAmount: money }),
+  z.null(),
+]);
+const capacitySchema = z.strictObject({
+  quotaCount: z.union([z.number().int(), z.null()]),
+  budgetAmount: money,
+  perClientLimit: z.union([z.number().int(), z.null()]),
+});
+const codeChangesSchema = z.strictObject({
+  proposedCodes: z.array(z.string()).max(50),
+  states: z.array(z.strictObject({
+    codeId: z.string().min(1).max(128),
+    expectedCodeVersion: z.number().int().positive(),
+    state: z.enum(["active", "inactive", "archived"]),
+  })).max(500),
+});
+const goodsTargetSchema = z.union([
+  z.strictObject({ mode: z.literal("all") }),
+  z.strictObject({ mode: z.literal("brands"), brandIds: z.array(z.string().min(1).max(128)) }),
+  z.strictObject({ mode: z.literal("products"), productIds: z.array(z.string().min(1).max(128)) }),
+]);
+const baseConfigurationFields = {
+  name: z.union([z.string().max(120), z.null()]),
+  currency: z.literal("IDR"),
+  minSubtotal: money,
+  startAt: z.union([z.string(), z.null()]),
+  endAt: z.union([z.string(), z.null()]),
+  benefit: benefitSchema,
+  capacity: capacitySchema,
+  codeChanges: codeChangesSchema,
+};
 const draftSchema = z.strictObject({
   requestKey: z.uuid(),
   expectedOfferVersion: z.number().int().positive(),
   expectedDraftVersion: z.number().int().positive(),
-  configuration: z.strictObject({
-    draftSchemaVersion: z.literal(1),
-    name: z.union([z.string().max(120), z.null()]),
-    currency: z.literal("IDR"),
-    minSubtotal: money,
-    startAt: z.union([z.string(), z.null()]),
-    endAt: z.union([z.string(), z.null()]),
-    benefit: z.union([
-      z.strictObject({ kind: z.literal("fixed_goods"), paramsVersion: z.literal(1), fixedAmount: money }),
-      z.strictObject({ kind: z.literal("shipping"), paramsVersion: z.literal(1), capAmount: money }),
-      z.strictObject({ kind: z.literal("percentage_goods"), paramsVersion: z.literal(1), rate: money, capAmount: money }),
-      z.null(),
-    ]),
-    capacity: z.strictObject({
-      quotaCount: z.union([z.number().int(), z.null()]),
-      budgetAmount: money,
-      perClientLimit: z.union([z.number().int(), z.null()]),
+  configuration: z.union([
+    z.strictObject({
+      draftSchemaVersion: z.literal(2),
+      ...baseConfigurationFields,
+      goodsTarget: goodsTargetSchema,
     }),
-    codeChanges: z.strictObject({
-      proposedCodes: z.array(z.string()).max(50),
-      states: z.array(z.strictObject({
-        codeId: z.string().min(1).max(128),
-        expectedCodeVersion: z.number().int().positive(),
-        state: z.enum(["active", "inactive", "archived"]),
-      })).max(500),
+    z.strictObject({
+      draftSchemaVersion: z.literal(1),
+      ...baseConfigurationFields,
     }),
-  }),
+  ]),
 });
 
 async function saveDraft(

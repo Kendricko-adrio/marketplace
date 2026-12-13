@@ -8,6 +8,8 @@ import {
   parseOfferBenefit,
   type OfferBenefitInput,
 } from "@marketplace/db/src/discount-pricing";
+import { computeMinimumShortfall } from "@marketplace/db/src/discount-eligibility";
+import { resolveGoodsTarget } from "@marketplace/db/src/discount-target";
 import type { DiscountDraftConfiguration } from "@marketplace/db/src/discount-draft";
 import {
   DiscountAdministrationError,
@@ -19,6 +21,7 @@ import {
 } from "@/lib/discounts-administration";
 import { createModuleLogger } from "@/lib/logger";
 import { withLockedDiscountConfiguration } from "./discount-configuration-repository";
+import { readSimulationVariantFacts } from "./discount-targets-repository";
 
 const log = createModuleLogger("discount-configuration-simulate");
 
@@ -78,6 +81,13 @@ export async function simulateDiscountConfiguration(
         if (configuration.minSubtotal === null) {
           issues.push({ path: "minSubtotal", message: "Isi minimum belanja" });
         }
+        if (benefit?.kind === "shipping" && configuration.goodsTarget.mode !== "all") {
+          issues.push({ path: "goodsTarget", message: "Voucher ongkir tidak mendukung target brand atau produk" });
+        } else if (configuration.goodsTarget.mode === "brands" && configuration.goodsTarget.brandIds.length === 0) {
+          issues.push({ path: "goodsTarget", message: "Pilih minimal satu brand." });
+        } else if (configuration.goodsTarget.mode === "products" && configuration.goodsTarget.productIds.length === 0) {
+          issues.push({ path: "goodsTarget", message: "Pilih minimal satu produk." });
+        }
         if (issues.length || !benefit) {
           throw new DiscountAdministrationError(
             409,
@@ -85,6 +95,17 @@ export async function simulateDiscountConfiguration(
             "Lengkapi konfigurasi sebelum simulasi",
             issues,
           );
+        }
+        if (configuration.goodsTarget.mode !== "all") {
+          const resolvedTarget = await session.resolveTargetIds(configuration.goodsTarget);
+          if (resolvedTarget.missingIds.length > 0) {
+            throw new DiscountAdministrationError(
+              409,
+              "OFFER_NOT_PUBLISHABLE",
+              "Sebagian target tidak tersedia. Periksa pilihan sebelum menerbitkan.",
+              [{ path: "goodsTarget", message: "Sebagian target tidak tersedia. Periksa pilihan sebelum menerbitkan." }],
+            );
+          }
         }
         const minSubtotal = configuration.minSubtotal;
         if (minSubtotal === null) {
@@ -118,16 +139,56 @@ export async function simulateDiscountConfiguration(
         });
         const minSubtotalText = minSubtotal;
         const subtotal = BigInt(baseline.subtotal);
-        const minimumMet = subtotal >= BigInt(minSubtotalText);
+        let targetSubtotal = subtotal;
+        let targetMatched = true;
+        let eligibleVariantIds: string[] | undefined;
+
+        if (configuration.goodsTarget.mode !== "all") {
+          const facts = await readSimulationVariantFacts(
+            baseline.lines.map((line) => line.variantId)
+          );
+          const unknownVariant = baseline.lines.find((line) => !facts.has(line.variantId));
+          if (unknownVariant) {
+            throw new DiscountAdministrationError(
+              400,
+              "INPUT_INVALID",
+              "Varian simulasi tidak ditemukan di katalog. Masukkan ID varian katalog yang valid."
+            );
+          }
+          const targetResult = resolveGoodsTarget(
+            configuration.goodsTarget,
+            baseline.lines.map((line) => {
+              const fact = facts.get(line.variantId)!;
+              return {
+                lineKey: line.variantId,
+                variantId: line.variantId,
+                productId: fact.productId,
+                brandId: fact.brandId,
+                effectiveLineAmount: line.netLineAmount,
+              };
+            })
+          );
+          targetMatched = targetResult.hasMatch;
+          targetSubtotal = BigInt(targetResult.targetSubtotal);
+          eligibleVariantIds = targetResult.matchedVariantIds;
+        }
+
+        const relevantMinBasis = parsedBenefit.kind === "shipping" ? subtotal : targetSubtotal;
+        const minimumMet = targetMatched && relevantMinBasis >= BigInt(minSubtotalText);
+        const minimumShortfall = targetMatched
+          ? computeMinimumShortfall(minSubtotalText, relevantMinBasis.toString())
+          : null;
         let benefitAmount = BigInt(0);
-        try {
-          benefitAmount = offerBenefitAmount(parsedBenefit, {
-            subtotal,
-            fulfillmentMethod: input.fulfillmentMethod,
-            shippingBeforeSubsidy: shipping,
-          });
-        } catch {
-          benefitAmount = BigInt(0);
+        if (targetMatched) {
+          try {
+            benefitAmount = offerBenefitAmount(parsedBenefit, {
+              subtotal: targetSubtotal,
+              fulfillmentMethod: input.fulfillmentMethod,
+              shippingBeforeSubsidy: shipping,
+            });
+          } catch {
+            benefitAmount = BigInt(0);
+          }
         }
         const eligible = minimumMet && benefitAmount > BigInt(0);
         const snapshot = eligible
@@ -138,6 +199,7 @@ export async function simulateDiscountConfiguration(
               shippingBeforeSubsidy: shipping,
               providerQuotedShippingCost: shipping,
               benefit,
+              ...(eligibleVariantIds !== undefined ? { eligibleVariantIds } : {}),
             })
           : baseline;
         return {
@@ -146,6 +208,10 @@ export async function simulateDiscountConfiguration(
           draftRevisionId: detail.draftRevision?.id ?? "",
           draftVersion: detail.draftVersion,
           benefit,
+          goodsTarget: configuration.goodsTarget,
+          targetSubtotal: targetSubtotal.toString(),
+          minimumShortfall,
+          targetMatched,
           applied: eligible,
           eligible,
           minSubtotal: minSubtotalText,

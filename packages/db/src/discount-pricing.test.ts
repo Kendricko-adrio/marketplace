@@ -597,3 +597,133 @@ describe("evaluatePricing — kontrak provider3", () => {
     expect(snapshot).not.toHaveProperty("providerTax");
   });
 });
+
+// =========================================================
+// Fase 6 — target barang (brand/produk) pada evaluatePricing
+// =========================================================
+describe("evaluatePricing — target barang terbatas (Fase 6)", () => {
+  it("nominal 100.000 melebihi target Adidas 60.000 + Nike 200.000: diskon 60.000, Adidas 0, Nike 200.000", () => {
+    const result = evaluatePricing({
+      fulfillmentMethod: "pickup",
+      ppnRatePercent: "11",
+      lines: [
+        { variantId: "var-adidas", quantity: 1, sourceUnitPrice: "60000", effectiveUnitPrice: "60000" },
+        { variantId: "var-nike", quantity: 1, sourceUnitPrice: "200000", effectiveUnitPrice: "200000" },
+      ],
+      benefit: fixedGoods("100000"),
+      eligibleVariantIds: ["var-adidas"],
+    });
+
+    expect(result.subtotal).toBe("260000");
+    expect(result.goodsDiscount).toBe("60000");
+    expect(result.netGoods).toBe("200000");
+    expect(result.ppnAmount).toBe("22000");
+    expect(result.total).toBe("222000");
+    expect(discountByVariant(result)).toEqual({ "var-adidas": "60000", "var-nike": "0" });
+    expect(result.lines[0].netLineAmount).toBe("0");
+    expect(result.lines[1].netLineAmount).toBe("200000");
+  });
+
+  it("plafon persentase 20% maks 30.000 pada target 200.000 + barang lain 100.000: potongan 30.000 seluruhnya ke target", () => {
+    const result = evaluatePricing({
+      fulfillmentMethod: "pickup",
+      ppnRatePercent: "11",
+      lines: [
+        { variantId: "var-target", quantity: 1, sourceUnitPrice: "200000", effectiveUnitPrice: "200000" },
+        { variantId: "var-other", quantity: 1, sourceUnitPrice: "100000", effectiveUnitPrice: "100000" },
+      ],
+      benefit: percentageGoods({ rate: "20", capAmount: "30000" }),
+      eligibleVariantIds: new Set(["var-target"]),
+    });
+
+    expect(result.subtotal).toBe("300000");
+    expect(result.goodsDiscount).toBe("30000");
+    expect(result.netGoods).toBe("270000");
+    expect(result.ppnAmount).toBe("29700");
+    expect(result.total).toBe("299700");
+    expect(discountByVariant(result)).toEqual({ "var-target": "30000", "var-other": "0" });
+    expect(result.lines[0].netLineAmount).toBe("170000");
+    expect(result.lines[1].netLineAmount).toBe("100000");
+  });
+
+  it("sisa pembulatan dua baris target 100 & 200 + non-target 500 dengan potongan 2 memberi 1 / 1 / 0 tahan urutan", () => {
+    const forward = evaluatePricing({
+      fulfillmentMethod: "pickup",
+      ppnRatePercent: "11",
+      lines: [
+        { variantId: "var-target-100", quantity: 1, sourceUnitPrice: "100", effectiveUnitPrice: "100" },
+        { variantId: "var-target-200", quantity: 1, sourceUnitPrice: "200", effectiveUnitPrice: "200" },
+        { variantId: "var-other-500", quantity: 1, sourceUnitPrice: "500", effectiveUnitPrice: "500" },
+      ],
+      benefit: fixedGoods("2"),
+      eligibleVariantIds: ["var-target-100", "var-target-200"],
+    });
+
+    const reversed = evaluatePricing({
+      fulfillmentMethod: "pickup",
+      ppnRatePercent: "11",
+      lines: [
+        { variantId: "var-other-500", quantity: 1, sourceUnitPrice: "500", effectiveUnitPrice: "500" },
+        { variantId: "var-target-200", quantity: 1, sourceUnitPrice: "200", effectiveUnitPrice: "200" },
+        { variantId: "var-target-100", quantity: 1, sourceUnitPrice: "100", effectiveUnitPrice: "100" },
+      ],
+      benefit: fixedGoods("2"),
+      eligibleVariantIds: ["var-target-100", "var-target-200"],
+    });
+
+    expect(forward.goodsDiscount).toBe("2");
+    expect(discountByVariant(forward)).toEqual({
+      "var-target-100": "1",
+      "var-target-200": "1",
+      "var-other-500": "0",
+    });
+    expect(discountByVariant(reversed)).toEqual({
+      "var-target-100": "1",
+      "var-target-200": "1",
+      "var-other-500": "0",
+    });
+    expect(forward.netGoods).toBe("798");
+  });
+
+  it("qty dan Markdown pada baris target hanya memakai harga setelah Markdown × qty tanpa menggandakan qty", () => {
+    const result = evaluatePricing({
+      fulfillmentMethod: "pickup",
+      ppnRatePercent: "11",
+      lines: [
+        {
+          variantId: "var-target-md",
+          quantity: 2,
+          sourceUnitPrice: "150000",
+          effectiveUnitPrice: "100000",
+          markdownRevisionId: "md-1",
+        },
+        {
+          variantId: "var-non-target",
+          quantity: 1,
+          sourceUnitPrice: "100000",
+          effectiveUnitPrice: "100000",
+        },
+      ],
+      benefit: percentageGoods({ rate: "10" }),
+      eligibleVariantIds: ["var-target-md"],
+    });
+
+    expect(result.subtotal).toBe("300000");
+    expect(result.goodsDiscount).toBe("20000");
+    expect(discountByVariant(result)).toEqual({ "var-target-md": "20000", "var-non-target": "0" });
+    expect(result.netGoods).toBe("280000");
+  });
+
+  it("menolak eligibleVariantIds pada subsidi ongkir", () => {
+    expect(() =>
+      evaluatePricing({
+        fulfillmentMethod: "delivery",
+        ppnRatePercent: "11",
+        shippingBeforeSubsidy: "30000",
+        lines: [{ variantId: "var-1", quantity: 1, sourceUnitPrice: "150000", effectiveUnitPrice: "150000" }],
+        benefit: { kind: "shipping", paramsVersion: 1, capAmount: "20000" },
+        eligibleVariantIds: ["var-1"],
+      })
+    ).toThrow(PricingContractError);
+  });
+});

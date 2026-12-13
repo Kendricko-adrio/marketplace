@@ -716,3 +716,454 @@ test.describe("admin Manual Promo Code", () => {
     }
   });
 });
+
+// =========================================================
+// F6 — Target Voucher Brand dan Produk (Admin picker, review, publish, ACL, responsive)
+// =========================================================
+const F6_PREFIX = "e2e-f6-target-admin";
+const F6_BRAND_A_ID = `${F6_PREFIX}-brand-a`;
+const F6_BRAND_B_ID = `${F6_PREFIX}-brand-b`;
+const F6_PRODUCT_IDS = Array.from({ length: 22 }, (_, i) =>
+  `${F6_PREFIX}-prod-${String(i + 1).padStart(2, "0")}`
+);
+const F6_BRAND_B_PRODUCT_ID = `${F6_PREFIX}-prod-brand-b`;
+
+test.describe("admin Target Voucher Brand dan Produk (F6)", () => {
+  test.describe.configure({ mode: "serial", timeout: 120_000 });
+
+  const f6OfferIds: string[] = [];
+  let viewerGrantId = "";
+
+  async function cleanupF6Fixtures() {
+    if (!pool) return;
+    const allProductIds = [...F6_PRODUCT_IDS, F6_BRAND_B_PRODUCT_ID];
+    await pool.query("DELETE FROM product_variant WHERE product_id = ANY($1::text[])", [allProductIds]);
+    await pool.query("DELETE FROM product WHERE id = ANY($1::text[])", [allProductIds]);
+    await pool.query("DELETE FROM brand WHERE id = ANY($1::text[])", [[F6_BRAND_A_ID, F6_BRAND_B_ID]]);
+  }
+
+  test.beforeAll(async () => {
+    await cleanupF6Fixtures();
+
+    await pool.query(
+      `INSERT INTO brand (id, name, slug)
+       VALUES ($1, 'F6 Brand Alpha', $2),
+              ($3, 'F6 Brand Beta', $4)`,
+      [F6_BRAND_A_ID, `${F6_PREFIX}-alpha`, F6_BRAND_B_ID, `${F6_PREFIX}-beta`]
+    );
+
+    for (let i = 0; i < F6_PRODUCT_IDS.length; i++) {
+      const idx = String(i + 1).padStart(2, "0");
+      const prodId = F6_PRODUCT_IDS[i];
+      await pool.query(
+        `INSERT INTO product (id, name, slug, base_price, status, brand_id)
+         VALUES ($1, $2, $3, '150000.00', 'aktif', $4)`,
+        [prodId, `F6 Sepatu Alpha ${idx}`, `${F6_PREFIX}-sepatu-${idx}`, F6_BRAND_A_ID]
+      );
+      // Product 01 has 2 SKUs to prove SKU search deduplicates parent products.
+      if (i === 0) {
+        await pool.query(
+          `INSERT INTO product_variant (id, product_id, sku, color, size, price, is_default)
+           VALUES ($1, $2, 'F6-SKU-MULTI-41', 'Hitam', '41', '150000.00', true),
+                  ($3, $2, 'F6-SKU-MULTI-42', 'Hitam', '42', '150000.00', false)`,
+          [`${prodId}-v1`, prodId, `${prodId}-v2`]
+        );
+      } else {
+        await pool.query(
+          `INSERT INTO product_variant (id, product_id, sku, color, size, price, is_default)
+           VALUES ($1, $2, $3, 'Putih', '40', '150000.00', true)`,
+          [`${prodId}-v1`, prodId, `F6-SKU-A-${idx}`]
+        );
+      }
+    }
+
+    await pool.query(
+      `INSERT INTO product (id, name, slug, base_price, status, brand_id)
+       VALUES ($1, 'F6 Kaos Beta Khusus', $2, '120000.00', 'aktif', $3)`,
+      [F6_BRAND_B_PRODUCT_ID, `${F6_PREFIX}-kaos-beta`, F6_BRAND_B_ID]
+    );
+    await pool.query(
+      `INSERT INTO product_variant (id, product_id, sku, color, size, price, is_default)
+       VALUES ($1, $2, 'F6-SKU-BETA-01', 'Biru', 'M', '120000.00', true)`,
+      [`${F6_BRAND_B_PRODUCT_ID}-v1`, F6_BRAND_B_PRODUCT_ID]
+    );
+  });
+
+  test.afterAll(async () => {
+    if (!pool) return;
+    const failures: string[] = [];
+    for (const offerId of f6OfferIds) {
+      try {
+        if (hqId) {
+          const deleted = await deleteOfferById(offerId, hqId);
+          if (!deleted) failures.push(`F6 offer ${offerId} tidak ditemukan receipt-nya`);
+        }
+      } catch (error) {
+        failures.push(cleanupFailure(`f6-offer-cleanup:${offerId}`, error));
+      }
+    }
+    try {
+      await cleanupF6Fixtures();
+    } catch (error) {
+      failures.push(cleanupFailure("f6-catalog-cleanup", error));
+    }
+    try {
+      if (viewerGrantId) {
+        await pool.query("DELETE FROM admin_role_grant WHERE id = $1", [viewerGrantId]);
+      }
+    } catch (error) {
+      failures.push(cleanupFailure("f6-viewer-grant-cleanup", error));
+    }
+    if (failures.length > 0) {
+      throw new Error(`[discounts-admin-mock:F6] cleanup failed: ${failures.join("; ")}`);
+    }
+  });
+
+  test("AC1/AC2 HTTP: target-options validasi input, pencarian SKU unik, pagination, 401 anon & 403 viewer", async ({
+    browser,
+  }) => {
+    // 1. Invalid inputs -> 400 + Cache-Control: no-store
+    const badKind = await hqContext.request.get("/api/admin/discounts/target-options?kind=categories");
+    expect(badKind.status()).toBe(400);
+    expect(badKind.headers()["cache-control"] ?? "").toContain("no-store");
+
+    const brandIdOnBrands = await hqContext.request.get(
+      `/api/admin/discounts/target-options?kind=brands&brandId=${F6_BRAND_A_ID}`
+    );
+    expect(brandIdOnBrands.status()).toBe(400);
+
+    const overLimit = await hqContext.request.get(
+      "/api/admin/discounts/target-options?kind=products&limit=101"
+    );
+    expect(overLimit.status()).toBe(400);
+
+    // 2. SKU search deduplicates multi-SKU product & reports matchedSkus
+    const skuRes = await hqContext.request.get(
+      "/api/admin/discounts/target-options?kind=products&search=F6-SKU-MULTI"
+    );
+    expect(skuRes.status(), await failureText(skuRes)).toBe(200);
+    const skuBody = (await skuRes.json()) as {
+      success: boolean;
+      data: {
+        items: Array<{ id: string; name: string; matchedSkus: string[] }>;
+        pagination: { totalItems: number; totalPages: number };
+      };
+    };
+    expect(skuBody.success).toBe(true);
+    expect(skuBody.data.items).toHaveLength(1);
+    expect(skuBody.data.items[0].id).toBe(F6_PRODUCT_IDS[0]);
+    expect(skuBody.data.items[0].matchedSkus).toEqual(
+      expect.arrayContaining(["F6-SKU-MULTI-41", "F6-SKU-MULTI-42"])
+    );
+    expect(skuBody.data.pagination.totalItems).toBe(1);
+
+    // 3. Brand filter + pagination page 2
+    const page2Res = await hqContext.request.get(
+      `/api/admin/discounts/target-options?kind=products&brandId=${F6_BRAND_A_ID}&page=2&limit=20`
+    );
+    expect(page2Res.status(), await failureText(page2Res)).toBe(200);
+    const page2Body = (await page2Res.json()) as {
+      data: {
+        items: Array<{ id: string }>;
+        pagination: { page: number; totalItems: number; totalPages: number };
+      };
+    };
+    expect(page2Body.data.pagination).toMatchObject({ page: 2, totalItems: 22, totalPages: 2 });
+    expect(page2Body.data.items).toHaveLength(2);
+
+    // 4. Unauthenticated -> 401
+    const anonContext = await browser.newContext({ baseURL: ADMIN_BASE_URL });
+    try {
+      const unauth = await anonContext.request.get(
+        "/api/admin/discounts/target-options?kind=brands"
+      );
+      expect(unauth.status()).toBe(401);
+    } finally {
+      await anonContext.close();
+    }
+
+    // 5. Viewer (discounts:view only, no discounts:edit) -> 403
+    const adminUser = await pool.query<{ id: string; role_id: string | null }>(
+      'SELECT id, role_id FROM "user" WHERE username = $1',
+      ["admintoko"]
+    );
+    const viewerRoleId = adminUser.rows[0]?.role_id ?? "";
+    expect(viewerRoleId.length).toBeGreaterThan(0);
+    const grantId = `${viewerRoleId}-discounts-view-e2e-f6`;
+    const existingGrant = await pool.query(
+      "SELECT 1 FROM admin_role_grant WHERE role_id = $1 AND module = 'discounts' AND action = 'view'",
+      [viewerRoleId]
+    );
+    if ((existingGrant.rowCount ?? 0) === 0) {
+      await pool.query(
+        `INSERT INTO admin_role_grant (id, role_id, module, action, scope)
+         VALUES ($1, $2, 'discounts', 'view', 'global')`,
+        [grantId, viewerRoleId]
+      );
+      viewerGrantId = grantId;
+    }
+
+    const viewerContext = await browser.newContext({ baseURL: ADMIN_BASE_URL });
+    try {
+      await httpSignIn(viewerContext, ADMIN_BASE_URL, "admintoko", "admin123");
+      const forbidden = await viewerContext.request.get(
+        "/api/admin/discounts/target-options?kind=brands"
+      );
+      expect(forbidden.status()).toBe(403);
+    } finally {
+      await viewerContext.close();
+    }
+  });
+
+  test("AC1/AC2/AC3/AC12 UI: picker multi-halaman, retry error, batal Escape, ganti mode, simpan-reload, review-publish, histori, viewer read-only & 3 viewport", async ({
+    browser,
+  }) => {
+    const page = await hqContext.newPage();
+    let offerId = "";
+    try {
+      // Create public draft via UI
+      await page.goto("/admin/discounts");
+      await page.getByRole("button", { name: "Buat diskon", exact: true }).click();
+      const createDialog = page.getByRole("dialog", { name: "Buat diskon", exact: true });
+      await createDialog.getByRole("radio", { name: /Kupon publik/ }).check();
+      await createDialog.getByRole("button", { name: "Lanjut", exact: true }).click();
+      await page.waitForURL(/\/admin\/discounts\/[0-9a-f-]{36}$/, { timeout: 20_000 });
+      offerId = page.url().split("/").pop() ?? "";
+      expect(offerId.length).toBe(36);
+      f6OfferIds.push(offerId);
+
+      // Fill required fields
+      await page.getByLabel(/Nama diskon/).fill("Voucher Target F6");
+      await page.getByRole("combobox", { name: "Jenis potongan" }).click();
+      await page.getByRole("option", { name: "Nominal tetap", exact: true }).click();
+      await page.getByLabel(/Nominal potongan barang/).fill("15000");
+      await page.getByLabel(/Minimum belanja/).fill("100000");
+      await page.getByLabel(/Kuota pemakaian/).fill("10");
+
+      // Switch to Produk tertentu -> contextual minimum hint appears
+      await page.getByRole("radio", { name: "Produk tertentu" }).check();
+      await expect(
+        page.getByText(
+          "Dihitung dari barang yang memenuhi syarat setelah harga coret, digabung dari semua cabang."
+        )
+      ).toBeVisible();
+
+      // Simulate transient picker & brand-filter load errors once, then recover via "Coba lagi"
+      let failedProductsOnce = false;
+      await page.route("**/api/admin/discounts/target-options?kind=products*", async (route) => {
+        if (!failedProductsOnce) {
+          failedProductsOnce = true;
+          await route.fulfill({ status: 500, json: { success: false, error: "Gagal" } });
+          return;
+        }
+        await route.continue();
+      });
+      let failedBrandsOnce = false;
+      await page.route("**/api/admin/discounts/target-options?kind=brands*", async (route) => {
+        if (!failedBrandsOnce) {
+          failedBrandsOnce = true;
+          await route.fulfill({ status: 500, json: { success: false, error: "Gagal" } });
+          return;
+        }
+        await route.continue();
+      });
+
+      await page.getByRole("button", { name: "Pilih produk", exact: true }).click();
+      const pickerDialog = page.getByRole("dialog", { name: "Pilih produk target" });
+      await expect(pickerDialog).toBeVisible();
+      await expect(pickerDialog.getByText("Pilihan gagal dimuat.", { exact: true })).toBeVisible();
+      await expect(
+        pickerDialog.getByText("Filter brand gagal dimuat.", { exact: true })
+      ).toBeVisible();
+      await pickerDialog
+        .getByRole("alert")
+        .filter({ hasText: "Filter brand gagal dimuat." })
+        .getByRole("button", { name: "Coba lagi", exact: true })
+        .click();
+      await expect(pickerDialog.getByText("Filter brand gagal dimuat.")).toHaveCount(0);
+      await pickerDialog
+        .getByRole("alert")
+        .filter({ hasText: "Pilihan gagal dimuat." })
+        .getByRole("button", { name: "Coba lagi", exact: true })
+        .click();
+      await expect(pickerDialog.getByText("Pilihan gagal dimuat.")).toHaveCount(0);
+
+      // Filter by F6 Brand Alpha (22 products -> 2 pages)
+      const brandFilterTrigger = pickerDialog.getByRole("combobox", { name: "Filter brand" });
+      await expect(brandFilterTrigger).toBeEnabled();
+      await brandFilterTrigger.click();
+      await page.getByRole("option", { name: "F6 Brand Alpha", exact: true }).click();
+
+      // Search by SKU -> unique product with matched SKUs, check it
+      await pickerDialog.getByLabel("Cari nama produk atau SKU").fill("F6-SKU-MULTI");
+      const firstCheckbox = pickerDialog.getByRole("checkbox", {
+        name: /F6 Sepatu Alpha 01/,
+      });
+      await expect(firstCheckbox).toBeVisible();
+      await expect(pickerDialog.getByText(/SKU cocok:/)).toBeVisible();
+      await firstCheckbox.check();
+      await expect(firstCheckbox).toBeChecked();
+
+      // Clear search -> navigate to page 2 -> pick product 21 -> go back to page 1 -> product 01 still checked
+      await pickerDialog.getByLabel("Cari nama produk atau SKU").fill("");
+      await expect(pickerDialog.getByText(/Halaman 1 dari 2/)).toBeVisible();
+      await pickerDialog.getByRole("button", { name: "Berikutnya", exact: true }).click();
+      await expect(pickerDialog.getByText(/Halaman 2 dari 2/)).toBeVisible();
+      const prod21Checkbox = pickerDialog.getByRole("checkbox", {
+        name: /F6 Sepatu Alpha 21/,
+      });
+      await prod21Checkbox.check();
+      await expect(prod21Checkbox).toBeChecked();
+      await expect(pickerDialog.getByText("2 produk dipilih", { exact: true })).toBeVisible();
+
+      await pickerDialog.getByRole("button", { name: "Sebelumnya", exact: true }).click();
+      await expect(
+        pickerDialog.getByRole("checkbox", { name: /F6 Sepatu Alpha 01/ })
+      ).toBeChecked();
+
+      // AC12 UX review instrumentation: picker admin produk terbuka terisi di 3 viewport
+      const originalViewport = page.viewportSize();
+      const applyPickerBtn = pickerDialog.getByRole("button", {
+        name: "Terapkan pilihan",
+        exact: true,
+      });
+      for (const viewport of [
+        { width: 360, height: 800 },
+        { width: 768, height: 1024 },
+        { width: 1280, height: 800 },
+      ]) {
+        await page.setViewportSize(viewport);
+        await expect(pickerDialog).toBeVisible();
+        await applyPickerBtn.scrollIntoViewIfNeeded();
+        const layout = await page.evaluate(() => ({
+          pageFits: document.documentElement.scrollWidth <= window.innerWidth + 1,
+          innerWidth: window.innerWidth,
+        }));
+        expect(
+          layout.pageFits,
+          `Admin picker overflow pada ${viewport.width}x${viewport.height}`
+        ).toBe(true);
+        const dialogBox = await pickerDialog.boundingBox();
+        expect(dialogBox, `Admin picker dialog box pada ${viewport.width}x${viewport.height}`).not.toBeNull();
+        expect(dialogBox!.x).toBeGreaterThanOrEqual(-1);
+        expect(dialogBox!.x + dialogBox!.width).toBeLessThanOrEqual(layout.innerWidth + 1);
+        const ctaBox = await applyPickerBtn.boundingBox();
+        expect(ctaBox, `Admin picker CTA box pada ${viewport.width}x${viewport.height}`).not.toBeNull();
+        expect(ctaBox!.x).toBeGreaterThanOrEqual(-1);
+        expect(ctaBox!.x + ctaBox!.width).toBeLessThanOrEqual(layout.innerWidth + 1);
+        await page.screenshot({
+          path: test.info().outputPath(`ux-${viewport.width}.png`),
+        });
+      }
+      if (originalViewport) {
+        await page.setViewportSize(originalViewport);
+      }
+
+      // Review selections -> remove one -> press Escape (cancel) -> form remains 0 selected
+      await pickerDialog.getByRole("button", { name: "Tinjau pilihan", exact: true }).click();
+      await pickerDialog.getByRole("button", { name: /Hapus F6 Sepatu Alpha 21/ }).click();
+      await expect(pickerDialog.getByText("1 produk dipilih", { exact: true })).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(pickerDialog).toHaveCount(0);
+      await expect(page.getByText("Belum ada produk dipilih", { exact: true })).toBeVisible();
+
+      // Re-open picker, pick 1 product, apply -> wait for dialog close -> "1 produk dipilih"
+      await page.getByRole("button", { name: "Pilih produk", exact: true }).click();
+      await expect(pickerDialog).toBeVisible();
+      await pickerDialog.getByLabel("Cari nama produk atau SKU").fill("F6-SKU-MULTI");
+      await pickerDialog.getByRole("checkbox", { name: /F6 Sepatu Alpha 01/ }).check();
+      await pickerDialog.getByRole("button", { name: "Terapkan pilihan", exact: true }).click();
+      await expect(pickerDialog).toHaveCount(0);
+      await expect(page.getByText("1 produk dipilih", { exact: true })).toBeVisible();
+      await expect(page.getByText("F6 Sepatu Alpha 01", { exact: true })).toBeVisible();
+
+      // Switching mode with existing selections triggers "Ganti target?" confirm dialog
+      await page.getByRole("radio", { name: "Brand tertentu" }).click();
+      const confirmSwitch = page.getByRole("dialog", { name: "Ganti target?" });
+      await expect(confirmSwitch).toBeVisible();
+      await expect(
+        confirmSwitch.getByText("Ganti target? Pilihan sebelumnya akan dihapus.", { exact: true })
+      ).toBeVisible();
+      // Cancel preserves existing product selection
+      await confirmSwitch.getByRole("button", { name: "Batal", exact: true }).click();
+      await expect(confirmSwitch).toHaveCount(0);
+      await expect(page.getByText("1 produk dipilih", { exact: true })).toBeVisible();
+
+      // Confirm switches to Brand tertentu and clears previous selection
+      await page.getByRole("radio", { name: "Brand tertentu" }).click();
+      await expect(confirmSwitch).toBeVisible();
+      await confirmSwitch.getByRole("button", { name: "Ganti target", exact: true }).click();
+      await expect(confirmSwitch).toHaveCount(0);
+      await expect(page.getByText("Belum ada brand dipilih", { exact: true })).toBeVisible();
+
+      // Open brand picker, search F6 Brand Alpha, check and apply
+      await page.getByRole("button", { name: "Pilih brand", exact: true }).click();
+      const brandPicker = page.getByRole("dialog", { name: "Pilih brand target" });
+      await expect(brandPicker).toBeVisible();
+      await brandPicker.getByLabel("Cari brand").fill("F6 Brand Alpha");
+      const alphaCheckbox = brandPicker.getByRole("checkbox", { name: "F6 Brand Alpha" });
+      await alphaCheckbox.check();
+      await expect(alphaCheckbox).toBeChecked();
+      await brandPicker.getByRole("button", { name: "Terapkan pilihan", exact: true }).click();
+      await expect(brandPicker).toHaveCount(0);
+      await expect(page.getByText("1 brand dipilih", { exact: true })).toBeVisible();
+      await expect(page.getByText("F6 Brand Alpha", { exact: true })).toBeVisible();
+
+      // Save draft & reload -> selection persists
+      await page.getByRole("button", { name: "Simpan draft", exact: true }).click();
+      await expect(page.getByText("Draft tersimpan", { exact: true }).first()).toBeVisible();
+      await page.reload();
+      await expect(page.getByRole("radio", { name: "Brand tertentu" })).toBeChecked();
+      await expect(page.getByText("1 brand dipilih", { exact: true })).toBeVisible();
+      await expect(page.getByText("F6 Brand Alpha", { exact: true })).toBeVisible();
+
+      // Review & Publish -> expandable target list visible
+      await page.getByRole("button", { name: "Lanjut ke publish", exact: true }).click();
+      const reviewDialog = page.getByRole("dialog", { name: "Periksa sebelum publish", exact: true });
+      await expect(reviewDialog.getByText("Target produk", { exact: true })).toBeVisible();
+      await expect(reviewDialog.getByText("Brand tertentu (1 brand)", { exact: true })).toBeVisible();
+      await reviewDialog.getByText("Lihat daftar target (1)", { exact: true }).click();
+      await expect(reviewDialog.getByText("F6 Brand Alpha", { exact: true })).toBeVisible();
+      await reviewDialog.getByRole("button", { name: "Publish diskon", exact: true }).click();
+      await expect(reviewDialog).toHaveCount(0);
+      await expect(page.getByText("Diskon dipublish", { exact: true }).first()).toBeVisible();
+
+      // History records target
+      await page.getByRole("tab", { name: "Riwayat", exact: true }).click();
+      await expect(page.getByText(/Target produk:.*F6 Brand Alpha/).first()).toBeVisible();
+
+      // Check 3 required viewports for zero horizontal overflow
+      await page.getByRole("tab", { name: "Pengaturan", exact: true }).click();
+      for (const viewport of [
+        { width: 360, height: 800 },
+        { width: 768, height: 1024 },
+        { width: 1280, height: 800 },
+      ]) {
+        await page.setViewportSize(viewport);
+        const fits = await page.evaluate(
+          () => document.documentElement.scrollWidth <= window.innerWidth + 1
+        );
+        expect(fits, `Admin editor overflow pada ${viewport.width}x${viewport.height}`).toBe(true);
+      }
+    } finally {
+      await page.close();
+    }
+
+    // Viewer read-only summary check on published targeted offer
+    const viewerContext = await browser.newContext({ baseURL: ADMIN_BASE_URL });
+    try {
+      await httpSignIn(viewerContext, ADMIN_BASE_URL, "admintoko", "admin123");
+      const viewerPage = await viewerContext.newPage();
+      try {
+        await viewerPage.goto(`/admin/discounts/${offerId}`);
+        await expect(viewerPage.getByText("1 brand dipilih", { exact: true })).toBeVisible();
+        await expect(viewerPage.getByText("F6 Brand Alpha", { exact: true })).toBeVisible();
+        await expect(viewerPage.getByRole("button", { name: /Ubah pilihan brand|Pilih brand/ })).toHaveCount(0);
+      } finally {
+        await viewerPage.close();
+      }
+    } finally {
+      await viewerContext.close();
+    }
+  });
+});

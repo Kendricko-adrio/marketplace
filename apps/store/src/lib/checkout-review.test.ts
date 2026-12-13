@@ -284,5 +284,88 @@ describe("buildMultiBranchCheckoutReviewContextFingerprint", () => {
       ],
     });
     expect(changedCourier).not.toBe(fp1);
+
+    // AC9: total sama persis tetapi penerima alokasi diskon berpindah antar baris → fingerprint wajib berubah
+    const allocA = buildMultiBranchCheckoutReviewContextFingerprint({
+      ...baseInput,
+      promo: PUBLIC_PROMO,
+      lines: [
+        { ...baseInput.lines[0], goodsDiscountAmount: "25000" },
+        { ...baseInput.lines[1], goodsDiscountAmount: "0" },
+      ],
+    });
+    const allocB = buildMultiBranchCheckoutReviewContextFingerprint({
+      ...baseInput,
+      promo: PUBLIC_PROMO,
+      lines: [
+        { ...baseInput.lines[0], goodsDiscountAmount: "0" },
+        { ...baseInput.lines[1], goodsDiscountAmount: "25000" },
+      ],
+    });
+    expect(allocA).not.toBe(allocB);
+  });
+
+  it("single-branch fingerprint berubah bila penerima diskon berpindah meski total dan benefit sama", () => {
+    const a = buildCheckoutReviewContextFingerprint(
+      context({
+        promo: PUBLIC_PROMO,
+        lines: [
+          { cartItemId: "item-a", variantId: "variant-a", branchId: "branch-1", quantity: 1, sourceUnitPrice: "100000", goodsDiscountAmount: "25000" },
+          { cartItemId: "item-b", variantId: "variant-b", branchId: "branch-1", quantity: 1, sourceUnitPrice: "100000", goodsDiscountAmount: "0" },
+        ],
+      })
+    );
+    const b = buildCheckoutReviewContextFingerprint(
+      context({
+        promo: PUBLIC_PROMO,
+        lines: [
+          { cartItemId: "item-a", variantId: "variant-a", branchId: "branch-1", quantity: 1, sourceUnitPrice: "100000", goodsDiscountAmount: "0" },
+          { cartItemId: "item-b", variantId: "variant-b", branchId: "branch-1", quantity: 1, sourceUnitPrice: "100000", goodsDiscountAmount: "25000" },
+        ],
+      })
+    );
+    expect(a).not.toBe(b);
+  });
+
+  it("fingerprint promo none tidak berubah bila goodsDiscountAmount/targetEligible tidak dikirim atau diabaikan", () => {
+    const legacy = buildCheckoutReviewContextFingerprint(
+      context({
+        promo: { kind: "none" },
+        lines: [
+          { cartItemId: "item-a", variantId: "variant-a", branchId: "branch-1", quantity: 1, sourceUnitPrice: "100000" },
+        ],
+      })
+    );
+    const withZero = buildCheckoutReviewContextFingerprint(
+      context({
+        promo: { kind: "none" },
+        lines: [
+          { cartItemId: "item-a", variantId: "variant-a", branchId: "branch-1", quantity: 1, sourceUnitPrice: "100000", goodsDiscountAmount: "0", targetEligible: false },
+        ],
+      })
+    );
+    expect(withZero).toBe(legacy);
+  });
+
+  it("promo terbatas mengikat identitas baris eligible walau alokasi baris 0", () => {
+    const before = buildCheckoutReviewContextFingerprint(
+      context({
+        promo: PUBLIC_PROMO,
+        lines: [
+          { cartItemId: "item-a", variantId: "variant-a", branchId: "branch-1", quantity: 1, sourceUnitPrice: "100000", goodsDiscountAmount: "25000", targetEligible: true },
+          { cartItemId: "item-b", variantId: "variant-b", branchId: "branch-1", quantity: 1, sourceUnitPrice: "10000", goodsDiscountAmount: "0", targetEligible: true },
+        ],
+      })
+    );
+    const after = buildCheckoutReviewContextFingerprint(
+      context({
+        promo: PUBLIC_PROMO,
+        lines: [
+          { cartItemId: "item-a", variantId: "variant-a", branchId: "branch-1", quantity: 1, sourceUnitPrice: "100000", goodsDiscountAmount: "25000", targetEligible: true },
+          { cartItemId: "item-b", variantId: "variant-b", branchId: "branch-1", quantity: 1, sourceUnitPrice: "10000", goodsDiscountAmount: "0", targetEligible: false },
+        ],
+      })
+    );
+    expect(after).not.toBe(before);
   });
 });

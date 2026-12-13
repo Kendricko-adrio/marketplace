@@ -9,10 +9,16 @@ export function rankAvailablePromos(input: {
   baseline: PricingSnapshot;
   candidates: readonly AvailablePromoCandidate[];
 }): RankedPromoDto[] {
-  const ranked = input.candidates.map(({ benefit, ...offer }): RankedPromoDto => {
+  const ranked = input.candidates.map(({ benefit, eligibleLineKeys, ...offer }): RankedPromoDto => {
     if (!offer.eligible) return { ...offer, estimatedSavings: null, estimatedTotal: null, recommended: false };
     if (!benefit) throw new Error("eligible promo is missing its benefit");
-    const pricing = applyOfferBenefitToPricing(input.baseline, { benefit, benefitAmount: offer.benefitAmount });
+    const pricing = applyOfferBenefitToPricing(input.baseline, {
+      benefit,
+      benefitAmount: offer.benefitAmount,
+      ...(benefit.kind !== "shipping" && eligibleLineKeys !== undefined
+        ? { eligibleVariantIds: eligibleLineKeys }
+        : {}),
+    });
     return { ...offer, estimatedTotal: pricing.total,
       estimatedSavings: (BigInt(input.baseline.total) - BigInt(pricing.total)).toString(), recommended: false };
   });

@@ -78,6 +78,10 @@ export interface CheckoutReviewSelectionLine {
   branchId: string;
   quantity: number;
   sourceUnitPrice: string;
+  /** Alokasi diskon promo barang pada baris ini (hanya diisi untuk promo terbatas/restricted). */
+  goodsDiscountAmount?: string;
+  /** Identitas apakah baris ini memenuhi target promo terbatas (mengikat penerima walau alokasi 0). */
+  targetEligible?: boolean;
 }
 
 export interface CheckoutReviewContext {
@@ -151,6 +155,7 @@ function contactDigest(phone: string, email: string): string {
 export function buildCheckoutReviewContextFingerprint(
   context: CheckoutReviewContext
 ): string {
+  const bindTargetLine = context.promo.kind !== "none";
   const selection = [...context.lines]
     .sort((a, b) =>
       a.cartItemId < b.cartItemId ? -1 : a.cartItemId > b.cartItemId ? 1 : 0
@@ -161,6 +166,12 @@ export function buildCheckoutReviewContextFingerprint(
       branchId: line.branchId,
       quantity: line.quantity,
       sourceUnitPrice: line.sourceUnitPrice,
+      ...(bindTargetLine && line.goodsDiscountAmount !== undefined
+        ? { goodsDiscountAmount: line.goodsDiscountAmount }
+        : {}),
+      ...(bindTargetLine && line.targetEligible !== undefined
+        ? { targetEligible: line.targetEligible }
+        : {}),
     }));
 
   return sha256Hex(
@@ -182,13 +193,22 @@ export function buildCheckoutReviewContextFingerprint(
       } : {}),
       promo: context.promo.kind === "none"
         ? { kind: "none" }
-        : {
-            kind: "public",
-            offerId: context.promo.offerId,
-            revisionId: context.promo.revisionId,
-            benefitId: context.promo.benefitId,
-            benefitAmount: context.promo.benefitAmount,
-          },
+        : context.promo.kind === "manual"
+          ? {
+              kind: "manual",
+              offerId: context.promo.offerId,
+              codeId: context.promo.codeId,
+              revisionId: context.promo.revisionId,
+              benefitId: context.promo.benefitId,
+              benefitAmount: context.promo.benefitAmount,
+            }
+          : {
+              kind: "public",
+              offerId: context.promo.offerId,
+              revisionId: context.promo.revisionId,
+              benefitId: context.promo.benefitId,
+              benefitAmount: context.promo.benefitAmount,
+            },
       pricing: {
         pricingContractVersion: context.pricing.pricingContractVersion,
         pricingEngineVersion: context.pricing.pricingEngineVersion,
@@ -240,6 +260,7 @@ export interface MultiBranchCheckoutReviewContext {
 export function buildMultiBranchCheckoutReviewContextFingerprint(
   context: MultiBranchCheckoutReviewContext
 ): string {
+  const bindTargetLine = context.promo.kind !== "none";
   const selection = [...context.lines]
     .sort((a, b) =>
       a.cartItemId < b.cartItemId ? -1 : a.cartItemId > b.cartItemId ? 1 : 0
@@ -250,6 +271,12 @@ export function buildMultiBranchCheckoutReviewContextFingerprint(
       branchId: line.branchId,
       quantity: line.quantity,
       sourceUnitPrice: line.sourceUnitPrice,
+      ...(bindTargetLine && line.goodsDiscountAmount !== undefined
+        ? { goodsDiscountAmount: line.goodsDiscountAmount }
+        : {}),
+      ...(bindTargetLine && line.targetEligible !== undefined
+        ? { targetEligible: line.targetEligible }
+        : {}),
     }));
 
   const branches = [...context.branches]

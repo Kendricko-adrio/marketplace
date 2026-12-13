@@ -2,7 +2,7 @@
 
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Button } from "@/components/ui/button";
-import { AlertTriangle, Tag } from "lucide-react";
+import { AlertTriangle, Loader2, Tag } from "lucide-react";
 import type { AvailableOfferDto } from "@/lib/discount-availability";
 
 export type AvailableOffer = AvailableOfferDto;
@@ -17,6 +17,7 @@ interface PromoSelectorProps {
   invalidated: PromoInvalidation | null;
   /** Total sebelum/sesudah promo gugur; hanya ditampilkan bila comparable. */
   invalidationTotals?: { before: number; after: number } | null;
+  checking?: boolean;
   disabled: boolean;
   onOpen: () => void;
   onClear: () => void;
@@ -25,14 +26,19 @@ interface PromoSelectorProps {
 
 const money = (value: number) => value.toLocaleString("id-ID");
 
-export function PromoSelector({ active, invalidated, invalidationTotals, disabled, onOpen, onClear, onContinueWithout }: PromoSelectorProps) {
+export function PromoSelector({ active, invalidated, invalidationTotals, checking, disabled, onOpen, onClear, onContinueWithout }: PromoSelectorProps) {
   return <section aria-label="Promo" className="mb-6 rounded-lg border p-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex min-w-0 items-start gap-2">
         <Tag className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         <div className="min-w-0">
           <h3 className="text-sm font-semibold">Promo</h3>
-          {active && !invalidated ? <>
+          {checking ? (
+            <p role="status" className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              Memeriksa promo...
+            </p>
+          ) : active && !invalidated ? <>
             <div className="mt-1 flex flex-wrap items-center gap-2 break-words text-sm font-medium"><span>{active.name}</span> <StatusBadge tone="success">Dipakai</StatusBadge></div>
             <p className="mt-1 text-xs text-muted-foreground">Potongan Rp {BigInt(active.benefitAmount).toLocaleString("id-ID")}</p>
           </> : <p className="mt-1 text-xs text-muted-foreground">Pilih promo atau masukkan kode</p>}

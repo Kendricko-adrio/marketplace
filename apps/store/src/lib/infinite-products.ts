@@ -1,19 +1,10 @@
-/**
- * Bangun URL relatif `/api/products` untuk permintaan halaman berikutnya pada
- * `InfiniteProductGrid`, agar fetch selalu memakai origin yang sama.
- */
+import { buildProductsApiParams, type ProductQuery } from "./product-filters";
+
 export function buildLoadMoreProductsUrl(
-  searchParams: { [key: string]: string | undefined },
+  searchParams: ProductQuery,
   nextPage: number,
   pageSize: number
 ): string {
-  const params = new URLSearchParams();
-  Object.entries(searchParams).forEach(([key, value]) => {
-    if (value && key !== "page") {
-      params.set(key, value);
-    }
-  });
-  params.set("page", String(nextPage));
-  params.set("limit", String(pageSize));
+  const params = buildProductsApiParams({ ...searchParams, page: String(nextPage) }, pageSize);
   return `/api/products?${params.toString()}`;
 }

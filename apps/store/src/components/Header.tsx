@@ -10,8 +10,7 @@ import {
   Package,
   MapPin,
   Menu,
-  Home,
-  ShoppingBag,
+  X,
 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -24,6 +23,7 @@ import {
 } from "@/components/ui/dialog";
 import {
   Sheet,
+  SheetClose,
   SheetContent,
   SheetDescription,
   SheetHeader,
@@ -41,7 +41,15 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { useAuth } from "@/providers/auth-provider";
 import { useCart } from "@/providers/cart-provider";
 import { signOut } from "@/lib/auth-client";
-import { useState, useEffect, useSyncExternalStore } from "react";
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import ProductFilters from "@/components/ProductFilters";
 
 // `mounted` gates client-only UI (the auth cluster) so the server HTML and the
 // first client render agree; React then re-renders once after hydration.
@@ -60,7 +68,10 @@ export default function Header() {
   const [searchQuery, setSearchQuery] = useState("");
   const [scrolled, setScrolled] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const appliedSubmitRef = useRef(false);
+  const focusTimerRef = useRef<number | null>(null);
   const mounted = useSyncExternalStore(
     subscribeToHydration,
     getClientSnapshot,
@@ -74,6 +85,55 @@ export default function Header() {
     window.addEventListener("scroll", handleScroll);
     return () => window.removeEventListener("scroll", handleScroll);
   }, []);
+
+  useEffect(() => {
+    return () => {
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+      }
+    };
+  }, []);
+
+  const focusCatalogResultsTitle = useCallback(() => {
+    let attempts = 0;
+    const tryFocus = () => {
+      const heading = document.getElementById("catalog-results-title");
+      if (heading) {
+        if (!heading.hasAttribute("tabindex")) {
+          heading.setAttribute("tabindex", "-1");
+        }
+        heading.focus();
+        focusTimerRef.current = null;
+        return;
+      }
+      attempts += 1;
+      if (attempts < 12) {
+        focusTimerRef.current = window.setTimeout(tryFocus, 100);
+      } else {
+        focusTimerRef.current = null;
+      }
+    };
+    tryFocus();
+  }, []);
+
+  const handleFiltersApplied = useCallback(() => {
+    appliedSubmitRef.current = true;
+    setMenuOpen(false);
+  }, []);
+
+  const handleSheetCloseAutoFocus = useCallback(
+    (event: Event) => {
+      if (appliedSubmitRef.current) {
+        event.preventDefault();
+        appliedSubmitRef.current = false;
+        focusCatalogResultsTitle();
+      } else {
+        event.preventDefault();
+        menuButtonRef.current?.focus();
+      }
+    },
+    [focusCatalogResultsTitle]
+  );
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -107,15 +167,29 @@ export default function Header() {
         scrolled ? "bg-primary/70 backdrop-blur-md" : "bg-primary"
       }`}
     >
-      <div className="container mx-auto flex h-16 items-center justify-between px-4">
-        <div className="flex items-center gap-4">
-          <Link href="/" className="flex items-center">
+      <div className="container mx-auto flex h-16 items-center justify-between px-2 min-[360px]:px-4">
+        <div className="flex min-w-0 items-center gap-1 sm:gap-3">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            ref={menuButtonRef}
+            aria-label="Buka menu navigasi"
+            aria-expanded={menuOpen}
+            aria-controls="store-explore-sheet"
+            onClick={() => setMenuOpen(true)}
+            className="shrink-0 text-white hover:text-white/80 hover:bg-white/10"
+          >
+            <Menu className="h-5 w-5" />
+          </Button>
+          <Link href="/" className="flex h-16 min-w-0 w-[120px] items-center overflow-hidden">
             <Image
               src="/adf-logo.png"
               alt="ADF"
               width={120}
               height={40}
               priority
+              className="h-auto w-full"
             />
           </Link>
         </div>
@@ -134,7 +208,7 @@ export default function Header() {
           />
         </form>
 
-        <div className="flex items-center gap-1 sm:gap-2">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-2">
           <Button
             type="button"
             variant="ghost"
@@ -230,35 +304,24 @@ export default function Header() {
               </DropdownMenuContent>
             </DropdownMenu>
           ) : (
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1 min-[360px]:gap-2">
               <Button
                 asChild
                 variant="ghost"
                 size="sm"
-                className="text-white hover:bg-white/10 hover:text-white"
+                className="px-2 min-[360px]:px-3 text-white hover:bg-white/10 hover:text-white"
               >
                 <Link href="/login">Masuk</Link>
               </Button>
               <Button
                 asChild
                 size="sm"
-                className="bg-white text-primary hover:bg-white/90"
+                className="px-2 min-[360px]:px-3 bg-white text-primary hover:bg-white/90"
               >
                 <Link href="/register">Daftar</Link>
               </Button>
             </div>
           )}
-
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label="Buka menu navigasi"
-            onClick={() => setMobileMenuOpen(true)}
-            className="md:hidden text-white hover:text-white/80 hover:bg-white/10"
-          >
-            <Menu className="h-5 w-5" />
-          </Button>
         </div>
       </div>
 
@@ -285,47 +348,57 @@ export default function Header() {
         </DialogContent>
       </Dialog>
 
-      {/* Mobile Navigation Drawer */}
-      <Sheet open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
-        <SheetContent side="right" className="w-72">
-          <SheetHeader>
-            <SheetTitle>Menu Navigasi</SheetTitle>
-            <SheetDescription>
-              Jelajahi katalog produk dan lokasi cabang kami.
+      {/* Explore Products & Navigation Drawer */}
+      <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
+        <SheetContent
+          id="store-explore-sheet"
+          side="left"
+          onCloseAutoFocus={handleSheetCloseAutoFocus}
+          onEscapeKeyDown={(event) => {
+            const openFilter = document.querySelector<HTMLButtonElement>(
+              '#store-explore-sheet button[role="combobox"][aria-expanded="true"]'
+            );
+            if (openFilter) {
+              event.preventDefault();
+              openFilter.click();
+            }
+          }}
+          className="flex h-full w-full max-w-[320px] flex-col gap-0 p-0 sm:max-w-sm [&>button]:hidden"
+        >
+          <SheetHeader className="shrink-0 border-b border-border px-4 py-3 text-left">
+            <div className="flex items-center justify-between gap-2">
+              <SheetTitle>Jelajahi Produk</SheetTitle>
+              <SheetClose asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Tutup menu"
+                  className="h-9 w-9 shrink-0"
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              </SheetClose>
+            </div>
+            <SheetDescription className="sr-only">
+              Filter katalog produk dan navigasi toko.
             </SheetDescription>
           </SheetHeader>
-          <nav className="mt-6 flex flex-col gap-2" aria-label="Navigasi mobile">
-            <Button
-              asChild
-              variant="ghost"
-              className="w-full justify-start gap-3"
+
+          {menuOpen ? (
+            <Suspense
+              fallback={
+                <div className="p-4 text-sm text-muted-foreground">
+                  Memuat pilihan...
+                </div>
+              }
             >
-              <Link href="/" onClick={() => setMobileMenuOpen(false)}>
-                <Home className="h-4 w-4" />
-                Beranda
-              </Link>
-            </Button>
-            <Button
-              asChild
-              variant="ghost"
-              className="w-full justify-start gap-3"
-            >
-              <Link href="/products" onClick={() => setMobileMenuOpen(false)}>
-                <ShoppingBag className="h-4 w-4" />
-                Semua Produk
-              </Link>
-            </Button>
-            <Button
-              asChild
-              variant="ghost"
-              className="w-full justify-start gap-3"
-            >
-              <Link href="/branches" onClick={() => setMobileMenuOpen(false)}>
-                <MapPin className="h-4 w-4" />
-                Cabang
-              </Link>
-            </Button>
-          </nav>
+              <ProductFilters
+                onApplied={handleFiltersApplied}
+                onNavigate={() => setMenuOpen(false)}
+              />
+            </Suspense>
+          ) : null}
         </SheetContent>
       </Sheet>
     </header>

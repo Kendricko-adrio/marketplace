@@ -74,6 +74,28 @@ test.describe("Storefront User Feedback Fase 1 — Urutan Size & Filter Brand/Ka
     requireIsolatedMockRun();
   });
 
+  test("logo ADF kembali ke ukuran desktop dan tetap muat di header mobile", async ({ page }) => {
+    const header = page.getByRole("banner");
+    const logo = header.getByRole("img", { name: "ADF", exact: true });
+    const menu = header.getByRole("button", { name: "Buka menu navigasi" });
+    const register = header.getByRole("link", { name: "Daftar", exact: true });
+
+    for (const path of ["/", "/products"]) {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.goto(STORE_BASE_URL + path);
+      await expect(register).toBeVisible();
+      await expect(menu).toBeVisible();
+      expect((await logo.boundingBox())?.width).toBe(120);
+
+      for (const [width, minLogoWidth] of [[320, 48], [375, 64]]) {
+        await page.setViewportSize({ width, height: 800 });
+        expect((await logo.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(minLogoWidth);
+        await expect(menu).toBeInViewport({ ratio: 1 });
+        await expect(register).toBeInViewport({ ratio: 1 });
+      }
+    }
+  });
+
   test("AC-2, AC-3 & AC-5: /api/brands dan /api/categories hanya mengembalikan opsi yang punya produk aktif/sellable dan tampil rapi di /products", async ({
     page,
   }) => {
@@ -135,7 +157,8 @@ test.describe("Storefront User Feedback Fase 1 — Urutan Size & Filter Brand/Ka
     await page.goto(`${STORE_BASE_URL}/products`);
     await expect(page.getByRole("heading", { name: "Semua Produk" })).toBeVisible();
 
-    const brandSelect = page.locator("aside select").nth(1);
+    await page.getByRole("button", { name: "Buka menu navigasi" }).click();
+    const brandSelect = page.getByLabel("Brand", { exact: true });
     await expect(brandSelect).toBeVisible();
     await expect(brandSelect.locator("option")).toHaveCount(
       brandsJson.data.length + 1
@@ -145,8 +168,134 @@ test.describe("Storefront User Feedback Fase 1 — Urutan Size & Filter Brand/Ka
     await expect(categoryTrigger).toBeVisible();
     await categoryTrigger.click();
     await expect(page.getByRole("option", { name: "Semua kategori" })).toBeVisible();
+    await page.getByPlaceholder("Cari kategori...").fill("kategori-tidak-ada-zz");
+    await expect(page.getByText("Tidak ada kategori ditemukan.")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(categoryTrigger).toBeFocused();
 
     expect(pageErrors).toEqual([]);
+  });
+
+  test("Fase 4: dari beranda, edit draft tanpa fetch katalog lalu pulihkan chip dari URL", async ({ page }) => {
+    let requests = 0;
+    const results: string[] = [];
+    await page.route("**/api/products/sizes*", async route => {
+      requests++;
+      await route.fulfill({ json: { success: true, data: ["A/L", "AL", "A/L AB", "42 1/2"] } });
+    });
+    page.on("request", request => {
+      if (new URL(request.url()).pathname === "/api/products") results.push(request.url());
+    });
+    await page.goto(STORE_BASE_URL);
+    const trigger = page.getByRole("button", { name: "Buka menu navigasi" });
+    await expect(trigger).toBeVisible();
+    expect(requests).toBe(0);
+    const before = results.length;
+    await trigger.click();
+    const panel = page.getByRole("dialog", { name: "Jelajahi Produk" });
+    await panel.getByRole("combobox", { name: "Size", exact: true }).click();
+    const search = page.getByPlaceholder("Cari size...");
+    await search.fill("A/L");
+    await expect(page.getByRole("option", { name: "AL", exact: true })).toHaveCount(0);
+    await page.getByRole("option", { name: "A/L", exact: true }).click();
+    await search.fill("42");
+    await page.getByRole("option", { name: "42 1/2" }).click();
+    await page.keyboard.press("Escape");
+    await expect(panel).toBeVisible();
+    await panel.getByRole("checkbox", { name: "Hanya Produk Diskon" }).click();
+    expect(requests).toBe(1);
+    expect(results).toHaveLength(before);
+    await panel.getByRole("button", { name: "Lihat Produk" }).click();
+    await expect(panel).toBeHidden();
+    await expect(page.locator("#catalog-results-title")).toBeFocused();
+    const params = () => new URL(page.url()).searchParams;
+    expect(params().getAll("size")).toEqual(["A/L", "42 1/2"]);
+    expect(params().get("hasDiscount")).toBe("true");
+    await page.getByRole("button", { name: "Hapus size A/L", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Hapus size A/L", exact: true })).toHaveCount(0);
+    expect(params().getAll("size")).toEqual(["42 1/2"]);
+    await page.goBack();
+    await expect(page.getByRole("button", { name: "Hapus size A/L", exact: true })).toBeVisible();
+    await page.goForward();
+    await page.reload();
+    await expect(page.getByRole("button", { name: "Hapus size 42 1/2" })).toBeVisible();
+    await page.getByRole("button", { name: "Reset Filter", exact: true }).click();
+    await expect(page).toHaveURL(STORE_BASE_URL + "/products");
+  });
+
+  test("Fase 4: respons lama dan gagal tidak menghapus size, retry merekonsiliasi pilihan", async ({ page }) => {
+    let retry = false;
+    let release!: () => void;
+    const delayed = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/api/branches", route => route.fulfill({ json: {
+      success: true, data: [{ id: "a", name: "Jakarta" }, { id: "b", name: "Bandung" }],
+    } }));
+    await page.route("**/api/products/sizes*", async route => {
+      const branch = new URL(route.request().url()).searchParams.get("branch");
+      if (branch === "a") await delayed;
+      if (branch === "b" && !retry) {
+        await route.fulfill({ status: 500, json: { success: false } });
+        return;
+      }
+      const data = branch === "a" ? [] : branch === "b" ? ["L"] : ["M", "L"];
+      await route.fulfill({ json: { success: true, data } });
+    });
+    await page.goto(STORE_BASE_URL + "/products?size=M&size=L");
+    const trigger = page.getByRole("button", { name: "Buka menu navigasi" });
+    await trigger.click();
+    const panel = page.getByRole("dialog", { name: "Jelajahi Produk" });
+    const apply = panel.getByRole("button", { name: "Lihat Produk" });
+    await expect(apply).toBeEnabled();
+    const branch = panel.getByLabel("Cabang", { exact: true });
+    const slow = page.waitForRequest("**/api/products/sizes?branch=a");
+    await branch.selectOption("a");
+    await slow;
+    await expect(apply).toBeDisabled();
+    await branch.selectOption("b");
+    await expect(panel.getByText("Gagal memuat size.")).toBeVisible();
+    release();
+    await expect(panel.getByLabel("Hapus size M")).toBeVisible();
+    await expect(apply).toBeDisabled();
+    retry = true;
+    await panel.getByRole("button", { name: "Coba lagi" }).click();
+    await expect(panel.getByRole("status")).toContainText("Size M tidak tersedia");
+    await expect(panel.getByLabel("Hapus size L")).toBeVisible();
+    await branch.selectOption("a");
+    await expect(panel.getByRole("status")).toContainText("Hasil tidak lagi dibatasi size.");
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    await expect(page).toHaveURL(/size=M&size=L$/);
+  });
+
+  test("Fase 4: panel dan footer dapat dijangkau pada empat viewport", async ({ page }) => {
+    await page.goto(STORE_BASE_URL + "/products");
+    for (const [width, height] of [[320, 700], [375, 812], [768, 1024], [1280, 800]]) {
+      await page.setViewportSize({ width, height });
+      const trigger = page.getByRole("button", { name: "Buka menu navigasi" });
+      await expect(page.getByRole("banner").getByRole("link", { name: "Daftar" })).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      if (process.env.REVIEW_CATALOG_UI) {
+        await page.screenshot({ path: "playwright/mcp/catalog-fase4/grid-" + width + ".png", caret: "initial" });
+      }
+      await trigger.click();
+      const panel = page.getByRole("dialog", { name: "Jelajahi Produk" });
+      await panel.getByRole("button", { name: "Filter Lanjutan" }).click();
+      await panel.getByLabel("Harga Minimum").fill("500");
+      await panel.getByLabel("Harga Maksimum").fill("400");
+      const apply = panel.getByRole("button", { name: "Lihat Produk" });
+      await expect(apply).toBeInViewport({ ratio: 1 });
+      await apply.click();
+      await expect(panel.getByText("Harga minimum tidak boleh melebihi harga maksimum.")).toBeVisible();
+      await expect(panel.getByLabel("Harga Minimum")).toBeFocused();
+      await expect(panel.getByText("Harga minimum tidak boleh melebihi harga maksimum.")).toBeInViewport({ ratio: 1 });
+      await expect(panel.getByRole("link", { name: "Cabang" })).toBeVisible();
+      expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+      if (process.env.REVIEW_CATALOG_UI) {
+        await page.screenshot({ path: "playwright/mcp/catalog-fase4/panel-" + width + ".png" });
+      }
+      await panel.getByRole("button", { name: "Tutup menu" }).click();
+      await expect(trigger).toBeFocused();
+    }
   });
 
   test("AC-1 & AC-5: Pilihan ukuran pada PDP terurut ascending secara logis", async ({

@@ -37,12 +37,11 @@ tetapi browser tidak mendapat pilihan resolusi dari Next.js.
   before the sentinel is visible) watches that sentinel; when it intersects and
   there are more pages, it fetches the next page from
   `/api/products?...&page=N&limit=20` and appends the result.
-- **Reset on filter/sort change** — the parent passes
-  `key={JSON.stringify(searchParams)}`. When the URL filters or sort order
-  change, `ProductFilters` pushes a new URL, the server component re-renders
-  with a fresh first page, and the `key` change remounts the grid so the
-  accumulated list and pagination state start clean (no stale appended pages
-  from the previous filter).
+- **Perubahan filter atau urutan** — saat panel diterapkan atau chip dihapus,
+  URL kembali ke halaman 1. Halaman memakai hasil serialisasi parameter API
+  sebagai `key` grid. Perubahan key membatalkan permintaan lama dan membuang
+  daftar yang sudah terkumpul. SSR dan scroll mempertahankan size berulang,
+  misalnya `size=M&size=L&hasDiscount=true&page=2&limit=20`.
 
 ## Footer states
 
@@ -55,10 +54,10 @@ tetapi browser tidak mendapat pilihan resolusi dari Next.js.
 
 ## API
 
-No endpoint was added and no behavior changed. `/api/products` continues to
-accept `page` + `limit` and return the `pagination` object
-(`{ page, limit, total, totalPages }`). The page sends `limit=20`; the API's
-default `limit` (12) is unchanged.
+`/api/products` menerima `page` dan `limit` serta mengembalikan
+`pagination: { page, limit, total, totalPages }`. Katalog meminta 20 produk
+per halaman. Lihat [kontrak filter katalog](filter-katalog.md) untuk opsi
+`/api/products/sizes`, pemilihan varian, harga dan total setelah filter.
 
 ## Testing data
 

@@ -1,23 +1,24 @@
-import { Suspense } from "react";
 import InfiniteProductGrid, {
   type Product,
   type Pagination,
 } from "@/components/InfiniteProductGrid";
-import ProductFilters from "@/components/ProductFilters";
-import { buildProductsApiParams } from "@/lib/product-filters";
+import ActiveProductFilters from "@/components/ActiveProductFilters";
+import {
+  buildProductsApiParams,
+  parseProductFilters,
+  type ProductQuery,
+} from "@/lib/product-filters";
+import { readFilterLabels } from "@/features/products/product-filter-repository";
 import { GET as getProductsResponse } from "@/app/api/products/route";
 import { NextRequest } from "next/server";
 
-async function getProducts(searchParams: {
-  [key: string]: string | undefined;
-}): Promise<{
+async function getProducts(searchParams: ProductQuery): Promise<{
   success: boolean;
   data: Product[];
   pagination: Pagination;
 }> {
-  // Forward every active sidebar filter to the API. Centralized in
-  // buildProductsApiParams so a dropped param (the category filter was
-  // previously missed here) is caught by unit tests.
+  // Forward every active URL filter (including repeated `size` and `hasDiscount`)
+  // to the API via the shared serializer so SSR, panel, chips, and scroll agree.
   const params = buildProductsApiParams(searchParams, 20);
 
   const response = await getProductsResponse(
@@ -35,35 +36,35 @@ export const dynamic = "force-dynamic";
 export default async function ProductsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ [key: string]: string | undefined }>;
+  searchParams: Promise<ProductQuery>;
 }) {
   const params = await searchParams;
-  const productsData = await getProducts(params);
+  const filters = parseProductFilters(params);
+  const [productsData, filterLabels] = await Promise.all([
+    getProducts(params),
+    readFilterLabels(filters),
+  ]);
   const { data: products, pagination } = productsData;
+  const gridKey = buildProductsApiParams(params, 20).toString();
 
   return (
-    <div className="container mx-auto px-4 py-8 flex flex-col md:flex-row gap-8">
-      <Suspense
-        fallback={<div className="w-full md:w-64">Loading filters...</div>}
-      >
-        <ProductFilters />
-      </Suspense>
-
-      <div className="flex-1 min-w-0">
-        {/* key resets the grid state whenever filters/sort change so the
-            accumulated list and pagination start fresh from the new SSR page. */}
-        <InfiniteProductGrid
-          key={JSON.stringify(params)}
-          initialProducts={products}
-          initialPagination={pagination}
-          searchParams={params}
-          heading={
-            params.search
-              ? `Hasil pencarian: "${params.search}"`
-              : "Semua Produk"
-          }
-        />
-      </div>
+    <div className="container mx-auto px-4 py-8">
+      {/* key resets the grid state whenever filters/sort change so the
+          accumulated list and pagination start fresh from the new SSR page. */}
+      <InfiniteProductGrid
+        key={gridKey}
+        initialProducts={products}
+        initialPagination={pagination}
+        searchParams={params}
+        heading={
+          filters.search
+            ? `Hasil pencarian: "${filters.search}"`
+            : "Semua Produk"
+        }
+        activeFilters={
+          <ActiveProductFilters key="filters" filters={filters} labels={filterLabels} />
+        }
+      />
     </div>
   );
 }

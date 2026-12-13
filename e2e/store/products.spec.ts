@@ -131,18 +131,19 @@ test.describe("storefront product listing", () => {
     ).toBeVisible();
   });
 
-  test("sidebar filters update the URL and narrow the results", async ({
+  test("menu filters update the URL and narrow the results", async ({
     page,
   }) => {
     await page.goto("/products");
 
+    await page.getByRole("button", { name: "Buka menu navigasi" }).click();
     // Category combobox — open it and pick "Sneakers" (seeded category).
     await page.getByRole("combobox", { name: "Kategori" }).click();
     await page.getByRole("option", { name: "Sneakers", exact: true }).click();
 
     // Brand dropdown.
     const main = page.getByRole("main");
-    const brandSelect = main.locator("select", {
+    const brandSelect = page.getByRole("dialog").locator("select", {
       has: page.locator("option", { hasText: "Semua brand" }),
     });
     await brandSelect.selectOption({ index: 1 });
@@ -151,7 +152,7 @@ test.describe("storefront product listing", () => {
       .nth(1)
       .getAttribute("value");
 
-    await page.getByRole("button", { name: "Terapkan Filter" }).click();
+    await page.getByRole("button", { name: "Lihat Produk", exact: true }).click();
 
     // URL reflects every selection.
     await expect(page).toHaveURL(
@@ -171,7 +172,8 @@ test.describe("storefront product listing", () => {
     // The branch dropdown shows active branches only — the seeded Bandung
     // branch is nonaktif and must not appear.
     const main = page.getByRole("main");
-    const branchSelect = main.locator("select", {
+    await page.getByRole("button", { name: "Buka menu navigasi" }).click();
+    const branchSelect = page.getByRole("dialog").locator("select", {
       has: page.locator("option", { hasText: "Semua cabang" }),
     });
     await expect(
@@ -187,7 +189,7 @@ test.describe("storefront product listing", () => {
     });
 
     await branchSelect.selectOption({ label: branch.name });
-    await page.getByRole("button", { name: "Terapkan Filter" }).click();
+    await page.getByRole("button", { name: "Lihat Produk", exact: true }).click();
 
     // URL reflects the branch selection (ids contain colons → URL-encoded).
     await expect(page).toHaveURL(
@@ -224,6 +226,7 @@ test.describe("storefront product listing", () => {
 
   test("category combobox is searchable", async ({ page }) => {
     await page.goto("/products");
+    await page.getByRole("button", { name: "Buka menu navigasi" }).click();
 
     await page.getByRole("combobox", { name: "Kategori" }).click();
 
@@ -302,7 +305,7 @@ test.describe("storefront product listing", () => {
   }) => {
     await page.goto("/products");
 
-    // Pick a category so "Terapkan Filter" navigates to a new filtered URL.
+    await page.getByRole("button", { name: "Buka menu navigasi" }).click();
     await page.getByRole("combobox", { name: "Kategori" }).click();
     await page.getByRole("option", { name: "Sneakers", exact: true }).click();
 
@@ -313,11 +316,10 @@ test.describe("storefront product listing", () => {
       await route.continue();
     });
 
-    await page.getByRole("button", { name: "Terapkan Filter" }).click();
+    await page.getByRole("button", { name: "Lihat Produk", exact: true }).click();
 
-    // While pending, the button flips to a spinner label and an overlay shows.
     await expect(
-      page.getByRole("main").getByText("Memuat produk...")
+      page.getByRole("button", { name: "Memuat produk..." })
     ).toBeVisible({
       timeout: 5_000,
     });
@@ -331,10 +333,9 @@ test.describe("storefront product listing", () => {
   }) => {
     await page.goto("/products");
 
-    await page.getByPlaceholder("Nama produk...").fill("sneakers");
+    await page.getByPlaceholder("Cari produk...").fill("sneakers");
     await page.keyboard.press("Enter");
 
-    // No "Terapkan Filter" click needed — Enter submits the search form.
     await expect(page).toHaveURL(/search=sneakers/);
     await expect(
       page.getByRole("heading", { name: /Hasil pencarian:/ })
@@ -403,9 +404,9 @@ test.describe("storefront product listing", () => {
     const target = catalogCards(page).filter({ hasText: "StreetStyle High Top Sneakers" });
     await expect(catalogCards(page)).toHaveCount(20);
     await expect(target).toHaveCount(0);
-    await page.getByPlaceholder("Nama produk...").fill("high top");
-    await page.getByPlaceholder("Nama produk...").press("Enter");
-    await expect(page).toHaveURL(/page=1/);
+    await page.getByPlaceholder("Cari produk...").fill("high top");
+    await page.getByPlaceholder("Cari produk...").press("Enter");
+    await expect(page).toHaveURL(/search=high(%20|\+)top/);
     await expect(catalogCards(page)).toHaveCount(1);
     await expect(target).toBeVisible();
   });

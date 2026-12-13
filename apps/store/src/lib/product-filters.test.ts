@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   buildProductsQuery,
   buildProductsApiParams,
+  parseProductFilters,
   type ProductFilterState,
 } from "./product-filters";
 
@@ -10,6 +11,8 @@ const empty: ProductFilterState = {
   category: "",
   brand: "",
   branch: "",
+  sizes: [],
+  hasDiscount: false,
   minPrice: "",
   maxPrice: "",
   sortBy: "createdAt",
@@ -17,6 +20,20 @@ const empty: ProductFilterState = {
 };
 
 describe("buildProductsQuery", () => {
+  it("mempertahankan label asli saat panel, chip dan SSR bertukar filter", () => {
+    const input = { size: ["A/L", "AL", "A/L AB", "42 1/2", '2"', "A/L", " ", ""],
+      search: "jersey", hasDiscount: "true", page: "3" };
+    const filters = parseProductFilters(input);
+    expect(filters).toEqual({ ...empty, search: "jersey", hasDiscount: true,
+      sizes: ["A/L", "AL", "A/L AB", "42 1/2", '2"'] });
+    const url = new URLSearchParams(buildProductsQuery(filters));
+    expect(url.getAll("size")).toEqual(["A/L", "AL", "A/L AB", "42 1/2", '2"']);
+    expect(url.get("page")).toBe("1");
+    expect(url.get("hasDiscount")).toBe("true");
+    expect(buildProductsApiParams(input).getAll("size")).toEqual(["A/L", "AL", "A/L AB", "42 1/2", '2"']);
+    expect(buildProductsApiParams(input).get("page")).toBe("3");
+  });
+
   it("returns only page=1 when no filter is set", () => {
     expect(buildProductsQuery(empty)).toBe("page=1");
   });

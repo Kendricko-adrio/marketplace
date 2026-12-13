@@ -112,7 +112,16 @@ let secondBranch: string;
 let firstBranchName: string;
 let secondBranchName: string;
 
+const priceProduct = "e2e-f4-price";
+const priceVariants = ["e2e-f4-m", "e2e-f4-l", "e2e-f4-slash", "e2e-f4-al", "e2e-f4-ab"];
+
 async function cleanup() {
+  await pool.query("DELETE FROM variant_price_current WHERE variant_id=$1", [priceVariants[1]]);
+  await pool.query("DELETE FROM variant_price_revision WHERE variant_id=$1", [priceVariants[1]]);
+  await pool.query("DELETE FROM price_change_batch WHERE id=$1", [priceProduct]);
+  await pool.query("DELETE FROM branch_stock WHERE product_variant_id = ANY($1::text[])", [priceVariants]);
+  await pool.query("DELETE FROM product_variant WHERE id = ANY($1::text[])", [priceVariants]);
+  await pool.query("DELETE FROM product WHERE id=$1", [priceProduct]);
   await pool.query("DELETE FROM cart_item WHERE variant_id = ANY($1::text[])", [allVariants]);
   await pool.query("DELETE FROM homepage_section WHERE id LIKE $1", [`${prefix}%`]);
   await pool.query("DELETE FROM product_image WHERE variant_id = ANY($1::text[])", [allVariants]);
@@ -311,6 +320,84 @@ test.beforeAll(async ({ browser }) => {
   context = await browser.newContext({ baseURL });
   const login = await context.request.post("/api/auth/sign-in/email", { data: TEST_USERS.store });
   expect(login.ok(), await login.text()).toBe(true);
+});
+
+test("Fase 4: kandidat harga, stok, label persis dan batas harga sebelum pagination", async () => {
+  await pool.query(
+    "INSERT INTO product(id,name,slug,base_price,status,created_at) VALUES($1,$1,$1,300000,'aktif','2020-01-01')",
+    [priceProduct]
+  );
+  const labels = ["M", "L", "A/L", "AL", "A/L AB"];
+  for (const [i, variant] of priceVariants.entries()) {
+    await pool.query(
+      "INSERT INTO product_variant(id,product_id,sku,price,is_default,size,jubelio_item_id) VALUES($1,$2,$1,$3,$4,$5,$6)",
+      [variant, priceProduct, [200000, 300000, 310000, 320000, 330000][i], i === 0, labels[i], 981500 + i]
+    );
+    await pool.query(
+      "INSERT INTO branch_stock(branch_id,product_variant_id,stock,available_stock,pending_remote_stock) VALUES ($1,$2,3,3,0)",
+      [i === 1 ? branchB : branchA, variant]
+    );
+  }
+  await pool.query(
+    `INSERT INTO price_change_batch(id,actor_identity,request_key,fingerprint,source,state,row_count,applied_count,unchanged_count,failed_count,pending_count)
+     VALUES ($1,'seed','931bf6a1-26e6-4be5-9bab-ca6bad87c720',$2,'manual','applied',1,1,0,0,0)`,
+    [priceProduct, "a".repeat(64)]
+  );
+  await pool.query(
+    `INSERT INTO variant_price_revision(id,variant_id,revision_no,action,target_unit_price,source_unit_price,
+      effective_unit_price,previous_effective_unit_price,markdown_active,previous_markdown_active,batch_id,batch_row_id,actor_identity)
+     VALUES ('e2e-f4-rev',$1,1,'set_price',250000,300000,250000,300000,true,false,$2,'e2e-f4-row','seed')`,
+    [priceVariants[1], priceProduct]
+  );
+  await pool.query("INSERT INTO variant_price_current(variant_id,revision_id,version) VALUES($1,'e2e-f4-rev',1)", [priceVariants[1]]);
+  const read = async (path: string) => {
+    const res = await context.request.get("/api/products" + path);
+    expect(res.status()).toBe(200);
+    return res.json();
+  };
+  // Produk uji bertanggal lebih lama dari seluruh 22 produk fixture katalog.
+  const initial = await read("?limit=20");
+  expect(initial.data.map((item: { id: string }) => item.id)).not.toContain(priceProduct);
+  const options = await read("/sizes?branch=" + encodeURIComponent(branchA));
+  expect(options.data).toEqual(expect.arrayContaining(["A/L", "AL", "A/L AB"]));
+  expect((await read("/sizes?brand=unknown-f4")).data).toEqual([]);
+  expect((await read("/sizes?branch=" + encodeURIComponent(branchB))).data).not.toContain("A/L AB");
+  expect((await read("/sizes?branch=jubelio%3Abranch%3Aunknown")).data).toEqual([]);
+  expect((await context.request.get("/api/products/sizes?brand=a&brand=b")).status()).toBe(400);
+  const ordered = (page: number) => read("?search=" + catalogPrefix +
+    "&size=M&size=L&sortBy=price&sortOrder=asc&limit=10&page=" + page);
+  const first = await ordered(1);
+  const second = await ordered(2);
+  expect(second.pagination).toMatchObject({ total: 20, totalPages: 2 });
+  expect([...first.data, ...second.data].map(item => item.id)).toEqual([sizeMatrixProd, ...pageFillerProducts]);
+  expect(first.data[0].price).toBe("55000");
+  expect(second.data[9].price).toBe("90000");
+  const list = (query: string) => read("?search=" + priceProduct + "&" + query);
+  const both = "size=M&size=L";
+  const sale = both + "&hasDiscount=true";
+  expect((await list(both)).data[0]).toMatchObject({ price: "200000", markdownActive: false });
+  for (const query of [sale, "hasDiscount=true", sale + "&minPrice=250000&maxPrice=250000"]) {
+    expect((await list(query)).data[0]).toMatchObject({ price: "250000", sourcePrice: "300000", markdownActive: true });
+  }
+  for (const query of ["size=M&hasDiscount=true", sale + "&maxPrice=225000",
+    sale + "&branch=" + encodeURIComponent(branchA), both + "&minPrice=225000"]) {
+    const result = await list(query);
+    expect(result.pagination.total).toBe(0);
+    expect(result.data).toEqual([]);
+  }
+  for (const [label, price] of [["A/L", "310000"], ["AL", "320000"], ["A/L AB", "330000"]]) {
+    expect((await list("size=" + encodeURIComponent(label))).data[0].price).toBe(price);
+  }
+  const page = await context.newPage();
+  try {
+    await page.goto("/products?search=" + priceProduct + "&" + sale);
+    const card = page.getByTestId("product-card");
+    await expect(card).toContainText("250.000");
+    await expect(card).toContainText("300.000");
+    await expect(card).toContainText("17%");
+  } finally {
+    await page.close();
+  }
 });
 
 test.afterAll(async () => {
@@ -723,12 +810,13 @@ test("katalog menampilkan status size lintas warna, menghormati filter cabang, p
     await expect(page2SizeList).toContainText("L, habis");
 
     // AC2 & AC3: ubah filter cabang lewat UI dan pastikan daftar & halaman di-reset.
-    const branchSelect = main
+    await page.getByRole("button", { name: "Buka menu navigasi" }).click();
+    const branchSelect = page.getByRole("dialog")
       .locator("select")
       .filter({ has: page.locator("option", { hasText: "Semua cabang" }) });
     await expect(branchSelect.locator(`option[value="${secondBranch}"]`)).toBeAttached();
     await branchSelect.selectOption(secondBranch);
-    await main.getByRole("button", { name: "Terapkan Filter", exact: true }).click();
+    await page.getByRole("button", { name: "Lihat Produk", exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`branch=${encodeURIComponent(secondBranch)}`));
     await expect(main.getByText("Menampilkan 2 dari 2 produk")).toBeVisible();
     await expect(
@@ -784,12 +872,7 @@ test("katalog menampilkan status size lintas warna, menghormati filter cabang, p
     await page.goto(
       `/products?search=${catalogPrefix}&branch=${encodeURIComponent(secondBranch)}`
     );
-    const resetBranchSelect = main
-      .locator("select")
-      .filter({ has: page.locator("option", { hasText: "Semua cabang" }) });
-    await expect(resetBranchSelect.locator(`option[value="${secondBranch}"]`)).toBeAttached();
-    await resetBranchSelect.selectOption("");
-    await main.getByRole("button", { name: "Terapkan Filter", exact: true }).click();
+    await main.getByRole("button", { name: "Hapus cabang " + secondBranchName }).click();
     await expect(page).not.toHaveURL(/branch=/);
     await expect(main.getByText("Menampilkan 20 dari 22 produk")).toBeVisible();
     await expect(

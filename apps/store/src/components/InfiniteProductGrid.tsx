@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Loader2, ShoppingCart } from "lucide-react";
 import ProductCard from "@/components/ProductCard";
 import { Button } from "@/components/ui/button";
 import { buildLoadMoreProductsUrl } from "@/lib/infinite-products";
+import type { ProductQuery } from "@/lib/product-filters";
 import Link from "next/link";
 
 export interface Product {
@@ -46,9 +47,11 @@ interface InfiniteProductGridProps {
   initialProducts: Product[];
   initialPagination: Pagination;
   /** Active URL filters — used to build the "load more" request. */
-  searchParams: { [key: string]: string | undefined };
+  searchParams: ProductQuery;
   /** Judul halaman katalog yang ditampilkan sejajar dengan counter live. */
   heading?: string;
+  /** Slot chip filter aktif yang dirender di atas grid (termasuk saat kosong). */
+  activeFilters?: ReactNode;
 }
 
 const PAGE_SIZE = 20;
@@ -58,6 +61,7 @@ export default function InfiniteProductGrid({
   initialPagination,
   searchParams,
   heading = "Semua Produk",
+  activeFilters,
 }: InfiniteProductGridProps) {
   const [products, setProducts] = useState<Product[]>(initialProducts);
   const [page, setPage] = useState<number>(initialPagination.page);
@@ -69,6 +73,9 @@ export default function InfiniteProductGrid({
   );
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef(0);
+  const isMountedRef = useRef(true);
   // Latest mutable refs so the IntersectionObserver callback reads current
   // state without being re-attached on every state change.
   const loadingRef = useRef(loading);
@@ -80,21 +87,49 @@ export default function InfiniteProductGrid({
   pageRef.current = page;
   loadErrorRef.current = loadError;
 
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      abortControllerRef.current?.abort();
+    };
+  }, []);
+
   const loadMore = useCallback(async () => {
+    if (loadingRef.current || !hasMoreRef.current) return;
+
     const nextPage = pageRef.current + 1;
     const url = buildLoadMoreProductsUrl(searchParams, nextPage, PAGE_SIZE);
+    const requestId = ++requestSeqRef.current;
+
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
     setLoading(true);
     setLoadError(null);
     try {
-      const res = await fetch(url, { cache: "no-store" });
+      const res = await fetch(url, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (!isMountedRef.current || requestId !== requestSeqRef.current) {
+        return;
+      }
       if (!res.ok) {
         setLoadError("Gagal memuat produk berikutnya.");
         return;
       }
       const data: ProductsResponse = await res.json();
+      if (!isMountedRef.current || requestId !== requestSeqRef.current) {
+        return;
+      }
       if (data.success && Array.isArray(data.data)) {
-        setProducts((prev) => [...prev, ...data.data]);
+        setProducts((prev) => {
+          const existingIds = new Set(prev.map((item) => item.id));
+          const appended = data.data.filter((item) => !existingIds.has(item.id));
+          return [...prev, ...appended];
+        });
         setPage(data.pagination.page);
         setTotal(data.pagination.total);
         setHasMore(data.pagination.page < data.pagination.totalPages);
@@ -102,10 +137,19 @@ export default function InfiniteProductGrid({
         setLoadError("Gagal memuat produk berikutnya.");
       }
     } catch (error) {
+      if (
+        controller.signal.aborted ||
+        !isMountedRef.current ||
+        requestId !== requestSeqRef.current
+      ) {
+        return;
+      }
       console.error("Error loading more products:", error);
       setLoadError("Gagal memuat produk berikutnya.");
     } finally {
-      setLoading(false);
+      if (isMountedRef.current && requestId === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [searchParams]);
 
@@ -132,7 +176,11 @@ export default function InfiniteProductGrid({
 
   const headerBlock = (
     <div className="mb-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 pb-4 border-b min-w-0">
-      <h1 className="min-w-0 text-2xl font-bold break-words [overflow-wrap:anywhere]">
+      <h1
+        id="catalog-results-title"
+        tabIndex={-1}
+        className="min-w-0 rounded-sm text-2xl font-bold break-words [overflow-wrap:anywhere] focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+      >
         {heading}
       </h1>
       <div className="flex items-center gap-4 w-full sm:w-auto sm:shrink-0">
@@ -147,6 +195,7 @@ export default function InfiniteProductGrid({
     return (
       <div className="min-w-0">
         {headerBlock}
+        {activeFilters}
         <div className="text-center py-16">
           <p className="text-muted-foreground text-lg">
             Tidak ada produk yang ditemukan.
@@ -159,14 +208,16 @@ export default function InfiniteProductGrid({
     );
   }
 
+  const rawBranch = Array.isArray(searchParams.branch)
+    ? searchParams.branch[0]
+    : searchParams.branch;
   const activeBranchId =
-    typeof searchParams.branch === "string"
-      ? searchParams.branch.trim() || undefined
-      : undefined;
+    typeof rawBranch === "string" ? rawBranch.trim() || undefined : undefined;
 
   return (
     <div className="min-w-0">
       {headerBlock}
+      {activeFilters}
       <div
         data-testid="product-grid"
         className="grid grid-cols-3 lg:grid-cols-5 gap-2 sm:gap-3 lg:gap-4"

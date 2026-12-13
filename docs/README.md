@@ -80,6 +80,7 @@ ADRs dan referensi arsitektur permanen tetap berada di `docs/`.
 | Agent tooling (MCP servers, Context7) | `docs/agents/mcp-tooling.md` |
 | Domain docs (glossary, ADR, cara mengonsumsinya) | [`docs/agents/domain.md`](agents/domain.md) |
 | Order flow end-to-end (termasuk Checkout Multi-Cabang `order_group` Fase 5) | [`docs/features/order-flow.md`](features/order-flow.md) |
+| Menu, size, harga dan filter katalog | [Filter katalog](features/filter-katalog.md) · [Infinite scroll](features/infinite-scroll.md) |
 | Home delivery lifecycle | [`docs/features/home-delivery.md`](features/home-delivery.md) |
 | Delivery follow-up | [`docs/features/delivery-follow-up.md`](features/delivery-follow-up.md) |
 | Komunikasi order (status, notifikasi admin, email + retry) | [`docs/features/order-communications.md`](features/order-communications.md) |

@@ -147,7 +147,9 @@ Run all `db:*` scripts from the **root** (they `cd` into `packages/db`).
   loop-stop rules. Implementation handoffs use the project `implementer` agent
   ([`.agents/agents/implementer.md`](.agents/agents/implementer.md)), whose tool
   allowlist has no shell — a child cannot run validation even by accident. The
-  main agent owns the verification ladder in section 5.
+  main agent owns the verification ladder in section 5. For delegated work,
+  wait for all implementers to finish before running unit tests, as specified
+  in section 5. Never make a worker wait for a RED or GREEN signal.
 - **Plan → execute → review applies to any behavior-affecting change.** "Code"
   is broadly defined — no loopholes: app code, config/env files, schema files,
   seeders, middleware/route configs, files under `deployment/`. Pure research,
@@ -320,13 +322,24 @@ Run all `db:*` scripts from the **root** (they `cd` into `packages/db`).
 - **Use the `tdd` skill** (`.agents/skills/tdd/SKILL.md`) for all test work:
   one vertical slice at a time, tests at public seams only, expected values
   from an independent source of truth (no tautological assertions), and write
-  the failing test first for features and bug fixes. When an implementation is
-  delegated, the subagent authors/updates tests but does not execute them; the
-  main agent runs the tests and completes the red → green verification loop.
+  the failing test first for features and bug fixes.
+- **Delegated work: run unit tests only at final integration.** This applies
+  to all implementers, including Herdr workers and Pi subagents. Workers write
+  tests first, then implement and hand back the complete change without running
+  tests or waiting for the orchestrator to run them. The orchestrator must not
+  run **any** unit tests (including focused tests, RED checks, and tests for
+  its own edits) until **all** workers for the requested scope have reported
+  completion, stopped editing, and their changes have been reviewed and
+  integrated. A test-ready message, one finished worker, or an idle or blocked
+  pane is not a completed handoff. If workers resume editing, wait again.
+  Run the required unit suite at L2; use focused reruns to diagnose failures.
+  This timing overrides per-slice RED/GREEN execution in skills and plans for
+  delegated work. Do not claim a RED result that was not observed. Earlier
+  unit test execution requires an explicit user request.
 - **Verification ladder — focused development, full verification at the end.**
   - **L0 (per slice):** `npm run verify:types:store` and/or
     `npm run verify:types:admin` (`tsc --noEmit`, incremental) for affected apps.
-  - **L1 (development/TDD):** run
+  - **L1 (solo development/TDD only):** run
     `npm run verify:unit:slice -- <explicit test paths>` at the agreed public
     seams for the current slice. Always list the relevant unit test files;
     never default to a whole workspace or full suite. Prove RED before GREEN.
@@ -425,6 +438,9 @@ Run all `db:*` scripts from the **root** (they `cd` into `packages/db`).
   reviews, whether asked through a tool or in chat. Before the actual question,
   explain the relevant part of the code, flow, or document; what happens or is
   proposed; and the concern or consideration that makes a decision necessary.
+  Use this order: **context → why it matters → question**. Before opening
+  `ask_user_question`, give a brief introduction in chat so the user sees
+  the context before the options appear. Keep each question self-contained.
   Do not jump straight to an isolated question or assume the user remembers
   earlier context. Use language the user can understand: avoid unfamiliar
   jargon and acronyms, or briefly explain them before using them. A file path

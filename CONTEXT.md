@@ -198,6 +198,14 @@ _Avoid_: prior claim, slot promo tambahan
 Penahanan kuota, budget, dan jatah akun untuk benefit aktual saat order dibuat. Penahanan menjadi pemakaian final setelah paid terverifikasi atau dilepas ketika order unpaid berakhir secara pasti dan aman.
 _Avoid_: pemakaian final saat preview, release otomatis karena timeout
 
+**Target Promo Barang**:
+Cakupan barang untuk Coupon atau Manual Promo Code: semua produk, satu atau beberapa brand berdasarkan keanggotaan terkini, atau satu atau beberapa produk beserta seluruh variannya. Target brand dan produk tidak dicampur dalam satu Offer.
+_Avoid_: target SKU, target ongkir
+
+**Subtotal Target**:
+Jumlah harga setelah Markdown dari barang yang memenuhi Target Promo Barang di seluruh Branch Order dalam satu Order Group, sebelum potongan promo. Nilai ini menjadi dasar minimum belanja dan batas potongan barang.
+_Avoid_: total pembayaran, subtotal seluruh keranjang untuk promo terbatas
+
 **Coupon**:
 Offer yang ditemukan dan dipilih langsung oleh customer tanpa prior claim untuk mengurangi nilai barang atau ongkir. Pada fase awal, Coupon barang bersifat general untuk seluruh barang order dengan harga setelah Markdown, tanpa targeting produk/kategori/brand; satu order dapat menggabungkan Markdown dengan maksimal satu Coupon atau Manual Promo Code untuk barang maupun ongkir.
 _Avoid_: additional coupon slot, permanent product price

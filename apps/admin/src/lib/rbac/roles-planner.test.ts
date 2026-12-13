@@ -261,6 +261,181 @@ describe("planRevision — accept/reject", () => {
       expect(plan.diff.removed).toHaveLength(2);
     }
   });
+
+  it("allows System Owner to grant order_exports to HQ or custom role with orders:view:all_branches", () => {
+    const hqPlan = planRevision(
+      revisionInput({
+        expectedVersion: 1,
+        actor: { isOwner: true, grants: [], roleId: "owner-role" },
+        role: {
+          id: "hq-role",
+          key: "hq",
+          name: "HQ",
+          description: null,
+          isSystem: true,
+          archived: false,
+          version: 1,
+          grants: [all("orders", "view")],
+        },
+        draft: {
+          name: "HQ",
+          grants: [all("orders", "view"), global("order_exports", "view")],
+        },
+      })
+    );
+    expect(hqPlan.ok).toBe(true);
+
+    const financePlan = planRevision(
+      revisionInput({
+        expectedVersion: 1,
+        actor: { isOwner: true, grants: [], roleId: "owner-role" },
+        role: {
+          id: "finance-role",
+          key: null,
+          name: "Finance",
+          description: null,
+          isSystem: false,
+          archived: false,
+          version: 1,
+          grants: [all("orders", "view")],
+        },
+        draft: {
+          name: "Finance",
+          grants: [all("orders", "view"), global("order_exports", "view")],
+        },
+      })
+    );
+    expect(financePlan.ok).toBe(true);
+  });
+
+  it("rejects order_exports without orders:view:all_branches as COVERAGE_VIOLATION", () => {
+    const withoutOrders = planRevision(
+      revisionInput({
+        actor: { isOwner: true, grants: [], roleId: "owner-role" },
+        draft: {
+          name: "Finance",
+          grants: [all("products", "view"), global("order_exports", "view")],
+        },
+      })
+    );
+    expect(withoutOrders).toMatchObject({
+      ok: false,
+      code: "COVERAGE_VIOLATION",
+    });
+
+    const withOwnOrders = planRevision(
+      revisionInput({
+        actor: { isOwner: true, grants: [], roleId: "owner-role" },
+        draft: {
+          name: "Finance",
+          grants: [
+            all("products", "view"),
+            own("orders", "view"),
+            global("order_exports", "view"),
+          ],
+        },
+      })
+    );
+    expect(withOwnOrders).toMatchObject({
+      ok: false,
+      code: "COVERAGE_VIOLATION",
+    });
+  });
+
+  it("rejects order_exports on the system admin role even for System Owner with orders:view:all_branches", () => {
+    const plan = planRevision(
+      revisionInput({
+        expectedVersion: 1,
+        actor: { isOwner: true, grants: [], roleId: "owner-role" },
+        role: {
+          id: "admin-role",
+          key: "admin",
+          name: "Admin",
+          description: null,
+          isSystem: true,
+          archived: false,
+          version: 1,
+          grants: [own("orders", "view")],
+        },
+        draft: {
+          name: "Admin",
+          grants: [all("orders", "view"), global("order_exports", "view")],
+        },
+      })
+    );
+    expect(plan).toMatchObject({ ok: false, code: "INVALID_GRANTS" });
+  });
+
+  it("blocks non-Owner without order_exports from delegating it (CEILING_VIOLATION)", () => {
+    const plan = planRevision(
+      revisionInput({
+        draft: {
+          name: "Finance",
+          grants: [
+            all("products", "view"),
+            all("orders", "view"),
+            global("order_exports", "view"),
+          ],
+        },
+      })
+    );
+    expect(plan).toMatchObject({ ok: false, code: "CEILING_VIOLATION" });
+  });
+
+  it("treats revoking order_exports as a reduction requiring a reason", () => {
+    const missingReason = planRevision(
+      revisionInput({
+        expectedVersion: 2,
+        actor: { isOwner: true, grants: [], roleId: "owner-role" },
+        role: {
+          id: "finance-role",
+          key: null,
+          name: "Finance",
+          description: null,
+          isSystem: false,
+          archived: false,
+          version: 2,
+          grants: [all("orders", "view"), global("order_exports", "view")],
+        },
+        draft: {
+          name: "Finance",
+          grants: [all("orders", "view")],
+        },
+        reason: null,
+      })
+    );
+    expect(missingReason).toMatchObject({
+      ok: false,
+      code: "REDUCTION_REASON_REQUIRED",
+    });
+
+    const withReason = planRevision(
+      revisionInput({
+        expectedVersion: 2,
+        actor: { isOwner: true, grants: [], roleId: "owner-role" },
+        role: {
+          id: "finance-role",
+          key: null,
+          name: "Finance",
+          description: null,
+          isSystem: false,
+          archived: false,
+          version: 2,
+          grants: [all("orders", "view"), global("order_exports", "view")],
+        },
+        draft: {
+          name: "Finance",
+          grants: [all("orders", "view")],
+        },
+        reason: "Cabut akses export Excel",
+      })
+    );
+    expect(withReason.ok).toBe(true);
+    if (withReason.ok) {
+      expect(withReason.reduction).toBe(true);
+      expect(withReason.diff.removed).toEqual([global("order_exports", "view")]);
+    }
+  });
 });
 
 describe("planArchive", () => {

@@ -201,6 +201,7 @@ Pengecualian yang diketahui (lihat
 | GET | `/api/admin/price-changes/candidates` | admin-session (prices:view + products:view all_branches) | Daftar harga SKU terpadu (`search`/`page`/`limit`, opsional `markdownStatus=configured|unconfigured|inactive`) |
 | GET | `/api/admin/prices/{variantId}/history` | admin-session (prices:view + products:view all_branches) | Immutable revisions + current Markdown projection |
 | GET | `/api/admin/orders` | admin-session (orders view) | List orders (RBAC branch-scoped) |
+| GET | `/api/admin/orders/export` | admin-session (`order_exports:view` + `orders:view:all_branches`) | Stream NDJSON item pesanan pernah lunas (39 kolom A–AM) untuk pembuatan `.xlsx` di Web Worker browser *(Fase 5A — dalam implementasi, belum diverifikasi)* |
 | GET | `/api/admin/orders/{id}` | admin-session (orders view) | Order detail incl. durable Jubelio operations + remote SO/invoice/payment ids + fulfillment block reason |
 | GET | `/api/admin/reviews/sales-operations` | admin-session (orders view) | Read-only Sales-Order review queue: manual-review SO/invoice/payment ops + paid-but-blocked orders |
 | POST | `/api/admin/orders/{id}/stock-review` | admin-session (orders edit) | Queue a manual-review stock operation for safe note reconciliation |
@@ -918,6 +919,22 @@ Admin branch POST/PUT requires verified `shippingProvinceId`, `shippingCityId`, 
 - **Body**: none
 - **Response**: 200 `{ success: true, data: [{ ...orders, customer: {id,name,email}, branch: {id,name,city}, itemCount, stockNeedsReview }], pagination: { page, limit, total, totalPages } }`; 500 `{ success: false, error: "Failed to fetch orders" }`
 - **Notes**: Branch scope comes from the Current Policy via `branchScopeFromAuthorization` — `scope.mode === "own"` pins `orders.branchId` to the server-trusted Home Branch regardless of any client-supplied `branchId`; all-branch scope filters by the `branchId` param when supplied. An own-branch grant without a Home Branch fails closed (403). N+1 item-count query per order.
+
+#### `GET` `/api/admin/orders/export`
+- **Status**: Fase 5A — **dalam implementasi (belum diverifikasi)**. Rincian kolom, aturan SUM, privasi, dan limit ada di [`docs/features/order-export.md`](features/order-export.md).
+- **Auth**: admin-session (`guard("order_exports", "view")` + `canExportOrders(ctx.policy)` — System Owner bypass, atau HQ/custom role dengan `order_exports:view:global` **dan** `orders:view:all_branches`; role sistem `admin` cabang ditolak).
+- **Purpose**: Mengalirkan (stream) baris item pesanan yang terbukti pernah lunas sesuai filter tab aktif `/admin/orders` untuk seluruh halaman hasil backend agar browser Web Worker membentuk file `.xlsx` lokal (sheet tunggal `Pesanan`, 39 kolom `A–AM`). Server tidak membentuk atau menyimpan buffer workbook.
+- **Params**: Paritas filter `GET /api/admin/orders` tanpa pagination (`page` dan `limit` diabaikan): `fulfillment` (`delivery` | `pickup` | kosong untuk Semua), `queue` (`actionable|monitoring|completed|all`, hanya `delivery`), `stage` (label tahap delivery, hanya `delivery`), `status` (hanya non-`delivery`), `issues` (`1|0|true|false`), `branchId`, `search`, `from`, `to` (berdasarkan `orders.createdAt`; batas `to` mempertahankan paritas daftar — eksklusif pada `delivery`, inklusif `+1 hari` pada umum/pickup), `pickupFrom`, `pickupTo` (hanya non-`delivery`). Parameter asing/duplikat/lintas-tab/tanggal tidak valid atau rentang terbalik ditolak `400 INVALID_FILTER`.
+- **Body**: none
+- **Response**:
+  - Header umum: `Cache-Control: private, no-store` (dan `x-request-id` dari `withRequestContext`); respons `200` menambahkan `Content-Type: application/x-ndjson; charset=utf-8` dan `X-Content-Type-Options: nosniff`.
+  - Sebelum stream dimulai (preflight satu baris): `204` kosong (tanpa data cocok), `400` (`INVALID_FILTER`), `401` (`UNAUTHENTICATED`), `403` (`NO_ACCESS` / `DENIED`), `422` (`CAPACITY_EXCEEDED`), `499` (dibatalkan sebelum stream), `500` (`INTERNAL`).
+  - `200` stream NDJSON v1 (satu objek JSON per baris):
+    1. `{"type":"meta","version":1,"generatedAt":"<ISO-8601>","totalItems?":<number>}`
+    2. `{"type":"row","seq":<1..N>,"row":[<39 nilai string|null>]}` (ID dan nominal uang dikirim sebagai string tanpa pembulatan; nominal order/grup sekali pada baris pertama terkait, pengulangan `null`)
+    3. `{"type":"end","items":<N>,"orders":<M>}` (hanya jika selesai normal)
+    4. `{"type":"error","code":"capacity"|"internal"}` (event terminal bila gagal setelah `200`, tanpa `end`)
+- **Notes**: `dynamic = "force-dynamic"`. Pembacaan menggunakan satu transaksi `REPEATABLE READ READ ONLY` dengan pull-driven backpressure (`ReadableStream` `highWaterMark: 0`, batch repository default 200 / maks 1000) dan melepas transaksi/koneksi saat selesai atau dibatalkan (`request.signal`). Batas baris satu sheet `MAX_EXPORT_ITEMS = 1_048_575` (tidak pernah memotong hasil diam-diam). Tidak pernah mengirim PII customer, kode pickup, token, payload provider, atau kode promo literal (hanya kode tersamar + `codeId`). Log server (`admin-orders-export`) hanya mencatat `userId`, `items`, `orders`, `durationMs`, dan `outcome`. Catatan DB: migrasi `0059_reflective_captain_midlands.sql` yang mengubah CHECK constraint `admin_role_grant` masih tertahan review karena drift.
 
 #### `GET` `/api/admin/orders/{id}`
 - **Auth**: admin-session (guard: orders `view`)

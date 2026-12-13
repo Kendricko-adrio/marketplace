@@ -44,7 +44,10 @@ import {
 } from "@/lib/admin-labels";
 import { cn } from "@/lib/utils";
 import type { OrderIssueSummary } from "@/features/orders/order-issue-projection";
+import { extractOrderExportFilters } from "@/features/orders/order-export-client";
+import { canExportOrders } from "@/lib/rbac/order-export-access";
 import { CheckoutAttemptsBanner } from "./checkout-attempts-banner";
+import { OrderExportButton } from "./order-export-button";
 
 type Row = {
   id: string;
@@ -82,7 +85,7 @@ function OrdersList() {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const query = useSearchParams();
-  const { policy, policyStatus, hasPermission } = useAuth();
+  const { policy, policyStatus, hasPermission, refreshPolicy } = useAuth();
   const tab = query.get("tab") ?? "delivery";
   const queue = query.get("queue") ?? "actionable";
   const issuesOnly = query.get("issues") === "1";
@@ -102,6 +105,7 @@ function OrdersList() {
   const [branches, setBranches] = useState<Array<{ id: string; name: string }>>(
     [],
   );
+  const [exportDeniedNotice, setExportDeniedNotice] = useState(false);
   const allScope =
     policy?.grants.some(
       (grant) =>
@@ -109,6 +113,16 @@ function OrdersList() {
         grant.action === "view" &&
         grant.scope === "all_branches",
     ) || policy?.role.key === "system_owner";
+  const canExport = policyStatus === "ready" && canExportOrders(policy);
+  const exportFilters = extractOrderExportFilters(
+    new URLSearchParams(query.toString()),
+  );
+  const exportDisabled =
+    loading ||
+    Boolean(error) ||
+    rows.length === 0 ||
+    isPending ||
+    searchInput.trim() !== urlSearch;
   const currentUrl = `/admin/orders${query.toString() ? `?${query}` : ""}`;
 
   useEffect(() => {
@@ -404,11 +418,35 @@ function OrdersList() {
         </p>
       )}
 
-      <p role="status" className="text-sm text-muted-foreground">
-        {loading
-          ? "Memuat pesanan…"
-          : `${pagination.total} hasil dari ${pagination.baseTotal} tanpa batas tanggal · 20 per halaman`}
-      </p>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <p role="status" className="text-sm text-muted-foreground">
+          {loading
+            ? "Memuat pesanan…"
+            : `${pagination.total} hasil dari ${pagination.baseTotal} tanpa batas tanggal · 20 per halaman`}
+        </p>
+        {canExport && (
+          <OrderExportButton
+            filters={exportFilters}
+            disabled={exportDisabled}
+            onAccessDenied={() => {
+              setExportDeniedNotice(true);
+              void refreshPolicy();
+            }}
+          />
+        )}
+      </div>
+
+      {!canExport && exportDeniedNotice && (
+        <p
+          role="alert"
+          className={cn(
+            "rounded-md border px-3 py-2 text-sm",
+            getStatusToneClassName("error"),
+          )}
+        >
+          Anda tidak memiliki izin export pesanan.
+        </p>
+      )}
 
       {error && (
         <AdminErrorBanner

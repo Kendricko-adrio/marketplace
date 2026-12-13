@@ -54,7 +54,8 @@ import {
   cellScopeOptions,
   grantsToMatrix,
   isCellSelectable,
-  matrixHasCoverageError,
+  isOrderExportEligibleRoleKey,
+  matrixCoverageErrors,
   matrixToGrants,
   RBAC_ACTION_LABELS,
   RBAC_MODULE_LABELS,
@@ -187,11 +188,20 @@ export function RoleEditorClient({ roleId }: { roleId: string }) {
   }, [loadRole]);
 
   const draftGrants = useMemo(() => matrixToGrants(matrix), [matrix]);
-  const coverageError = useMemo(
-    () => matrixHasCoverageError(matrix),
+  const coverageErrors = useMemo(
+    () => matrixCoverageErrors(matrix),
     [matrix]
   );
+  const coverageError = coverageErrors.length > 0;
+  const hasStandardCoverageError = coverageErrors.includes("view");
+  const hasOrderExportCoverageError = coverageErrors.includes(
+    "order_exports_requires_orders_view_all"
+  );
   const isOwner = role?.key === SYSTEM_OWNER_KEY;
+  const orderExportEligible = isOrderExportEligibleRoleKey(role?.key);
+  const orderExportRoleError =
+    !orderExportEligible &&
+    draftGrants.some((grant) => grant.module === "order_exports");
   const immutable = isOwner;
 
   const setCell = (module: ModuleKey, action: ActionKey, scope: GrantScope | false) => {
@@ -460,13 +470,23 @@ export function RoleEditorClient({ roleId }: { roleId: string }) {
       <GrantMatrixCard
         matrix={matrix}
         disabled={isOwner}
+        orderExportEligible={orderExportEligible}
         onCellChange={setCell}
       />
 
       {coverageError && (
         <p className="text-sm text-destructive" data-testid="coverage-error">
-          Kesalahan cakupan: setiap izin Ubah/Hapus memerlukan izin Lihat pada
-          modul yang sama (dengan cakupan yang mencakup).
+          {hasStandardCoverageError && hasOrderExportCoverageError
+            ? "Kesalahan cakupan: izin Ubah/Hapus memerlukan izin Lihat yang mencakup pada modul sama, dan Export Excel Pesanan memerlukan izin Lihat Pesanan (Semua cabang)."
+            : hasOrderExportCoverageError
+              ? "Kesalahan cakupan: izin Export Excel Pesanan memerlukan izin Lihat Pesanan untuk Semua cabang."
+              : "Kesalahan cakupan: setiap izin Ubah/Hapus memerlukan izin Lihat pada modul yang sama (dengan cakupan yang mencakup)."}
+        </p>
+      )}
+
+      {orderExportRoleError && (
+        <p className="text-sm text-destructive" data-testid="order-export-role-error">
+          Izin Export Excel Pesanan tidak tersedia untuk role sistem Admin cabang.
         </p>
       )}
 
@@ -475,11 +495,13 @@ export function RoleEditorClient({ roleId }: { roleId: string }) {
           cancelHref="/admin/roles"
           cancelDisabled={saving}
           disabledReason={
-            coverageError
-              ? "Perbaiki kesalahan cakupan izin terlebih dahulu."
-              : name.trim().length === 0
-                ? "Nama role wajib diisi."
-                : null
+            orderExportRoleError
+              ? "Hapus izin Export Excel Pesanan untuk role sistem Admin cabang."
+              : coverageError
+                ? "Perbaiki kesalahan cakupan izin terlebih dahulu."
+                : name.trim().length === 0
+                  ? "Nama role wajib diisi."
+                  : null
           }
         >
           {!isNew && (
@@ -491,7 +513,12 @@ export function RoleEditorClient({ roleId }: { roleId: string }) {
           )}
           <Button
             onClick={requestSave}
-            disabled={saving || coverageError || name.trim().length === 0}
+            disabled={
+              saving ||
+              coverageError ||
+              orderExportRoleError ||
+              name.trim().length === 0
+            }
             data-testid="role-save"
           >
             {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
@@ -504,7 +531,7 @@ export function RoleEditorClient({ roleId }: { roleId: string }) {
         <div className="flex items-center gap-3">
           <Button
             onClick={restoreRole}
-            disabled={saving || coverageError}
+            disabled={saving || coverageError || orderExportRoleError}
             data-testid="role-restore"
           >
             {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
@@ -629,10 +656,12 @@ function grantLabel(grant: Grant): string {
 function GrantMatrixCard({
   matrix,
   disabled,
+  orderExportEligible,
   onCellChange,
 }: {
   matrix: GrantMatrix;
   disabled: boolean;
+  orderExportEligible: boolean;
   onCellChange: (
     module: ModuleKey,
     action: ActionKey,
@@ -661,54 +690,66 @@ function GrantMatrixCard({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {ALL_MODULES.map((module) => (
-              <TableRow key={module}>
-                <TableCell className="font-medium">
-                  {RBAC_MODULE_LABELS[module]}
-                </TableCell>
-                {ACTIONS.map((action) => {
-                  const options = cellScopeOptions(module, action);
-                  const cell = matrix[module]?.[action];
-                  if (options.length === 0) {
+            {ALL_MODULES.map((module) => {
+              const isOrderExport = module === "order_exports";
+              const rowDisabled =
+                disabled || (isOrderExport && !orderExportEligible);
+              return (
+                <TableRow key={module} data-testid={`grant-row-${module}`}>
+                  <TableCell className="font-medium">
+                    <div>{RBAC_MODULE_LABELS[module]}</div>
+                    {isOrderExport && (
+                      <p className="text-xs font-normal text-muted-foreground">
+                        {orderExportEligible
+                          ? "Perlu Lihat Pesanan (Semua cabang)"
+                          : "Tidak tersedia untuk role sistem Admin cabang."}
+                      </p>
+                    )}
+                  </TableCell>
+                  {ACTIONS.map((action) => {
+                    const options = cellScopeOptions(module, action);
+                    const cell = matrix[module]?.[action];
+                    if (options.length === 0) {
+                      return (
+                        <TableCell
+                          key={action}
+                          className="text-center text-xs text-muted-foreground"
+                        >
+                          —
+                        </TableCell>
+                      );
+                    }
                     return (
-                      <TableCell
-                        key={action}
-                        className="text-center text-xs text-muted-foreground"
-                      >
-                        —
+                      <TableCell key={action} className="text-center">
+                        <Select
+                          value={cell ? cell : "none"}
+                          onValueChange={(value) =>
+                            onCellChange(
+                              module,
+                              action,
+                              value === "none" ? false : (value as GrantScope)
+                            )
+                          }
+                          disabled={rowDisabled}
+                        >
+                          <SelectTrigger className="mx-auto h-8 w-36 text-xs">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="none">Tidak diizinkan</SelectItem>
+                            {options.map((scope) => (
+                              <SelectItem key={scope} value={scope}>
+                                {RBAC_SCOPE_LABELS[scope]}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
                       </TableCell>
                     );
-                  }
-                  return (
-                    <TableCell key={action} className="text-center">
-                      <Select
-                        value={cell ? cell : "none"}
-                        onValueChange={(value) =>
-                          onCellChange(
-                            module,
-                            action,
-                            value === "none" ? false : (value as GrantScope)
-                          )
-                        }
-                        disabled={disabled}
-                      >
-                        <SelectTrigger className="mx-auto h-8 w-36 text-xs">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="none">Tidak diizinkan</SelectItem>
-                          {options.map((scope) => (
-                            <SelectItem key={scope} value={scope}>
-                              {RBAC_SCOPE_LABELS[scope]}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </TableCell>
-                  );
-                })}
-              </TableRow>
-            ))}
+                  })}
+                </TableRow>
+              );
+            })}
           </TableBody>
         </Table>
       </CardContent>

@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { AUTH } from "../config";
+import { STANDARD_E2E_ORIGINS } from "../support/standard-origins";
 import { Pool } from "pg";
 import { randomUUID } from "crypto";
 import dotenv from "dotenv";
@@ -34,7 +35,7 @@ test.describe("admin analytics", () => {
     // part of the seeded Admin grant set → 403.
     const context = await browser.newContext({
       storageState: AUTH.admin,
-      baseURL: "http://localhost:3001",
+      baseURL: STANDARD_E2E_ORIGINS.admin,
     });
     const page = await context.newPage();
     const res = await page.request.get("/api/admin/analytics");
@@ -125,7 +126,7 @@ test.describe("admin analytics", () => {
   }) => {
     const context = await browser.newContext({
       storageState: AUTH.admin,
-      baseURL: "http://localhost:3001",
+      baseURL: STANDARD_E2E_ORIGINS.admin,
     });
     const page = await context.newPage();
     await page.goto("/admin/analytics");

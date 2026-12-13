@@ -132,6 +132,14 @@ export function planRevision(input: RevisionInput): RevisionPlan {
     return { ok: false, code: "INVALID_GRANTS" };
   }
 
+  // System branch Admin role is ineligible for cross-branch order export.
+  if (
+    role.key === "admin" &&
+    draft.grants.some((grant) => grant.module === "order_exports")
+  ) {
+    return { ok: false, code: "INVALID_GRANTS" };
+  }
+
   // Authorization ceiling on the PROPOSED grants: a non-Owner cannot
   // delegate authority (any action or scope) broader than their own.
   if (

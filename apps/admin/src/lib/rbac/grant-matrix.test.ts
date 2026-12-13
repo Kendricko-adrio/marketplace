@@ -4,6 +4,8 @@ import {
   matrixToGrants,
   cellScopeOptions,
   isCellSelectable,
+  isOrderExportEligibleRoleKey,
+  matrixCoverageErrors,
   matrixGrantCount,
   matrixHasCoverageError,
   RBAC_MODULE_LABELS,
@@ -81,6 +83,43 @@ describe("grant matrix", () => {
     ]);
     expect(matrixHasCoverageError(good)).toBe(false);
   });
+
+  it("exposes order_exports as global view-only and requires orders:view:all_branches", () => {
+    expect(cellScopeOptions("order_exports", "view")).toEqual(["global"]);
+    expect(isCellSelectable("order_exports", "view")).toBe(true);
+    expect(isCellSelectable("order_exports", "edit")).toBe(false);
+    expect(isCellSelectable("order_exports", "delete")).toBe(false);
+
+    const exportOnly = grantsToMatrix([grant("order_exports", "view", "global")]);
+    expect(matrixHasCoverageError(exportOnly)).toBe(true);
+    expect(matrixCoverageErrors(exportOnly)).toContain(
+      "order_exports_requires_orders_view_all"
+    );
+
+    const exportWithOwnOrders = grantsToMatrix([
+      grant("orders", "view", "own_branch"),
+      grant("order_exports", "view", "global"),
+    ]);
+    expect(matrixHasCoverageError(exportWithOwnOrders)).toBe(true);
+    expect(matrixCoverageErrors(exportWithOwnOrders)).toContain(
+      "order_exports_requires_orders_view_all"
+    );
+
+    const exportWithAllOrders = grantsToMatrix([
+      grant("orders", "view", "all_branches"),
+      grant("order_exports", "view", "global"),
+    ]);
+    expect(matrixHasCoverageError(exportWithAllOrders)).toBe(false);
+    expect(matrixCoverageErrors(exportWithAllOrders)).toEqual([]);
+  });
+
+  it("marks only the system admin role key as ineligible for order_exports", () => {
+    expect(isOrderExportEligibleRoleKey("admin")).toBe(false);
+    expect(isOrderExportEligibleRoleKey("hq")).toBe(true);
+    expect(isOrderExportEligibleRoleKey("system_owner")).toBe(true);
+    expect(isOrderExportEligibleRoleKey(null)).toBe(true);
+    expect(isOrderExportEligibleRoleKey(undefined)).toBe(true);
+  });
 });
 
 // =========================================================
@@ -101,9 +140,14 @@ describe("RBAC_MODULE_LABELS", () => {
       "users",
       "roles",
       "footer",
+      "discounts",
+      "discount_capacity",
+      "prices",
+      "order_exports",
     ];
     for (const moduleKey of modules) {
       expect(RBAC_MODULE_LABELS[moduleKey]).toBeTruthy();
     }
+    expect(RBAC_MODULE_LABELS.order_exports).toBe("Export Excel Pesanan");
   });
 });

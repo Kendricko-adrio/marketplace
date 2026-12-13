@@ -3,7 +3,7 @@
 Server HTTP tiruan ini dipindahkan dari app workspace agar regression test tetap
 offline. Bukan service development/deployment dan bukan bukti perilaku API sandbox.
 Kedua konfigurasi Playwright menjalankannya sebagai proses lokal: suite mock pada
-port 3112 dan suite standar pada port 3002 (termasuk boundary Midtrans).
+port 3112 dan suite standar pada port 3202 (termasuk boundary Midtrans).
 
 - Entry point dari root: `node --import tsx e2e/fixtures/jubelio/server.ts`.
 - Unit test: `npm run verify:unit:slice -- e2e/fixtures/jubelio/server.test.ts`.

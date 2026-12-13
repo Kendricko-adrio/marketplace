@@ -2,6 +2,7 @@ import { test, expect } from "@playwright/test";
 import { Pool } from "pg";
 import dotenv from "dotenv";
 import crypto from "node:crypto";
+import { STANDARD_E2E_ORIGINS } from "../support/standard-origins";
 
 dotenv.config({ path: ".env" });
 const createdOrderIds: string[] = [];
@@ -310,7 +311,7 @@ test.describe("storefront cart & checkout", () => {
 
   test.beforeEach(async ({ page }) => {
     const mockReset = await page.request.post(
-      "http://127.0.0.1:3002/__control/reset"
+      `${STANDARD_E2E_ORIGINS.fixture}/__control/reset`
     );
     expect(mockReset.ok()).toBe(true);
     // Deterministic start: empty the cart (leftover items from other runs
@@ -510,7 +511,7 @@ test.describe("storefront cart & checkout", () => {
     // Configure the authoritative Midtrans GET status on the local mock
     // before delivering the webhook.
     const configured = await page.request.put(
-      "http://127.0.0.1:3002/__control/midtrans-status",
+      `${STANDARD_E2E_ORIGINS.fixture}/__control/midtrans-status`,
       {
         data: {
           orderId,
@@ -621,7 +622,7 @@ test.describe("storefront cart & checkout", () => {
 
     // Mock the authoritative GET status: paid via GoPay.
     const configured = await page.request.put(
-      "http://127.0.0.1:3002/__control/midtrans-status",
+      `${STANDARD_E2E_ORIGINS.fixture}/__control/midtrans-status`,
       {
         data: {
           orderId,
@@ -703,7 +704,7 @@ test.describe("storefront cart & checkout", () => {
     const grossAmount = order.rows[0].total as string;
 
     // Card denied via credit card attempt.
-    await page.request.put("http://127.0.0.1:3002/__control/midtrans-status", {
+    await page.request.put(`${STANDARD_E2E_ORIGINS.fixture}/__control/midtrans-status`, {
       data: {
         orderId,
         transactionStatus: "deny",
@@ -728,7 +729,7 @@ test.describe("storefront cart & checkout", () => {
     });
 
     // The customer retries with GoPay and succeeds.
-    await page.request.put("http://127.0.0.1:3002/__control/midtrans-status", {
+    await page.request.put(`${STANDARD_E2E_ORIGINS.fixture}/__control/midtrans-status`, {
       data: {
         orderId,
         transactionStatus: "settlement",

@@ -34,6 +34,7 @@ export const GLOBAL_MODULES = [
   "discounts",
   "discount_capacity",
   "prices",
+  "order_exports",
 ] as const;
 
 export type BranchModule = (typeof BRANCH_MODULES)[number];
@@ -141,6 +142,12 @@ export const CATALOG: {
   prices: {
     view: [],
     edit: [],
+  },
+  // HQ Excel order export (Fase 5A): global view-only capability. Must be
+  // paired with orders:view:all_branches (enforced by checkGrantCoverage /
+  // classifyGrantSet) and granted manually by System Owner per eligible role.
+  order_exports: {
+    view: [],
   },
 };
 
@@ -285,6 +292,12 @@ export function checkGrantCoverage(grants: readonly Grant[]): string[] {
         errors.push("view");
       }
     }
+    if (
+      grant.module === "order_exports" &&
+      !has("orders", "view", "all_branches")
+    ) {
+      errors.push("order_exports_requires_orders_view_all");
+    }
   }
   return errors;
 }
@@ -323,13 +336,22 @@ export function classifyGrantSet(grants: readonly Grant[]): {
     seen.add(tuple);
     valid.push(grant);
   }
-  // Coverage against the valid remainder; the mutating grant itself is the
-  // one invalidated when its covering view is missing.
+  // Coverage against the valid remainder; the mutating grant itself (or an
+  // order_exports grant without orders:view:all_branches) is invalidated when
+  // its covering view is missing.
+  const hasOrdersViewAll = valid.some(
+    (gr) =>
+      gr.module === "orders" &&
+      gr.action === "view" &&
+      gr.scope === "all_branches"
+  );
   for (const grant of valid) {
     if (
       (grant.action === "edit" || grant.action === "delete") &&
       !hasCoveringViewInSet(grant, valid)
     ) {
+      invalid.push(grant);
+    } else if (grant.module === "order_exports" && !hasOrdersViewAll) {
       invalid.push(grant);
     }
   }

@@ -2,6 +2,7 @@ import { test, expect } from "@playwright/test";
 import { Pool } from "pg";
 import dotenv from "dotenv";
 import crypto from "node:crypto";
+import { STANDARD_E2E_ORIGINS } from "../support/standard-origins";
 
 // Admin CMS — homepage sections, static pages, and footer: admin editor +
 // storefront rendering. All three modules are HQ-only, so this spec logs in
@@ -51,7 +52,7 @@ test.describe("admin CMS", () => {
 
   test.beforeEach(async ({ page }) => {
     // HQ login (the saved session is a branch admin without CMS access).
-    await page.goto("http://localhost:3001/login");
+    await page.goto(`${STANDARD_E2E_ORIGINS.admin}/login`);
     await page.getByLabel("Email atau Username").fill("hqmanager");
     await page.getByLabel("Password").fill("hq123");
     await page.getByRole("button", { name: "Masuk", exact: true }).click();
@@ -115,7 +116,7 @@ test.describe("admin CMS", () => {
     await expect(page.getByRole("cell", { name: PAGE_TITLE })).toBeVisible();
 
     // Storefront renders the markdown.
-    await page.goto(`http://localhost:3000/pages/${PAGE_SLUG}`);
+    await page.goto(`${STANDARD_E2E_ORIGINS.store}/pages/${PAGE_SLUG}`);
     await expect(
       page.getByRole("heading", { name: PAGE_TITLE })
     ).toBeVisible();
@@ -123,7 +124,7 @@ test.describe("admin CMS", () => {
     await expect(page.getByText("E2E markdown content.")).toBeVisible();
 
     // Cleanup: delete the page (kebab menu → Hapus → confirm dialog).
-    await page.goto("http://localhost:3001/admin/pages");
+    await page.goto(`${STANDARD_E2E_ORIGINS.admin}/admin/pages`);
     const row = page.locator("tr", { hasText: PAGE_TITLE });
     await row.getByRole("button", { name: "Buka menu aksi" }).click();
     await page.getByRole("menuitem", { name: "Hapus" }).click();
@@ -152,7 +153,7 @@ test.describe("admin CMS", () => {
     await expect(page.getByText("Konfigurasi footer tersimpan")).toBeVisible();
 
     // Storefront footer reflects the change (force-dynamic fetch).
-    await page.goto("http://localhost:3000/products");
+    await page.goto(`${STANDARD_E2E_ORIGINS.store}/products`);
     await expect(page.locator("footer").getByText(newBrand)).toBeVisible();
   });
 
@@ -160,7 +161,7 @@ test.describe("admin CMS", () => {
     const hydrated = page.waitForResponse((r) =>
       r.url().includes("/api/admin/linkable-destinations")
     );
-    await page.goto("http://localhost:3001/admin/footer");
+    await page.goto(`${STANDARD_E2E_ORIGINS.admin}/admin/footer`);
     await hydrated;
 
     const whatsappRow = page.locator("div.rounded-md.border", { hasText: "WhatsApp" });
@@ -170,18 +171,18 @@ test.describe("admin CMS", () => {
     await page.getByRole("button", { name: "Simpan" }).click();
     await expect(page.getByText("Konfigurasi footer tersimpan")).toBeVisible();
 
-    await page.goto("http://localhost:3000/products");
+    await page.goto(`${STANDARD_E2E_ORIGINS.store}/products`);
     const floating = page.getByRole("link", { name: "Hubungi ADF Sports melalui WhatsApp" });
     await expect(floating).toHaveAttribute("href", "https://wa.me/628111111111");
 
-    await page.goto("http://localhost:3001/admin/footer");
+    await page.goto(`${STANDARD_E2E_ORIGINS.admin}/admin/footer`);
     const disabledRow = page.locator("div.rounded-md.border", { hasText: "WhatsApp" });
     const disabledToggle = disabledRow.getByRole("switch", { name: "Aktifkan WhatsApp" });
     if ((await disabledToggle.getAttribute("data-state")) === "checked") await disabledToggle.click();
     await page.getByRole("button", { name: "Simpan" }).click();
     await expect(page.getByText("Konfigurasi footer tersimpan")).toBeVisible();
 
-    await page.goto("http://localhost:3000/products");
+    await page.goto(`${STANDARD_E2E_ORIGINS.store}/products`);
     await expect(page.getByRole("link", { name: "Hubungi ADF Sports melalui WhatsApp" })).toHaveCount(0);
     await expect(page.locator("footer").getByRole("link", { name: "WhatsApp" })).toHaveCount(0);
   });

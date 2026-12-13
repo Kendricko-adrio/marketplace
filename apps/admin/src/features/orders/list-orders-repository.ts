@@ -11,6 +11,7 @@ import {
   lte,
   or,
   sql,
+  type SQL,
 } from "drizzle-orm";
 import {
   branches,
@@ -76,15 +77,19 @@ export interface ListOrdersResult {
   };
 }
 
+export type OrderListPredicateInput = Omit<ListOrdersInput, "page" | "limit">;
+
 /**
- * Query berpaginasi untuk daftar pesanan admin (pickup & all) dengan
- * branch scope di dekat data, search backend, dan filter berbasis bukti `issuesOnly`.
+ * Ekstraksi predikat SQL bersama untuk daftar pesanan (pickup & all) dan
+ * export Excel agar paritas filter tetap terjaga tanpa query berulang.
  */
-export async function listOrders(
-  input: ListOrdersInput
-): Promise<ListOrdersResult> {
-  const conditions = [];
-  const dateConditions = [];
+export function buildOrderListPredicates(input: OrderListPredicateInput): {
+  conditions: SQL[];
+  dateConditions: SQL[];
+  whereClause: SQL | undefined;
+} {
+  const conditions: SQL[] = [];
+  const dateConditions: SQL[] = [];
 
   if (input.fulfillment === "pickup") {
     conditions.push(eq(orders.fulfillmentMethod, "pickup"));
@@ -119,13 +124,12 @@ export async function listOrders(
   }
 
   if (input.search) {
-    conditions.push(
-      or(
-        ilike(orders.id, `%${input.search}%`),
-        ilike(clients.name, `%${input.search}%`),
-        ilike(orders.contactPhone, `%${input.search}%`)
-      )
+    const searchCond = or(
+      ilike(orders.id, `%${input.search}%`),
+      ilike(clients.name, `%${input.search}%`),
+      ilike(orders.contactPhone, `%${input.search}%`)
     );
+    if (searchCond) conditions.push(searchCond);
   }
 
   if (input.issuesOnly) {
@@ -151,22 +155,33 @@ export async function listOrders(
           )
         )
     );
-    conditions.push(
-      or(
-        salesManualReviewExists,
-        stockManualReviewExists,
-        isNotNull(orders.fulfillmentBlockedReason),
-        isNotNull(orders.deliveryFailureCode),
-        eq(orders.paymentStatus, "failed"),
-        isNotNull(orders.paymentFailureReason)
-      )
+    const issueCond = or(
+      salesManualReviewExists,
+      stockManualReviewExists,
+      isNotNull(orders.fulfillmentBlockedReason),
+      isNotNull(orders.deliveryFailureCode),
+      eq(orders.paymentStatus, "failed"),
+      isNotNull(orders.paymentFailureReason)
     );
+    if (issueCond) conditions.push(issueCond);
   }
 
   const whereClause =
     conditions.length + dateConditions.length > 0
       ? and(...conditions, ...dateConditions)
       : undefined;
+
+  return { conditions, dateConditions, whereClause };
+}
+
+/**
+ * Query berpaginasi untuk daftar pesanan admin (pickup & all) dengan
+ * branch scope di dekat data, search backend, dan filter berbasis bukti `issuesOnly`.
+ */
+export async function listOrders(
+  input: ListOrdersInput
+): Promise<ListOrdersResult> {
+  const { conditions, whereClause } = buildOrderListPredicates(input);
 
   const countResult = await db
     .select({ count: sql<number>`count(*)` })

@@ -68,6 +68,9 @@ export const HQ_SEED_GRANTS: SeedGrant[] = [
   // price-writing authority.
   { module: "prices", action: "view", scope: "global" },
   { module: "prices", action: "edit", scope: "global" },
+  // Intentionally omitted: `order_exports` (Export Excel Pesanan) is never
+  // granted automatically by seed or migration — System Owner enables it
+  // manually per eligible HQ or custom role with orders:view:all_branches.
 ];
 
 export const ADMIN_SEED_GRANTS: SeedGrant[] = [

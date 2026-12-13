@@ -97,3 +97,4 @@ ADRs dan referensi arsitektur permanen tetap berada di `docs/`.
 | Client address book, branch shipping origin and parcel master | [`docs/features/client-addresses.md`](features/client-addresses.md) |
 | Warna status semantik store & admin (token, resolver domain, `StatusBadge`, aggregate import/bulk) | [`docs/features/status-colors.md`](features/status-colors.md) |
 | Ketersediaan size di kartu katalog & pemilihan cabang otomatis di detail produk | [`docs/features/ketersediaan-size-dan-cabang.md`](features/ketersediaan-size-dan-cabang.md) |
+| Export Excel pesanan HQ (Fase 5A — streaming NDJSON, 39 kolom, Web Worker `.xlsx`, RBAC `order_exports:view`; dalam implementasi, belum diverifikasi) | [`docs/features/order-export.md`](features/order-export.md) |

@@ -63,6 +63,7 @@ const DENY_USER_PASSWORD = `E2e-Roles-Ui-${RUN}-Pass!`;
 let pool: Pool;
 let hqRoleId = "";
 let ownerRoleId = "";
+let adminRoleId = "";
 
 // Fixture Role ids (deleted in afterAll in FK order).
 let listRoleId = "";
@@ -178,6 +179,7 @@ test.beforeAll(async ({ browser }) => {
   const byKey = new Map(roles.rows.map((r) => [r.key, r.id]));
   hqRoleId = byKey.get("hq")!;
   ownerRoleId = byKey.get("system_owner")!;
+  adminRoleId = byKey.get("admin")!;
 
   const branch = await pool.query<{ id: string }>(
     `SELECT id FROM branch ORDER BY city LIMIT 1`
@@ -450,6 +452,58 @@ test("new Role starts deny-all, unsupported actions/scopes cannot be selected, a
   expect(role.name).toBe(name);
   expect(role.description).toBe("E2E deny-all draft");
   expect(role.grants).toEqual([]);
+});
+
+test("order_exports editor enforces global view-only, requires orders:view:all_branches, and disables the grant on system Admin", async () => {
+  await hqPage.goto("/admin/roles/new");
+  await expect(
+    hqPage.getByRole("heading", { name: "Role Baru" })
+  ).toBeVisible();
+  await hqPage.getByLabel("Nama Role").fill(`${PREFIX} Export Check ${RUN}`);
+
+  // Global view-only module: 1 combobox (Lihat) and 2 inert cells (Ubah/Hapus).
+  const exportRow = hqPage.getByTestId("grant-row-order_exports");
+  await expect(exportRow).toContainText("Export Excel Pesanan");
+  await expect(exportRow.getByRole("combobox")).toHaveCount(1);
+  await expect(exportRow.getByText("—", { exact: true })).toHaveCount(2);
+
+  await exportRow.getByRole("combobox").nth(0).click();
+  await expect(
+    hqPage.getByRole("option", { name: "Cabang sendiri" })
+  ).toHaveCount(0);
+  await expect(
+    hqPage.getByRole("option", { name: "Semua cabang" })
+  ).toHaveCount(0);
+  await hqPage.getByRole("option", { name: "Global" }).click();
+
+  // Selecting order_exports without orders:view:all_branches triggers coverage error and disables save.
+  await expect(hqPage.getByTestId("coverage-error")).toBeVisible();
+  await expect(hqPage.getByTestId("coverage-error")).toContainText(
+    "Export Excel Pesanan"
+  );
+  await expect(hqPage.getByTestId("role-save")).toBeDisabled();
+
+  // Own-branch orders view is still insufficient.
+  const ordersRow = hqPage.getByTestId("grant-row-orders");
+  await ordersRow.getByRole("combobox").nth(0).click();
+  await hqPage.getByRole("option", { name: "Cabang sendiri" }).click();
+  await expect(hqPage.getByTestId("coverage-error")).toBeVisible();
+  await expect(hqPage.getByTestId("role-save")).toBeDisabled();
+
+  // All-branches orders view satisfies coverage and re-enables save.
+  await ordersRow.getByRole("combobox").nth(0).click();
+  await hqPage.getByRole("option", { name: "Semua cabang" }).click();
+  await expect(hqPage.getByTestId("coverage-error")).toHaveCount(0);
+  await expect(hqPage.getByTestId("role-save")).toBeEnabled();
+
+  // System Admin role cannot be granted Export Excel Pesanan in the editor.
+  await hqPage.goto(`/admin/roles/${adminRoleId}`);
+  await expect(hqPage.getByRole("heading", { name: "Admin" })).toBeVisible();
+  const adminExportRow = hqPage.getByTestId("grant-row-order_exports");
+  await expect(adminExportRow).toContainText(
+    "Tidak tersedia untuk role sistem Admin cabang."
+  );
+  await expect(adminExportRow.getByRole("combobox").nth(0)).toBeDisabled();
 });
 
 // =========================================================

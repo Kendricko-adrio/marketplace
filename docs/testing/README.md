@@ -11,6 +11,41 @@ Unit and E2E test infrastructure for the marketplace monorepo.
 
 Run everything from the repo root.
 
+## Isolasi port E2E standar
+
+Suite Playwright standar (`playwright.config.ts`) berjalan pada port terisolasi
+agar tidak mengganggu atau memakai ulang server dev lokal maupun suite mock:
+
+| Mode | Store | Admin | Fixture | `distDir` | `reuseExistingServer` |
+|---|---|---|---|---|---|
+| Dev lokal (`npm run dev:*`) | `3000` | `3001` | — | `.next` | — |
+| Suite mock (`playwright.mock.config.ts`) | `3110` | `3111` | `3112` | `.next/mock` | `false` |
+| Suite standar (`playwright.config.ts`) | `3200` | `3201` | `3202` | `.next/standard` | `false` |
+
+- Satu sumber port dan origin suite standar berada di
+  [`e2e/support/standard-origins.ts`](../../e2e/support/standard-origins.ts).
+  Spec standar (`e2e/auth.setup.ts`, `e2e/admin/*`, `e2e/store/checkout.spec.ts`)
+  mengimpor konstanta tersebut, bukan hardcode `localhost:3000`/`3001` atau
+  `127.0.0.1:3002`.
+- `playwright.config.ts` menjalankan `node ../../node_modules/next/dist/bin/next dev --port <port>`
+  langsung dari `cwd: "apps/store"` dan `cwd: "apps/admin"` (karena script
+  `dev` admin mengunci `-p 3001`), dengan `reuseExistingServer: false` untuk
+  seluruh server serta `E2E_STANDARD_ISOLATED=true`, `BETTER_AUTH_URL`,
+  `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_STORE_URL`, `STORE_INTERNAL_URL`, dan
+  `MIDTRANS_MOCK_API_BASE_URL` yang diarahkan ke origin terisolasi.
+- Pada `apps/store/next.config.ts` dan `apps/admin/next.config.ts`, flag
+  `E2E_STANDARD_ISOLATED=true` mencegah `.env.local` menimpa URL yang dipasok
+  Playwright dan memilih `distDir: ".next/standard"`. Flag standar diprioritaskan
+  walau `E2E_PROVIDER_MOCKS=true` sedang terpasang di shell, tanpa mengubah
+  perilaku provider, `.env`, konfigurasi deployment, atau port dev.
+- Script `npm run test:e2e*` menjalankan `npm run build:logging` lebih dulu agar
+  `@marketplace/logging` selalu ter-build sebelum server Next dijalankan.
+- Unit regression config/port/distDir: `npm run test:playwright-artifacts`.
+- Context7 checkpoint: `/microsoft/playwright` (`webServer` array `command`,
+  `cwd`, `env`, `reuseExistingServer: false`, dan `use.baseURL` eksplisit per
+  project) serta `/vercel/next.js` (`next dev -p/--port` dan `distDir` relatif
+  khusus).
+
 ## Lokasi output Playwright
 
 Seluruh report dan dump browser sementara berada di `playwright/` pada root
@@ -696,9 +731,10 @@ Batas bukti (jangan dikutip tanpa bagian ini):
   - PostgreSQL up (`docker compose up -d`) with schema + seed applied:
     `npm run db:push && npm run db:seed`.
   - Playwright browsers installed (once): `npm run test:e2e:install`.
-  - The Jubelio mock and dev servers are started automatically by Playwright's `webServer`
-    (and **reused** if you already have `npm run dev:store` / `dev:admin`
-    running).
+  - Fixture Jubelio/Midtrans dan server store/admin dijalankan otomatis oleh
+    `webServer` Playwright pada port terisolasi (`3200`/`3201`/`3202`) dengan
+    `reuseExistingServer: false`, sehingga tidak memakai ulang atau mengganggu
+    `npm run dev:store` (`3000`) maupun `npm run dev:admin` (`3001`).
 
 ## Scripts
 
@@ -786,7 +822,9 @@ e2e/fixtures/jubelio/     # fixture API provider khusus automated test, bukan ap
 e2e/
   config.ts               # auth-state paths + TEST_USERS (env-overridable)
   auth.setup.ts           # logs in once per app, saves storageState
-  store/                  # storefront specs (baseURL http://localhost:3000)
+  support/
+    standard-origins.ts   # satu sumber port & origin suite standar (3200/3201/3202)
+  store/                  # storefront specs (baseURL http://localhost:3200)
     login.spec.ts         # login flow (valid / invalid / redirect)
     account.spec.ts       # authenticated smoke (reuses saved session)
     products.spec.ts      # infinite scroll, sidebar filters, pricing, grey-out
@@ -795,7 +833,7 @@ e2e/
     sales-recovery.spec.ts# secret-protected cron queues stale SO dispatch for manual review (no provider write)
     onboarding.spec.ts   # fresh user → /onboarding → cookie (isolated user via pg)
     static-pages.spec.ts  # CMS pages + footer rendering
-  admin/                  # admin specs (baseURL http://localhost:3001)
+  admin/                  # admin specs (baseURL http://localhost:3201)
     login.spec.ts         # login flow (valid / invalid / redirect)
     dashboard.spec.ts     # authenticated smoke (reuses saved session)
     products.spec.ts      # list/search/detail, sync + upload APIs
@@ -821,7 +859,8 @@ packages/db/vitest.config.ts
   terisolasi terpenuhi atau seam E2E loopback-only di atas aktif. Runtime normal
   tidak otomatis memakai mock; memiliki sandbox juga tidak berarti semua
   pengaman write boleh dilewati.
-- Mock controls: `POST http://127.0.0.1:3002/__control/reset`, then
+- Mock controls: `POST http://127.0.0.1:3202/__control/reset` (suite standar;
+  port `3112` pada suite mock), then
   `PUT /__control/scenario` with one of `success`, `insufficient-stock`,
   `server-error`, `rate-limit-once`, `unauthorized-once`,
   `timeout-before-apply`, `timeout-after-apply`, or `malformed-success` for
@@ -979,7 +1018,8 @@ Playwright's best practice is **"login once, reuse everywhere"**:
 ## CI
 
 `playwright.config.ts` is CI-aware: `forbidOnly`, `retries: 2`, single worker,
-and `reuseExistingServer: false` (servers are freshly started). The same
+dan `reuseExistingServer: false` (berlaku baik lokal maupun CI agar server
+terisolasi pada port `3200`/`3201`/`3202` selalu dijalankan baru). The same
 `webServer` entries run the apps; ensure the DB is seeded in the CI job first.
 
 ## Troubleshooting

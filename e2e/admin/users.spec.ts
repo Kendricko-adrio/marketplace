@@ -3,6 +3,7 @@ import { Pool } from "pg";
 import bcrypt from "bcryptjs";
 import crypto from "node:crypto";
 import dotenv from "dotenv";
+import { STANDARD_E2E_ORIGINS } from "../support/standard-origins";
 
 dotenv.config({ path: ".env" });
 
@@ -62,7 +63,7 @@ test("HQ can generate a password and the target is forced to reset it", async ({
   const generatedPassword = await credentials.locator("input").nth(3).inputValue();
   expect(generatedPassword.length).toBeGreaterThanOrEqual(8);
 
-  const context = await browser.newContext({ baseURL: "http://localhost:3001" });
+  const context = await browser.newContext({ baseURL: STANDARD_E2E_ORIGINS.admin });
   const targetPage = await context.newPage();
   await targetPage.goto("/login");
   await targetPage.getByLabel("Email atau Username").fill(targetUsername);

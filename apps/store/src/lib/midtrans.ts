@@ -148,9 +148,34 @@ export function buildSnapTransactionParameter(
   };
 }
 
+const DEFAULT_MOCK_PAYMENT_ORIGIN = "http://localhost:3000";
+
+function resolveMockPaymentOrigin(rawUrl?: string): string {
+  if (!rawUrl) return DEFAULT_MOCK_PAYMENT_ORIGIN;
+  try {
+    const url = new URL(rawUrl);
+    if (
+      url.protocol === "http:" &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) &&
+      !url.username &&
+      !url.password
+    ) {
+      return url.origin;
+    }
+  } catch {
+    return DEFAULT_MOCK_PAYMENT_ORIGIN;
+  }
+  return DEFAULT_MOCK_PAYMENT_ORIGIN;
+}
+
 export function getMockPaymentResult(
   orderId: string,
-  env: { MIDTRANS_E2E_MOCK?: string; NODE_ENV?: string } = {
+  env: {
+    MIDTRANS_E2E_MOCK?: string;
+    NODE_ENV?: string;
+    E2E_STANDARD_ISOLATED?: string;
+    NEXT_PUBLIC_APP_URL?: string;
+  } = {
     MIDTRANS_E2E_MOCK: process.env.MIDTRANS_E2E_MOCK,
     NODE_ENV: process.env.NODE_ENV,
   }
@@ -158,8 +183,15 @@ export function getMockPaymentResult(
   if (env.MIDTRANS_E2E_MOCK !== "true" || env.NODE_ENV === "production") {
     return null;
   }
+  const standardIsolated =
+    (env.E2E_STANDARD_ISOLATED ?? process.env.E2E_STANDARD_ISOLATED) === "true";
+  const baseUrl = resolveMockPaymentOrigin(
+    standardIsolated
+      ? (env.NEXT_PUBLIC_APP_URL ?? process.env.NEXT_PUBLIC_APP_URL)
+      : undefined
+  );
   return {
-    redirectUrl: `http://localhost:3000/checkout/payment-test?orderId=${encodeURIComponent(orderId)}`,
+    redirectUrl: `${baseUrl}/checkout/payment-test?orderId=${encodeURIComponent(orderId)}`,
     token: `e2e-${orderId}`,
   };
 }

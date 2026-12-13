@@ -343,6 +343,53 @@ describe("getMockPaymentResult", () => {
       })
     ).toBeNull();
   });
+
+  it("uses isolated store NEXT_PUBLIC_APP_URL when E2E_STANDARD_ISOLATED is true even with env literal", () => {
+    vi.stubEnv("E2E_STANDARD_ISOLATED", "true");
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "http://localhost:3200/");
+
+    expect(
+      getMockPaymentResult("order-123", {
+        MIDTRANS_E2E_MOCK: "true",
+        NODE_ENV: "test",
+      })
+    ).toEqual({
+      redirectUrl: "http://localhost:3200/checkout/payment-test?orderId=order-123",
+      token: "e2e-order-123",
+    });
+    expect(
+      getMockPaymentResult("order-123", {
+        MIDTRANS_E2E_MOCK: "true",
+        NODE_ENV: "production",
+      })
+    ).toBeNull();
+  });
+
+  it("keeps localhost:3000 when E2E_STANDARD_ISOLATED is not true or origin is not loopback", () => {
+    vi.stubEnv("E2E_STANDARD_ISOLATED", "false");
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "http://localhost:3200");
+    expect(
+      getMockPaymentResult("order-123", {
+        MIDTRANS_E2E_MOCK: "true",
+        NODE_ENV: "test",
+      })
+    ).toEqual({
+      redirectUrl: "http://localhost:3000/checkout/payment-test?orderId=order-123",
+      token: "e2e-order-123",
+    });
+
+    vi.stubEnv("E2E_STANDARD_ISOLATED", "true");
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://external.example.test");
+    expect(
+      getMockPaymentResult("order-123", {
+        MIDTRANS_E2E_MOCK: "true",
+        NODE_ENV: "test",
+      })
+    ).toEqual({
+      redirectUrl: "http://localhost:3000/checkout/payment-test?orderId=order-123",
+      token: "e2e-order-123",
+    });
+  });
 });
 
 describe("buildSnapTransactionParameter — delivery repayment (ticket 04)", () => {

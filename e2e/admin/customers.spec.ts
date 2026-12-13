@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { STANDARD_E2E_ORIGINS } from "../support/standard-origins";
 
 // Deny-by-default: the seeded Admin Role has no customers grant at all
 // (absence of a grant row means deny), so no fixture rows are needed. The
@@ -36,7 +37,7 @@ test.describe("admin customers — HQ", () => {
   test("lists registered customers and opens their order history", async ({
     page,
   }) => {
-    await page.goto("http://localhost:3001/login");
+    await page.goto(`${STANDARD_E2E_ORIGINS.admin}/login`);
     await page.getByLabel("Email atau Username").fill("hqmanager");
     await page.getByLabel("Password").fill("hq123");
     await page.getByRole("button", { name: "Masuk", exact: true }).click();

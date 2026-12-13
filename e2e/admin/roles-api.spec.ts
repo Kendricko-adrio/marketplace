@@ -494,4 +494,81 @@ test.describe("roles API — role manager (HQ)", () => {
     expect(restoredBody.version).toBe(version + 2);
     expect(restoredBody.grants).toHaveLength(2);
   });
+
+  test("rejects invalid order_exports grant combinations on create and system admin revision", async () => {
+    const base = `${PREFIX}order-export-${RUN}`;
+
+    // Unsupported action and branch scope on global view-only module → 400 INVALID_GRANTS.
+    const badAction = await createRole(request, {
+      name: `${base} bad-action`,
+      grants: [
+        g("orders", "view", "all_branches"),
+        g("order_exports", "edit", "global"),
+      ],
+    });
+    expect(badAction.status).toBe(400);
+    expect(badAction.json.code).toBe("INVALID_GRANTS");
+
+    const badScope = await createRole(request, {
+      name: `${base} bad-scope`,
+      grants: [
+        g("orders", "view", "all_branches"),
+        g("order_exports", "view", "own_branch"),
+      ],
+    });
+    expect(badScope.status).toBe(400);
+    expect(badScope.json.code).toBe("INVALID_GRANTS");
+
+    // Missing orders:view:all_branches (none or own_branch) → 400 COVERAGE_VIOLATION.
+    const missingOrders = await createRole(request, {
+      name: `${base} missing-orders`,
+      grants: [g("order_exports", "view", "global")],
+    });
+    expect(missingOrders.status).toBe(400);
+    expect(missingOrders.json.code).toBe("COVERAGE_VIOLATION");
+
+    const ownOrders = await createRole(request, {
+      name: `${base} own-orders`,
+      grants: [
+        g("orders", "view", "own_branch"),
+        g("order_exports", "view", "global"),
+      ],
+    });
+    expect(ownOrders.status).toBe(400);
+    expect(ownOrders.json.code).toBe("COVERAGE_VIOLATION");
+
+    // Seeded HQ does not receive order_exports automatically, so delegating it
+    // hits the authorization ceiling (403 CEILING_VIOLATION).
+    const aboveCeiling = await createRole(request, {
+      name: `${base} ceiling`,
+      grants: [
+        g("orders", "view", "all_branches"),
+        g("order_exports", "view", "global"),
+      ],
+    });
+    expect(aboveCeiling.status).toBe(403);
+    expect(aboveCeiling.json.code).toBe("CEILING_VIOLATION");
+
+    // System Admin role is ineligible for order_exports even with orders:view:all_branches.
+    const list = await request.get("/api/admin/roles");
+    expect(list.status()).toBe(200);
+    const { data } = await list.json();
+    const adminRole = (data as Array<Record<string, unknown>>).find(
+      (r) => r.key === "admin"
+    );
+    expect(adminRole).toBeTruthy();
+
+    const adminRevise = await request.put(`/api/admin/roles/${adminRole!.id}`, {
+      data: {
+        expectedVersion: adminRole!.version,
+        name: adminRole!.name,
+        grants: [
+          g("orders", "view", "all_branches"),
+          g("order_exports", "view", "global"),
+        ],
+      },
+    });
+    expect(adminRevise.status()).toBe(400);
+    expect((await adminRevise.json()).code).toBe("INVALID_GRANTS");
+  });
 });

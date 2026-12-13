@@ -132,4 +132,20 @@ describe("initial roles", () => {
     );
     expect(discountTuples(ADMIN_SEED_GRANTS)).toEqual([]);
   });
+
+  it("does not auto-grant order_exports to HQ, Admin, or any seeded role", () => {
+    // Fase 5A AC1: System Owner grants order_exports manually per eligible HQ
+    // or custom role; seed defaults must never grant it automatically.
+    expect(
+      HQ_SEED_GRANTS.some((gr) => gr.module === "order_exports")
+    ).toBe(false);
+    expect(
+      ADMIN_SEED_GRANTS.some((gr) => gr.module === "order_exports")
+    ).toBe(false);
+    for (const role of INITIAL_ROLE_SEED) {
+      expect(
+        role.grants.some((gr) => gr.module === "order_exports")
+      ).toBe(false);
+    }
+  });
 });

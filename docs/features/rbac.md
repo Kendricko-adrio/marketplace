@@ -43,6 +43,7 @@ Global modules (grants carry no scope; granted globally or not at all):
 | `discounts` | `view/edit` (global only; no delete) |
 | `discount_capacity` | `view/edit` (global only; no delete) |
 | `prices` | `view/edit` (global only; no delete) |
+| `order_exports` | `view` only (global only; requires `orders:view:all_branches`; no edit/delete) |
 
 ## Policy rules (`packages/db/src/rbac/policy.ts`)
 
@@ -232,6 +233,32 @@ already denies the grant).
 Fresh seed memberikan empat grant global tersebut kepada **HQ**, tidak kepada **Admin**; System Owner tetap memakai bypass code-owned. Custom Roles existing tidak mendapat auto-grant, dan migration0036 hanya mengubah CHECK, bukan mengisi grant.
 
 `ensureInitialRoles` existing memakai defaults yang sama untuk melengkapi grant system Roles: menjalankan `db:seed` atau Owner bootstrap juga dapat melengkapi empat grant pada HQ existing. Itu bukan upgrade otomatis melalui migration atau pemberian izin kepada custom Roles. Operasi pada environment nyata tetap memerlukan izin terpisah; verifikasi fitur dilakukan hanya pada database disposable.
+
+### Modul export Excel pesanan (`order_exports`) — Fase 5A (dalam implementasi)
+
+> Status: **dalam implementasi (belum diverifikasi)**. Lihat rincian penuh di
+> [`docs/features/order-export.md`](order-export.md).
+
+- `order_exports` adalah **Global Module** khusus dengan hanya satu action
+  `view` (label UI: *"Export Excel Pesanan"*), tanpa `edit`/`delete` dan tanpa
+  branch scope.
+- **Syarat kombinasi grant (`apps/admin/src/lib/rbac/order-export-access.ts`):**
+  System Owner tetap berhak lewat bypass code-owned. Role **HQ** maupun custom
+  role (seperti Finance) hanya berhak mengekspor apabila memiliki **keduanya**:
+  `orders:view:all_branches` **dan** `order_exports:view:global`. Role sistem
+  `admin` cabang tidak memenuhi syarat dan selalu ditolak.
+- **Grant manual, tanpa auto-grant:** tidak diberikan otomatis melalui migrasi
+  atau seed. System Owner mengaktifkan grant secara manual per role di editor
+  Roles; kombinasi `order_exports:view` tanpa `orders:view:all_branches` ditolak
+  pada editor dan API.
+- **Status migrasi `0059` (tertahan review karena drift):**
+  `packages/db/src/schema/rbac.ts` menambahkan klausa `order_exports` ke CHECK
+  constraint `admin_role_grant_module_scope_shape_check`, tetapi artefak
+  migrasi `packages/db/drizzle/0059_reflective_captain_midlands.sql` **tertahan
+  review karena drift** (ikut membawa perubahan tabel lain di luar
+  `admin_role_grant`). Sebelum constraint baru diterapkan secara bersih pada
+  database, penyimpanan grant `order_exports:view` ke DB dapat ditolak oleh
+  CHECK constraint lama.
 
 ## Invariants (do NOT violate)
 

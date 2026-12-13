@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { test as setup, expect, type Page } from "@playwright/test";
 import { AUTH, TEST_USERS } from "./config";
+import { STANDARD_E2E_ORIGINS } from "./support/standard-origins";
 
 // Log in once per app and persist the session (Playwright's "login once,
 // reuse everywhere" pattern). Every other test file starts from these saved
@@ -46,7 +47,7 @@ setup("store: sign in john@example.com + complete onboarding", async ({ page }) 
 });
 
 setup("admin: sign in admintoko", async ({ page }) => {
-  await page.goto("http://localhost:3001/login");
+  await page.goto(`${STANDARD_E2E_ORIGINS.admin}/login`);
   await page.getByLabel("Email atau Username").fill(TEST_USERS.admin.identifier);
   await page.getByLabel("Password").fill(TEST_USERS.admin.password);
   await page.getByRole("button", { name: "Masuk", exact: true }).click();

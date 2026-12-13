@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { TEST_USERS } from "../config";
+import { STANDARD_E2E_ORIGINS } from "../support/standard-origins";
 import { Pool } from "pg";
 import dotenv from "dotenv";
 
@@ -303,13 +304,13 @@ test.describe("HQ stock view", () => {
     expect(url).toMatch(/^\/uploads\/products\/[0-9a-f-]+\.png$/);
 
     // The store serves it.
-    const served = await page.request.get(`http://localhost:3000${url}`);
+    const served = await page.request.get(`${STANDARD_E2E_ORIGINS.store}${url}`);
     expect(served.status()).toBe(200);
 
     // Delete it again.
     const del = await page.request.delete(`/api/admin/upload?url=${url}`);
     expect(del.status()).toBe(200);
-    const gone = await page.request.get(`http://localhost:3000${url}`);
+    const gone = await page.request.get(`${STANDARD_E2E_ORIGINS.store}${url}`);
     expect(gone.status()).toBe(404);
   });
 

@@ -4,12 +4,8 @@ import { createModuleLogger, withRequestContext } from "@/lib/logger";
 import { guard } from "@/lib/rbac/guard";
 import { branchScopeFromAuthorization } from "@/lib/rbac/branch-scope";
 import { parsePagination } from "@/lib/pagination";
-import {
-  listDeliveryWork,
-  DELIVERY_QUEUES,
-  type DeliveryQueue,
-} from "@/lib/delivery-work-list";
-import { DELIVERY_STAGE_LABELS } from "@/lib/delivery-workflow";
+import { listDeliveryWork } from "@/lib/delivery-work-list";
+import { parseOrderListFilters } from "@/features/orders/order-list-filters";
 import { listOrders as listOrdersFromRepo } from "@/features/orders/list-orders-repository";
 
 export const dynamic = "force-dynamic";
@@ -55,49 +51,17 @@ async function listOrders(request: NextRequest): Promise<Response> {
     }
 
     const { searchParams } = new URL(request.url);
-    const fulfillment = searchParams.get("fulfillment");
-    const issuesOnly =
-      searchParams.get("issues") === "1" ||
-      searchParams.get("issues") === "true";
-
-    if (fulfillment && !["delivery", "pickup"].includes(fulfillment)) {
-      return NextResponse.json(
-        { success: false, error: "Invalid fulfillment" },
-        { status: 400 }
-      );
+    const filters = parseOrderListFilters(searchParams, "list");
+    if (!filters) {
+      const error = searchParams.get("fulfillment") === "delivery"
+        ? "Invalid delivery filters" : "Invalid fulfillment";
+      return NextResponse.json({ success: false, error }, { status: 400 });
     }
-
+    const { fulfillment, issuesOnly } = filters;
     if (fulfillment === "delivery") {
-      const queue = searchParams.get("queue") ?? "actionable";
-      const stage = searchParams.get("stage");
-      const dates = [searchParams.get("from"), searchParams.get("to")];
-      if (
-        !DELIVERY_QUEUES.includes(queue as DeliveryQueue) ||
-        (stage && !DELIVERY_STAGE_LABELS.includes(stage)) ||
-        dates.some(
-          (date) =>
-            date &&
-            (!/^\d{4}-\d{2}-\d{2}$/.test(date) ||
-              !Number.isFinite(Date.parse(date)))
-        )
-      ) {
-        log.warn(
-          `orders list ditolak: filter pengiriman tidak valid (scope ${authorization.mode}, outcome denied)`
-        );
-        return NextResponse.json(
-          { success: false, error: "Invalid delivery filters" },
-          { status: 400 }
-        );
-      }
       const result = await listDeliveryWork(db, {
+        ...filters,
         scope: authorization,
-        queue: queue as DeliveryQueue,
-        issuesOnly,
-        stage,
-        branchId: searchParams.get("branchId"),
-        search: searchParams.get("search"),
-        from: dates[0],
-        to: dates[1],
         page: parsePagination(searchParams.get("page"), "20").page,
       });
       log.info(
@@ -111,16 +75,9 @@ async function listOrders(request: NextRequest): Promise<Response> {
       "20"
     );
     const result = await listOrdersFromRepo({
+      ...filters,
       scope: authorization,
-      fulfillment: fulfillment === "pickup" ? "pickup" : null,
-      status: searchParams.get("status"),
-      branchId: searchParams.get("branchId"),
-      from: searchParams.get("from"),
-      to: searchParams.get("to"),
-      pickupFrom: searchParams.get("pickupFrom"),
-      pickupTo: searchParams.get("pickupTo"),
-      search: searchParams.get("search"),
-      issuesOnly,
+      fulfillment,
       page: requestedPage,
       limit,
     });

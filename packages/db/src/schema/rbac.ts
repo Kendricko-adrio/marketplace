@@ -94,8 +94,9 @@ export const adminRoleGrants = pgTable(
     // The discount administration modules (discounts, discount_capacity) and
     // the Markdown price module (prices) are separate, deliberately narrower
     // clauses: global view/edit only, so no delete and no
-    // own_branch/all_branches row can ever be stored. Existing modules keep
-    // their clauses untouched.
+    // own_branch/all_branches row can ever be stored. The HQ Excel order
+    // export module (order_exports) is narrower still: global view only.
+    // Existing modules keep their clauses untouched.
     check(
       "admin_role_grant_module_scope_shape_check",
       sql`((
@@ -107,6 +108,10 @@ export const adminRoleGrants = pgTable(
       )) or (
         ${t.module} in ('discounts', 'discount_capacity', 'prices')
         and ${t.action} in ('view', 'edit')
+        and (${t.scope} = 'global' or ${t.scope} is null)
+      ) or (
+        ${t.module} = 'order_exports'
+        and ${t.action} = 'view'
         and (${t.scope} = 'global' or ${t.scope} is null)
       )`
     ),

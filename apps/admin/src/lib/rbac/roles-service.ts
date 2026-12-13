@@ -336,7 +336,7 @@ function assertGrantsWellFormed(grants: readonly Grant[]): void {
     throw new RoleServiceError(
       400,
       "COVERAGE_VIOLATION",
-      "Edit/delete grants must be covered by view in the same module"
+      "Edit/delete grants must be covered by view in the same module, and order_exports requires orders:view (all_branches)"
     );
   }
 }

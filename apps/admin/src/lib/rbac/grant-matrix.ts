@@ -41,6 +41,7 @@ export const RBAC_MODULE_LABELS: Record<ModuleKey, string> = {
   discounts: "Diskon",
   discount_capacity: "Kapasitas Diskon",
   prices: "Harga (Markdown)",
+  order_exports: "Export Excel Pesanan",
 };
 
 export const RBAC_ACTION_LABELS: Record<ActionKey, string> = {
@@ -122,7 +123,23 @@ export function matrixGrantCount(matrix: GrantMatrix): number {
   return matrixToGrants(matrix).length;
 }
 
+/**
+ * System branch `admin` role is never eligible for cross-branch order export.
+ * HQ and custom roles (null/non-admin key) may be granted `order_exports:view`
+ * manually when paired with `orders:view:all_branches`.
+ */
+export function isOrderExportEligibleRoleKey(
+  roleKey: string | null | undefined
+): boolean {
+  return roleKey !== "admin";
+}
+
+/** Client-side coverage preview reasons; authoritative validation stays server-side. */
+export function matrixCoverageErrors(matrix: GrantMatrix): string[] {
+  return checkGrantCoverage(matrixToGrants(matrix));
+}
+
 /** Client-side coverage preview; authoritative validation stays server-side. */
 export function matrixHasCoverageError(matrix: GrantMatrix): boolean {
-  return checkGrantCoverage(matrixToGrants(matrix)).length > 0;
+  return matrixCoverageErrors(matrix).length > 0;
 }

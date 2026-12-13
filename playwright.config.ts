@@ -1,5 +1,9 @@
 import { defineConfig, devices } from "@playwright/test";
 import { AUTH } from "./e2e/config";
+import {
+  STANDARD_E2E_ORIGINS,
+  STANDARD_E2E_PORTS,
+} from "./e2e/support/standard-origins";
 
 const IS_CI = !!process.env.CI;
 
@@ -12,10 +16,14 @@ const IS_CI = !!process.env.CI;
  *   authenticated. Login-flow specs opt out with
  *   `test.use({ storageState: { cookies: [], origins: [] } })`.
  * - `store` / `admin` projects scope test files to their own app + baseURL.
- * - Local dev servers are reused when already running (`reuseExistingServer`).
+ * - Isolated standard E2E ports (3200 store, 3201 admin, 3202 fixture) with
+ *   `reuseExistingServer: false` so local dev servers (3000/3001) and mock
+ *   servers (3110-3112) are never reused or disrupted.
  */
 export default defineConfig({
   testDir: "./e2e",
+  // Spec mock hanya boleh dimuat oleh playwright.mock.config.ts.
+  testIgnore: /-mock\.spec\.ts$/,
   outputDir: "playwright/results/default",
   fullyParallel: true,
   forbidOnly: IS_CI,
@@ -40,14 +48,14 @@ export default defineConfig({
       name: "setup",
       testDir: "./e2e",
       testMatch: /auth\.setup\.ts/,
-      use: { baseURL: "http://localhost:3000" },
+      use: { baseURL: STANDARD_E2E_ORIGINS.store },
     },
     {
       name: "store",
       testDir: "./e2e/store",
       use: {
         ...devices["Desktop Chrome"],
-        baseURL: "http://localhost:3000",
+        baseURL: STANDARD_E2E_ORIGINS.store,
         storageState: AUTH.store,
         extraHTTPHeaders: { "x-e2e-payment-mock": "true" },
       },
@@ -58,7 +66,7 @@ export default defineConfig({
       testDir: "./e2e/admin",
       use: {
         ...devices["Desktop Chrome"],
-        baseURL: "http://localhost:3001",
+        baseURL: STANDARD_E2E_ORIGINS.admin,
         storageState: AUTH.admin,
       },
       dependencies: ["setup"],
@@ -67,24 +75,40 @@ export default defineConfig({
   webServer: [
     {
       command: "node --import tsx e2e/fixtures/jubelio/server.ts",
-      url: "http://localhost:3002/health",
-      reuseExistingServer: !IS_CI,
-      timeout: 120_000,
-    },
-    {
-      command: "npm run dev:store:app",
-      url: "http://localhost:3000",
+      url: `${STANDARD_E2E_ORIGINS.fixture}/health`,
       env: {
-        MIDTRANS_MOCK_API_BASE_URL: "http://127.0.0.1:3002",
+        JUBELIO_MOCK_HOST: "127.0.0.1",
+        JUBELIO_MOCK_PORT: String(STANDARD_E2E_PORTS.fixture),
       },
-      reuseExistingServer: !IS_CI,
+      reuseExistingServer: false,
       timeout: 120_000,
     },
     {
-      command: "npm run dev:admin",
-      url: "http://localhost:3001",
-      reuseExistingServer: !IS_CI,
-      timeout: 120_000,
+      command: `node ../../node_modules/next/dist/bin/next dev --port ${STANDARD_E2E_PORTS.store}`,
+      cwd: "apps/store",
+      url: STANDARD_E2E_ORIGINS.store,
+      env: {
+        E2E_STANDARD_ISOLATED: "true",
+        BETTER_AUTH_URL: STANDARD_E2E_ORIGINS.store,
+        NEXT_PUBLIC_APP_URL: STANDARD_E2E_ORIGINS.store,
+        MIDTRANS_MOCK_API_BASE_URL: STANDARD_E2E_ORIGINS.fixture,
+      },
+      reuseExistingServer: false,
+      timeout: 180_000,
+    },
+    {
+      command: `node ../../node_modules/next/dist/bin/next dev --port ${STANDARD_E2E_PORTS.admin}`,
+      cwd: "apps/admin",
+      url: STANDARD_E2E_ORIGINS.admin,
+      env: {
+        E2E_STANDARD_ISOLATED: "true",
+        BETTER_AUTH_URL: STANDARD_E2E_ORIGINS.admin,
+        NEXT_PUBLIC_APP_URL: STANDARD_E2E_ORIGINS.admin,
+        NEXT_PUBLIC_STORE_URL: STANDARD_E2E_ORIGINS.store,
+        STORE_INTERNAL_URL: STANDARD_E2E_ORIGINS.storeInternal,
+      },
+      reuseExistingServer: false,
+      timeout: 180_000,
     },
   ],
 });

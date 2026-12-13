@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { STANDARD_E2E_ORIGINS } from "../support/standard-origins";
 
 // Admin RBAC — roles page (HQ-only), policy guards, and branch scope.
 // The saved admin session is admintoko (role=admin, branch=Jakarta Pusat).
@@ -55,7 +56,7 @@ test.describe("admin RBAC — HQ", () => {
   test("HQ can open the roles page and sees the role list", async ({
     page,
   }) => {
-    await page.goto("http://localhost:3001/login");
+    await page.goto(`${STANDARD_E2E_ORIGINS.admin}/login`);
     await page.getByLabel("Email atau Username").fill("hqmanager");
     await page.getByLabel("Password").fill("hq123");
     await page.getByRole("button", { name: "Masuk", exact: true }).click();

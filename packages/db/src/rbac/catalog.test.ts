@@ -87,6 +87,8 @@ describe("permission catalog shape", () => {
         "discount_capacity",
         // Markdown price administration (ticket03): global view/edit only.
         "prices",
+        // HQ Excel order export (Fase 5A): global view only.
+        "order_exports",
       ].sort()
     );
     for (const m of BRANCH_MODULES) expect(isBranchModule(m)).toBe(true);
@@ -117,6 +119,9 @@ describe("permission catalog shape", () => {
     expect(CATALOG.roles.edit).toEqual([]);
     expect(CATALOG.roles.delete).toEqual([]);
     expect(CATALOG.footer.edit).toEqual([]);
+    expect(CATALOG.order_exports.view).toEqual([]);
+    expect(CATALOG.order_exports.edit).toBeUndefined();
+    expect(CATALOG.order_exports.delete).toBeUndefined();
   });
 
   it("names the three system role keys", () => {
@@ -175,6 +180,77 @@ describe("discount administration module catalog", () => {
     expect(
       validateGrants([g("discount_capacity", "edit", "own_branch")])
     ).toContain("scope");
+  });
+});
+
+// =========================================================
+// HQ Excel order export module (Fase 5A, AC1)
+// =========================================================
+// `order_exports` is a Global Module with `view` only (no edit/delete and no
+// branch scopes). Granting `order_exports:view:global` requires a covering
+// `orders:view:all_branches` grant in the same role.
+describe("order_exports module catalog and coverage", () => {
+  const g = (
+    module: string,
+    action: string,
+    scope: string | null
+  ): Grant => ({ module, action, scope } as unknown as Grant);
+
+  it("accepts order_exports:view:global and rejects edit, delete, or branch scopes", () => {
+    expect(validateGrants([g("order_exports", "view", "global")])).toEqual([]);
+
+    expect(validateGrants([g("order_exports", "edit", "global")])).toContain(
+      "action"
+    );
+    expect(validateGrants([g("order_exports", "delete", "global")])).toContain(
+      "action"
+    );
+    expect(
+      validateGrants([g("order_exports", "view", "own_branch")])
+    ).toContain("scope");
+    expect(
+      validateGrants([g("order_exports", "view", "all_branches")])
+    ).toContain("scope");
+    expect(validateGrants([g("order_exports", "view", null)])).toContain(
+      "scope"
+    );
+  });
+
+  it("requires orders:view:all_branches to cover order_exports:view:global", () => {
+    expect(
+      checkGrantCoverage([g("order_exports", "view", "global")])
+    ).toContain("order_exports_requires_orders_view_all");
+    expect(
+      checkGrantCoverage([
+        g("orders", "view", "own_branch"),
+        g("order_exports", "view", "global"),
+      ])
+    ).toContain("order_exports_requires_orders_view_all");
+    expect(
+      checkGrantCoverage([
+        g("orders", "view", "all_branches"),
+        g("order_exports", "view", "global"),
+      ])
+    ).toEqual([]);
+  });
+
+  it("classifies order_exports:view:global as invalid without orders:view:all_branches", () => {
+    const exportGrant = g("order_exports", "view", "global");
+    const ordersOwn = g("orders", "view", "own_branch");
+    const ordersAll = g("orders", "view", "all_branches");
+
+    expect(classifyGrantSet([exportGrant])).toEqual({
+      valid: [],
+      invalid: [exportGrant],
+    });
+    expect(classifyGrantSet([ordersOwn, exportGrant])).toEqual({
+      valid: [ordersOwn],
+      invalid: [exportGrant],
+    });
+    expect(classifyGrantSet([ordersAll, exportGrant])).toEqual({
+      valid: [ordersAll, exportGrant],
+      invalid: [],
+    });
   });
 });
 

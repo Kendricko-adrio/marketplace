@@ -58,9 +58,18 @@ async function reset(overrides: Record<string, string> = {}, url = scratch.appUr
     expect((await query('select count(*)::int as count from drizzle.__drizzle_migrations'))[0].count).toBe(16);
     await query("insert into branch(id,name,code,city,address) values ('legacy-branch','Legacy','LEGACY','Test','Fixture')");
     await query(`insert into "user"(id,name,username,email,role,branch_id) values ('legacy-user','Legacy','legacy','legacy@example.invalid','admin','legacy-branch')`);
+    // Berhenti dulu di 0058 seperti staging, lalu jalankan migrator rilis tanpa modifikasi.
+    const staging = { ...journal, entries: journal.entries.slice(0, 59) };
+    for (const entry of staging.entries.slice(16)) copyFileSync(path.join(release, `${entry.tag}.sql`), path.join(migrations, `${entry.tag}.sql`));
+    writeFileSync(path.join(migrations, "meta/_journal.json"), JSON.stringify(staging));
+    const intermediate = spawnSync(process.execPath, [cli, "migrate", `--config=${config}`], { cwd: packageDirectory, encoding: "utf8", timeout: 120_000 });
+    expect(intermediate.status, intermediate.stderr).toBe(0);
+    expect((await query('select count(*)::int as count from drizzle.__drizzle_migrations'))[0].count).toBe(59);
     const upgrade = runMigrate(scratch.appUrl);
     expect(upgrade.status, upgrade.stderr).toBe(0);
-    expect((await query('select count(*)::int as count from drizzle.__drizzle_migrations'))[0].count).toBe(59);
+    expect(await query(`select convalidated from pg_constraint where conrelid = 'discount_redemption'::regclass
+      and confrelid = 'checkout_attempt'::regclass and conname = 'discount_redemption_attempt_group_fk'`)).toEqual([{ convalidated: true }]);
+    expect((await query('select count(*)::int as count from drizzle.__drizzle_migrations'))[0].count).toBe(journal.entries.length);
     await query("create table staging_reset_canary(id integer primary key); insert into staging_reset_canary values (1)");
   }, 300_000);
 
@@ -97,11 +106,12 @@ async function reset(overrides: Record<string, string> = {}, url = scratch.appUr
   });
 
   it("never cascades to a foreign schema or the journal", async () => {
+    const journalBefore = await query('select * from drizzle.__drizzle_migrations order by id');
     await query("create schema outside_scope; create table outside_scope.dependent(id int references public.staging_reset_canary(id)); insert into outside_scope.dependent values (1)");
     try {
       await expect(reset()).rejects.toThrow(/dependency outside public/);
       expect(await query("select id from outside_scope.dependent")).toEqual([{ id: 1 }]);
-      expect((await query('select count(*)::int as count from drizzle.__drizzle_migrations'))[0].count).toBe(59);
+      expect(await query('select * from drizzle.__drizzle_migrations order by id')).toEqual(journalBefore);
     } finally { await query("drop schema outside_scope cascade"); }
   });
 

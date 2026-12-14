@@ -62,6 +62,7 @@ CREATE INDEX "idx_order_group_payment_status_expires" ON "order_group" USING btr
 ALTER TABLE "orders" ADD CONSTRAINT "orders_order_group_id_order_group_id_fk" FOREIGN KEY ("order_group_id") REFERENCES "public"."order_group"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "checkout_attempt" ADD CONSTRAINT "checkout_attempt_order_group_id_order_group_id_fk" FOREIGN KEY ("order_group_id") REFERENCES "public"."order_group"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "checkout_attempt" ADD CONSTRAINT "checkout_attempt_promoted_group_owner_fk" FOREIGN KEY ("order_group_id","client_id") REFERENCES "public"."order_group"("id","user_id") ON DELETE restrict ON UPDATE restrict;--> statement-breakpoint
+ALTER TABLE "checkout_attempt" ADD CONSTRAINT "checkout_attempt_order_group_identity_unique" UNIQUE("id","order_group_id");--> statement-breakpoint
 ALTER TABLE "discount_redemption" ADD CONSTRAINT "discount_redemption_attempt_group_fk" FOREIGN KEY ("checkout_attempt_id","order_group_id") REFERENCES "public"."checkout_attempt"("id","order_group_id") ON DELETE restrict ON UPDATE restrict;--> statement-breakpoint
 ALTER TABLE "discount_redemption" ADD CONSTRAINT "discount_redemption_group_owner_fk" FOREIGN KEY ("order_group_id","client_id") REFERENCES "public"."order_group"("id","user_id") ON DELETE restrict ON UPDATE restrict;--> statement-breakpoint
 ALTER TABLE "order_communication_event" ADD CONSTRAINT "order_communication_event_order_group_id_order_group_id_fk" FOREIGN KEY ("order_group_id") REFERENCES "public"."order_group"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
@@ -77,7 +78,6 @@ CREATE UNIQUE INDEX "jubelio_sales_operation_attempt_type_legacy_unique" ON "jub
 CREATE UNIQUE INDEX "order_payment_session_order_group_unique" ON "order_payment_session" USING btree ("order_group_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "order_discount_allocation_shipping_unique" ON "order_discount_allocation" USING btree ("redemption_id","order_id") WHERE "order_discount_allocation"."component" = 'offer_shipping';--> statement-breakpoint
 CREATE UNIQUE INDEX "jubelio_sales_operation_attempt_type_unique" ON "jubelio_sales_operation" USING btree ("checkout_attempt_id","reserved_order_id","type");--> statement-breakpoint
-ALTER TABLE "checkout_attempt" ADD CONSTRAINT "checkout_attempt_order_group_identity_unique" UNIQUE("id","order_group_id");--> statement-breakpoint
 ALTER TABLE "checkout_attempt" ADD CONSTRAINT "checkout_attempt_branch_required_for_v2" CHECK ("checkout_attempt"."lifecycle_version" <> 2 OR "checkout_attempt"."branch_id" IS NOT NULL);--> statement-breakpoint
 ALTER TABLE "checkout_attempt" ADD CONSTRAINT "checkout_attempt_version_valid" CHECK ("checkout_attempt"."lifecycle_version" IN (2, 3));--> statement-breakpoint
 ALTER TABLE "checkout_attempt" ADD CONSTRAINT "checkout_attempt_promotion_valid" CHECK ((

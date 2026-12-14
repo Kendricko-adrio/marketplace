@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createModuleLogger, withRequestContext } from "@/lib/logger";
 import { guard, crossBranchNotFound } from "@/lib/rbac/guard";
+import { toPolicy } from "@/lib/rbac/resolver";
 import {
   notificationScopeFromAuthorization,
   markRead,
   deleteNotification,
 } from "@/lib/notifications";
+import { personalFeedViewerFromPolicy } from "@/features/packing-reminders/personal-reminder-feed-repository";
 
 /**
  * Module logger untuk route ini: dibuat sekali di module scope, sedangkan
@@ -32,6 +34,11 @@ type RouteContext = { params: Promise<{ id: string }> };
 // The object seam is the scoped update/delete itself: own-branch scope pins
 // the mutation to the Home Branch, so a cross-branch id affects zero rows and
 // maps to 404 (existence is not disclosed). All-branch scope is unrestricted.
+// ID feed pengingat pengemasan (`packing-reminder:<dayKey>:<adminId>`) tidak
+// pernah ada di tabel notification: library memilah jenis item di server dan
+// memvalidasi pemilik (admin pemanggil) serta cakupan terkini sebelum mutasi —
+// mutasi milik admin lain / di luar cakupan memengaruhi nol baris → 404 yang
+// sama, tanpa membocorkan keberadaan pesan.
 async function markNotificationRead(
   _request: NextRequest,
   { params }: RouteContext
@@ -53,7 +60,11 @@ async function markNotificationRead(
   }
 
   try {
-    const ok = await markRead(id, scope);
+    const ok = await markRead(
+      id,
+      scope,
+      personalFeedViewerFromPolicy(ctx.user.id, toPolicy(ctx.policy))
+    );
     if (!ok) {
       // Existence is not disclosed: the same 404 for a cross-branch id.
       crossBranchNotFound();
@@ -99,7 +110,11 @@ async function removeNotification(
   }
 
   try {
-    const ok = await deleteNotification(id, scope);
+    const ok = await deleteNotification(
+      id,
+      scope,
+      personalFeedViewerFromPolicy(ctx.user.id, toPolicy(ctx.policy))
+    );
     if (!ok) {
       crossBranchNotFound();
       return NextResponse.json(

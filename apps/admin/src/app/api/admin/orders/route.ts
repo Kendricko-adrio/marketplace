@@ -6,6 +6,7 @@ import { branchScopeFromAuthorization } from "@/lib/rbac/branch-scope";
 import { parsePagination } from "@/lib/pagination";
 import { listDeliveryWork } from "@/lib/delivery-work-list";
 import { parseOrderListFilters } from "@/features/orders/order-list-filters";
+import { getPackingWindow } from "@/features/packing-reminders/packing-window";
 import { listOrders as listOrdersFromRepo } from "@/features/orders/list-orders-repository";
 
 export const dynamic = "force-dynamic";
@@ -57,15 +58,20 @@ async function listOrders(request: NextRequest): Promise<Response> {
         ? "Invalid delivery filters" : "Invalid fulfillment";
       return NextResponse.json({ success: false, error }, { status: 400 });
     }
-    const { fulfillment, issuesOnly } = filters;
+    const { fulfillment, issuesOnly, reminder } = filters;
     if (fulfillment === "delivery") {
+      // Batas hari pengingat dihitung SERVER dari waktu request (WIB), bukan
+      // dari tanggal pada notifikasi maupun browser (Fase 7 #6).
+      const reminderBefore =
+        reminder === "packing" ? getPackingWindow(new Date()).before : null;
       const result = await listDeliveryWork(db, {
         ...filters,
         scope: authorization,
         page: parsePagination(searchParams.get("page"), "20").page,
+        reminderBefore,
       });
       log.info(
-        `orders list delivery served (scope ${authorization.mode}, issuesOnly ${issuesOnly}, page ${result.pagination.page}, total ${result.pagination.total}, baseTotal ${result.pagination.baseTotal}, outcome success)`
+        `orders list delivery served (scope ${authorization.mode}, issuesOnly ${issuesOnly}, reminder ${reminder ?? "none"}, page ${result.pagination.page}, total ${result.pagination.total}, baseTotal ${result.pagination.baseTotal}, outcome success)`
       );
       return NextResponse.json({ success: true, ...result });
     }

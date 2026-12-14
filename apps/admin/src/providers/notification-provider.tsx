@@ -158,18 +158,16 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     };
   }, [unreadCount]);
 
-  const prependNotifications = useCallback(
-    (incoming: NotificationListItem[]) => {
-      if (incoming.length === 0) return;
-      setNotifications((prev) => {
-        const seen = new Set(prev.map((n) => n.id));
-        const fresh = incoming.filter((n) => !seen.has(n.id));
-        const combined = [...fresh, ...prev];
-        return combined.slice(0, MAX_RECENT);
-      });
-    },
-    []
-  );
+  // Snapshot otoritatif dari setiap respons poll: daftar terbaru campuran
+  // (notifikasi order + pengingat pribadi) MENGGANTI seluruh state lonceng.
+  // Ini menghilangkan fetch preload terpisah (race jendela awal), membuat
+  // login terlambat tetap melihat pengingat pagi, dan menutup stale saat
+  // item dihapus di sesi lain atau akses menyempit/dicabut. Bunyi TIDAK
+  // pernah berasal dari snapshot — hanya dari `data` yang belum pernah
+  // dikirim (dedupe id), sehingga tidak ada bunyi ganda.
+  const replaceNotifications = useCallback((recent: NotificationListItem[]) => {
+    setNotifications(recent.slice(0, MAX_RECENT));
+  }, []);
 
   // Long-polling loop.
   useEffect(() => {
@@ -194,6 +192,14 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
           if (cancelled || abort.signal.aborted) return;
 
           if (!res.ok) {
+            // 401/403 bersifat definitif (sesi habis / hak dicabut):
+            // jangan pertahankan jumlah dan daftar lama — badge kosong
+            // sampai akses tersedia kembali, lalu snapshot `recent` respons
+            // berikutnya membangun ulang state secara otomatis.
+            if (res.status === 401 || res.status === 403) {
+              setNotifications([]);
+              setUnreadCount(0);
+            }
             // Back off briefly on error to avoid hammering the server.
             await new Promise((resolve) => setTimeout(resolve, 3000));
             continue;
@@ -202,6 +208,8 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
           const payload = (await res.json()) as {
             success: boolean;
             data?: NotificationListItem[];
+            /** Snapshot otoritatif terbaru (top campuran) dari server. */
+            recent?: NotificationListItem[];
             unreadCount?: number;
             serverNow?: string;
           };
@@ -214,6 +222,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
             // the same notification (catch-up vs LISTEN/NOTIFY race, or a
             // reconnecting listener re-emitting). Without this guard the sound
             // would loop even though the visible list only shows the item once.
+            // Bunyi hanya dari `data`; snapshot `recent` tidak pernah dibunyikan.
             const delivered = deliveredIdsRef.current;
             const fresh = newItems.filter((n) => !delivered.has(n.id));
 
@@ -225,10 +234,17 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
                     const it = delivered.values();
                     for (let i = 0; i < overflow; i++) delivered.delete(it.next().value!);
                   }
-              prependNotifications(fresh);
               if (!isMuted) {
                 playNotificationSound();
               }
+            }
+
+            // Snapshot otoritatif MENGGANTI daftar lonceng — menutup stale
+            // akibat hapus di sesi lain, komit tertunda, >20 kedatangan
+            // ber-timestamp sama di luar jendela catch-up, dan penyempitan
+            // hak (item di luar cakupan baru hilang dari snapshot).
+            if (Array.isArray(payload.recent)) {
+              replaceNotifications(payload.recent);
             }
 
             setUnreadCount(newUnreadCount);
@@ -256,7 +272,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       abortRef.current?.abort();
     };
-  }, [isMuted, prependNotifications, pollEpoch]);
+  }, [isMuted, replaceNotifications, pollEpoch]);
 
   const markRead = useCallback(async (id: string): Promise<boolean> => {
     try {
@@ -280,6 +296,11 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
       return true;
     } catch (error) {
       console.error("markRead error:", error);
+      // Pulihkan status dari server: reset watermark supaya poll berikutnya
+      // membaca ulang jumlah belum-baca terkini (badge tidak stale) — status
+      // baca lokal tidak dipercaya lagi setelah mutasi gagal.
+      sinceRef.current = null;
+      setPollEpoch((e) => e + 1);
       return false;
     }
   }, []);
@@ -302,6 +323,10 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
       return true;
     } catch (error) {
       console.error("markAllRead error:", error);
+      // Pulihkan status dari server (lihat markRead) — badge dihitung ulang
+      // dari poll awal berikutnya, bukan dari asumsi lokal.
+      sinceRef.current = null;
+      setPollEpoch((e) => e + 1);
       return false;
     }
   }, []);

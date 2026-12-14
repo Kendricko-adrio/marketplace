@@ -45,7 +45,7 @@ zod issues) on validation failures. Status codes are noted per endpoint.
 
 | Secret / env | Used by | Header / mechanism |
 |---|---|---|
-| `CRON_SECRET` | `POST /api/cron/sweep-reservations`, `POST /api/cron/process-order-communications` | `X-Cron-Secret` |
+| `CRON_SECRET` | `POST /api/cron/sweep-reservations`, `POST /api/cron/process-order-communications` (store), `POST /api/cron/packing-reminders` (admin) | `X-Cron-Secret` |
 | `JUBELIO_WEBHOOK_SECRET` | `POST /api/webhooks/jubelio` | `Sign` (`HMAC-SHA256(body+secret, secret)`; legacy aliases supported) |
 | `MIDTRANS_SERVER_KEY` | `POST /api/webhooks/midtrans`, payment creation | `signature_key` verification |
 | `BETTER_AUTH_SECRET` | `POST /api/internal/order-complete` | HMAC body secret (shared store↔admin) |
@@ -229,12 +229,13 @@ Pengecualian yang diketahui (lihat
 | DELETE | `/api/admin/pages/{id}` | admin-session (pages:delete) | Delete a page |
 | — | `/api/admin/permissions`, `/api/admin/permissions/me` | — | **Removed** — returns `404` (legacy permission endpoints dropped in the RBAC slice-9 cutover, migration 0018) |
 | GET | `/api/admin/policy/me` | admin-session | Current Policy: Role identity, exact grants/scopes, Home Branch, policy version (new RBAC) |
-| GET | `/api/admin/notifications/poll` | admin-session | Long-poll real-time notifications (Current Policy branch scope) |
-| GET | `/api/admin/notifications` | admin-session (notifications:view) | List notifications (paginated, isRead filter) |
-| PATCH | `/api/admin/notifications/{id}` | admin-session (notifications:edit) | Mark one notification as read |
-| POST | `/api/admin/notifications/mark-all-read` | admin-session (notifications:edit) | Mark all in-scope notifications as read |
-| DELETE | `/api/admin/notifications/{id}` | admin-session (notifications:delete) | Delete one notification |
-| DELETE | `/api/admin/notifications/clear-all-read` | admin-session (notifications:delete) | Delete all read in-scope notifications |
+| GET | `/api/admin/notifications/poll` | admin-session | Long-poll real-time notifications (feed campuran: notifikasi order + pengingat pengemasan pribadi `packing_reminder`, Current Policy branch scope) |
+| GET | `/api/admin/notifications` | admin-session (notifications:view) | List feed campuran: notifikasi order + pengingat pengemasan pribadi (paginated, isRead filter) |
+| PATCH | `/api/admin/notifications/{id}` | admin-session (notifications:edit) | Mark one item as read (notifikasi order maupun pengingat pribadi milik pemanggil) |
+| POST | `/api/admin/notifications/mark-all-read` | admin-session (notifications:edit) | Mark all in-scope items as read (kedua jenis) |
+| DELETE | `/api/admin/notifications/{id}` | admin-session (notifications:delete) | Delete one item (hard untuk notifikasi order, soft untuk pengingat pribadi) |
+| DELETE | `/api/admin/notifications/clear-all-read` | admin-session (notifications:delete) | Delete all read in-scope items (kedua jenis) |
+| POST | `/api/cron/packing-reminders` | secret-header `X-Cron-Secret` | Pengingat pengemasan harian 08.00 WIB per admin (Fase 7 #6) |
 | GET/POST | `/api/auth/*` | Better Auth (catch-all) | Admin auth endpoints |
 | GET | `/uploads/{path...}` | none | Serve an uploaded file |
 
@@ -259,6 +260,8 @@ Pengecualian yang diketahui (lihat
 `GET /api/admin/orders` remains orders:view + current Branch Scope. `fulfillment=delivery` accepts `queue=actionable|monitoring|completed|all` (default actionable), `stage=<exact business label>`, `branchId`, `search`, `from`, `to`, and `page`. Delivery filters intersect authorized evidence before pagination; invalid queue/stage/date values return 400. Own-branch scope ignores a client branch override. Delivery rows add `stage:{label,guidance,terminal}`. Pagination is `{page,limit:20,total,baseTotal,totalPages}`, where baseTotal removes only creation dates, not scope/queue/stage/search/branch filters.
 
 `fulfillment=pickup` retains order-status and pickup-date filtering; omitted fulfillment retains general search/history. Lists have no default creation-date restriction and sort by createdAt then ID ascending, with fixed 20-row pages. UI Orders defaults to Delivery; Pickup and Semua remain separate contexts. [Workflow details](features/admin-delivery-workflow.md).
+
+Filter **`reminder=packing`** (Fase 7 #6) hanya sah bersama `fulfillment=delivery` + `queue=actionable` + `stage=Siapkan%20barang`; kombinasi lain, nilai tak dikenal, atau parameter `reminder` ganda ditolak `400`. Server menghitung batas eksklusif **`orders.createdAt < 00.00 WIB hari request`** dari `getPackingWindow(new Date())` — bukan dari notifikasi maupun tanggal browser — lalu menerapkannya sebelum pagination bersama evaluasi tahap/queue yang sama dengan daftar kerja. Jumlah terkini ditampilkan sebelum pagination; mengubah tab/queue/stage/tanggal manual melepas filter secara terlihat dan kembali ke halaman 1. Nilai `reminder` tidak memperluas scope: Branch Scope dan seluruh pembatas lain tetap.
 
 ## Admin — Delivery workflow projection
 
@@ -624,6 +627,14 @@ Admin branch POST/PUT requires verified `shippingProvinceId`, `shippingCityId`, 
 - **Response**: 503 `{ success: false, error: "Cron not configured" }`; 401 `{ success: false, error: "Unauthorized" }`; 503 `{ success: false, error: "Sweep unavailable" }`; 200 `{ success: true, limit, projected, emailJobsCreated, notificationsCreated, claimed, sent, retry, failed, superseded }`
 - **Notes**: The route is a thin HTTP adapter with no query/provider call. The sweep service recovers missing facts for orders with `order_communication_version >= 1` (delivery ready/in-transit/delivered/manual-close, pickup ready/completed), materialises exactly one email job per `(orderId, kind)` and one `delivery_ready` notification (checkpoint = exactly-once), then claims due jobs atomically with a five-minute lease and dispatches them in the same request budget. Attempts are recorded before SMTP; 1 initial attempt + max 3 retries, five-minute retry delay; definitive failures stop, temporary/uncertain results retry within the same budget. Email content is rendered from stored order data and links to the storefront order detail. Email failures never change payment/order status. See `docs/features/order-communications.md` and `docs/deployment-docs/order-communications.md`.
 
+#### `POST` `/api/cron/packing-reminders`
+- **Auth**: secret-header (`X-Cron-Secret` vs `process.env.CRON_SECRET`) — **503** bila env belum diset, **401** pada mismatch. Autentikasi mesin terpisah: sesi admin **tidak** membuka trigger ini.
+- **Purpose**: Pemeriksaan pengemasan harian (Fase 7 #6): setiap hari kalender pukul **08.00 Asia/Jakarta**, menghitung Branch Order delivery yang belum dikemas (dibuat sebelum 00.00 WIB hari tersebut) per admin aktif sesuai akses, lalu menyimpan satu ringkasan pribadi per admin (kunci unik jenis + tanggalWib + adminId).
+- **Params**: — (query apa pun ditolak `400`; endpoint tidak pernah menerima tanggal/jumlah/pengguna/cabang dari pemanggil)
+- **Body**: none — body tidak kosong ditolak `400`
+- **Response**: 503 `{ success: false, error: "Cron not configured" }`; 401 `{ success: false, error: "Unauthorized" }`; 400 query/body asing; 503 `{ success: false, error: "Packing reminders unavailable" }` bila gagal/sebagian belum tersimpan; 200 `{ success: true, kind, dayKey, recipientsTotal, processed, positive, zero, skipped, remaining, completed, checkedAt, durationMs }` untuk semua hasil terencana (`not_due` | `no_op` | `processed` | `partial` | `day_changed`).
+- **Notes**: Idempoten dan aman diulang: sebelum 08.00 WIB `not_due` tanpa pekerjaan, hari yang sudah lengkap `no_op` tanpa memindai ulang order, dan penyusulan dalam hari WIB yang sama hanya memproses penerima `pending` (pembaruan bersyarat `status = 'pending'` tidak me-reset status baca/hapus atau menimpa angka lama). Daftar penerima dibekukan saat klaim harian atomik (`packing_reminder_run.dayKey` UNIQUE); pergantian tanggal WIB sebelum commit membatalkan batch (`day_changed`) tanpa susulan lintas hari. Hasil nol tetap disimpan sebagai bukti pemeriksaan tuntas tetapi tidak pernah muncul di feed. Penerima = irisan grant `orders:view` + `notifications:view` berdasarkan cakupan server (Home Branch hilang pada scope own → fail closed). Route adalah adapter HTTP tipis tanpa query; log `info`/`error` terstruktur tanpa token, data customer, atau daftar ID pesanan. Skema: migration `0061_secret_thunderbolt.sql`. Wrapper: `deployment/common/cron/packing-reminders.sh` (lihat `docs/deployment-docs/README.md`).
+
 #### `POST` `/api/cron/sweep-reservations`
 - **Auth**: secret-header (`X-Cron-Secret` vs `process.env.CRON_SECRET`) — **503** if env unset, **401** on mismatch
 - **Purpose**: Sales-Order safety-net sweep for orders whose outcome was missed.
@@ -917,16 +928,16 @@ Admin branch POST/PUT requires verified `shippingProvinceId`, `shippingCityId`, 
 #### `GET` `/api/admin/orders`
 - **Auth**: admin-session (guard: orders `view`)
 - **Purpose**: List orders with customer/branch summary and per-order item count, scoped by the Current Policy's Branch Scope.
-- **Params**: `status` (exact match), `branchId` (all-branch scope only — optional filter; own-branch scope ignores it and pins to the Home Branch), `from` / `to` (date range on `createdAt`; `to` inclusive by +1 day), `pickupFrom` / `pickupTo` (date range on `pickupDate`; `to` inclusive by +1 day; orders with NULL `pickupDate` are excluded when either is set), `search` (ilike on `orders.id`, `clients.name`, or `orders.contactPhone`), `page` (default 1), `limit` (default 20)
+- **Params**: `status` (exact match), `branchId` (all-branch scope only — optional filter; own-branch scope ignores it and pins to the Home Branch), `from` / `to` (date range on `createdAt`; `to` inclusive by +1 day), `pickupFrom` / `pickupTo` (date range on `pickupDate`; `to` inclusive by +1 day; orders with NULL `pickupDate` are excluded when either is set), `search` (ilike on `orders.id`, `clients.name`, or `orders.contactPhone`), `page` (default 1), `limit` (default 20), `reminder` (`packing`, hanya `fulfillment=delivery` + `queue=actionable` + `stage=Siapkan barang`; kombinasi lain → `400`)
 - **Body**: none
 - **Response**: 200 `{ success: true, data: [{ ...orders, customer: {id,name,email}, branch: {id,name,city}, itemCount, stockNeedsReview }], pagination: { page, limit, total, totalPages } }`; 500 `{ success: false, error: "Failed to fetch orders" }`
-- **Notes**: Branch scope comes from the Current Policy via `branchScopeFromAuthorization` — `scope.mode === "own"` pins `orders.branchId` to the server-trusted Home Branch regardless of any client-supplied `branchId`; all-branch scope filters by the `branchId` param when supplied. An own-branch grant without a Home Branch fails closed (403). N+1 item-count query per order.
+- **Notes**: Branch scope comes from the Current Policy via `branchScopeFromAuthorization` — `scope.mode === "own"` pins `orders.branchId` to the server-trusted Home Branch regardless of any client-supplied `branchId`; all-branch scope filters by the `branchId` param when supplied. An own-branch grant without a Home Branch fails closed (403). N+1 item-count query per order. Filter `reminder=packing` (Fase 7 #6) menghitung batas eksklusif `orders.createdAt < 00.00 WIB hari request` dari `getPackingWindow(new Date())` di server — bukan dari notifikasi/tanggal browser — dan menerapkannya sebelum pagination dengan evaluasi tahap/queue daftar kerja yang sama. Jumlah terkini (bukan angka pesan pengingat) dihitung dari kondisi saat request. Invalid → `400`.
 
 #### `GET` `/api/admin/orders/export`
 - **Status**: Fase 5A — **dalam implementasi (belum diverifikasi)**. Rincian kolom, aturan SUM, privasi, dan limit ada di [`docs/features/order-export.md`](features/order-export.md).
 - **Auth**: admin-session (`guard("order_exports", "view")` + `canExportOrders(ctx.policy)` — System Owner bypass, atau HQ/custom role dengan `order_exports:view:global` **dan** `orders:view:all_branches`; role sistem `admin` cabang ditolak).
 - **Purpose**: Mengalirkan (stream) baris item pesanan yang terbukti pernah lunas sesuai filter tab aktif `/admin/orders` untuk seluruh halaman hasil backend agar browser Web Worker membentuk file `.xlsx` lokal (sheet tunggal `Pesanan`, 39 kolom `A–AM`). Server tidak membentuk atau menyimpan buffer workbook.
-- **Params**: Paritas filter `GET /api/admin/orders` tanpa pagination (`page` dan `limit` diabaikan): `fulfillment` (`delivery` | `pickup` | kosong untuk Semua), `queue` (`actionable|monitoring|completed|all`, hanya `delivery`), `stage` (label tahap delivery, hanya `delivery`), `status` (hanya non-`delivery`), `issues` (`1|0|true|false`), `branchId`, `search`, `from`, `to` (berdasarkan `orders.createdAt`; batas `to` mempertahankan paritas daftar — eksklusif pada `delivery`, inklusif `+1 hari` pada umum/pickup), `pickupFrom`, `pickupTo` (hanya non-`delivery`). Parameter asing/duplikat/lintas-tab/tanggal tidak valid atau rentang terbalik ditolak `400 INVALID_FILTER`.
+- **Params**: Paritas filter `GET /api/admin/orders` tanpa pagination (`page` dan `limit` diabaikan): `fulfillment` (`delivery` | `pickup` | kosong untuk Semua), `queue` (`actionable|monitoring|completed|all`, hanya `delivery`), `stage` (label tahap delivery, hanya `delivery`), `status` (hanya non-`delivery`), `issues` (`1|0|true|false`), `branchId`, `search`, `from`, `to` (berdasarkan `orders.createdAt`; batas `to` mempertahankan paritas daftar — eksklusif pada `delivery`, inklusif `+1 hari` pada umum/pickup), `pickupFrom`, `pickupTo` (hanya non-`delivery`), `reminder` (`packing`, hanya `delivery` + `queue=actionable` + `stage=Siapkan barang`). Parameter asing/duplikat/lintas-tab/tanggal tidak valid atau rentang terbalik ditolak `400 INVALID_FILTER`.
 - **Body**: none
 - **Response**:
   - Header umum: `Cache-Control: private, no-store` (dan `x-request-id` dari `withRequestContext`); respons `200` menambahkan `Content-Type: application/x-ndjson; charset=utf-8` dan `X-Content-Type-Options: nosniff`.
@@ -936,7 +947,7 @@ Admin branch POST/PUT requires verified `shippingProvinceId`, `shippingCityId`, 
     2. `{"type":"row","seq":<1..N>,"row":[<39 nilai string|null>]}` (ID dan nominal uang dikirim sebagai string tanpa pembulatan; nominal order/grup sekali pada baris pertama terkait, pengulangan `null`)
     3. `{"type":"end","items":<N>,"orders":<M>}` (hanya jika selesai normal)
     4. `{"type":"error","code":"capacity"|"internal"}` (event terminal bila gagal setelah `200`, tanpa `end`)
-- **Notes**: `dynamic = "force-dynamic"`. Pembacaan menggunakan satu transaksi `REPEATABLE READ READ ONLY` dengan pull-driven backpressure (`ReadableStream` `highWaterMark: 0`, batch repository default 200 / maks 1000) dan melepas transaksi/koneksi saat selesai atau dibatalkan (`request.signal`). Batas baris satu sheet `MAX_EXPORT_ITEMS = 1_048_575` (tidak pernah memotong hasil diam-diam). Tidak pernah mengirim PII customer, kode pickup, token, payload provider, atau kode promo literal (hanya kode tersamar + `codeId`). Log server (`admin-orders-export`) hanya mencatat `userId`, `items`, `orders`, `durationMs`, dan `outcome`. Catatan DB: migrasi `0059_reflective_captain_midlands.sql` yang mengubah CHECK constraint `admin_role_grant` masih tertahan review karena drift.
+- **Notes**: `dynamic = "force-dynamic"`. Pembacaan menggunakan satu transaksi `REPEATABLE READ READ ONLY` dengan pull-driven backpressure (`ReadableStream` `highWaterMark: 0`, batch repository default 200 / maks 1000) dan melepas transaksi/koneksi saat selesai atau dibatalkan (`request.signal`). Batas baris satu sheet `MAX_EXPORT_ITEMS = 1_048_575` (tidak pernah memotong hasil diam-diam). Tidak pernah mengirim PII customer, kode pickup, token, payload provider, atau kode promo literal (hanya kode tersamar + `codeId`). Log server (`admin-orders-export`) hanya mencatat `userId`, `items`, `orders`, `durationMs`, dan `outcome`. Filter `reminder=packing` (Fase 7 #6) memakai batas eksklusif **00.00 WIB hari request** yang sama dengan daftar (server-side, sebelum perhitungan), tetap tunduk pada seluruh pembatas tambahan export termasuk izin `order_exports:view` — parameter tidak pernah memperluas scope atau melepas pembatas. Kolom Excel dan aturan dasar Fase 5 tidak berubah. Catatan DB: migrasi `0059_reflective_captain_midlands.sql` yang mengubah CHECK constraint `admin_role_grant` masih tertahan review karena drift.
 
 #### `GET` `/api/admin/orders/{id}`
 - **Auth**: admin-session (guard: orders `view`)
@@ -1162,45 +1173,45 @@ Admin branch POST/PUT requires verified `shippingProvinceId`, `shippingCityId`, 
   - With `since` and new rows exist: 200 `{ success: true, data: NotificationListItem[], unreadCount: N, serverNow: "<latest-createdAt-or-db-now>" }`
   - With `since` and no new rows within ~25s: 200 `{ success: true, data: [], unreadCount: N, serverNow: "<db-now-iso>" }`
   - 401 if no session; 500 on error
-- **Notes**: `dynamic = "force-dynamic"`. Scope is enforced server-side from the Current Policy: own-branch scope only receives notifications for the server-pinned Home Branch; all-branch scope receives notifications for all branches. An own-branch grant without a Home Branch fails closed (403), never widening to all-branch. The client reconnects immediately after every response, using `serverNow` as the next `since` value. The in-memory pending-poll broadcaster (`apps/admin/src/lib/notification-broadcaster.ts`) wakes matching listeners when a new notification row is inserted.
+- **Notes**: `dynamic = "force-dynamic"`. Scope is enforced server-side from the Current Policy: own-branch scope only receives notifications for the server-pinned Home Branch; all-branch scope receives notifications for all branches. An own-branch grant without a Home Branch fails closed (403), never widening to all-branch. Feed sejak Fase 7 #6 bersifat **campuran**: hasil pengingat pengemasan pribadi (tipe `packing_reminder`, id deterministik `packing-reminder:<dayKey>:<adminId>`) digabung dengan notifikasi order **sebelum** sorting/filter/pagination, dan hanya baris milik pemanggil yang terlihat (tidak ada payload pribadi lintas pengguna pada kanal broadcaster). Item pengingat difilter memakai `checkedAt` sebagai stempel `createdAt` kanonik sehingga poll `since` dan pagination tetap konsisten. Hak pengiriman di-recheck dari Current Policy **saat respons**, bukan hanya saat mulai menunggu — izin yang dicabut selama poll menyembunyikan pesan/angka lama tanpa membocorkannya. The in-memory pending-poll broadcaster (`apps/admin/src/lib/notification-broadcaster.ts`) wakes matching listeners when a new notification row is inserted.
 
 #### `GET` `/api/admin/notifications`
 - **Auth**: admin-session (`notifications:view`)
-- **Purpose**: Paginated list of notifications for the full `/admin/notifications` page.
+- **Purpose**: Paginated list of the mixed feed (notifikasi order + pengingat pengemasan pribadi) for the full `/admin/notifications` page.
 - **Params**: `isRead` (`"all"` | `"read"` | `"unread"`, default `"all"`), `page` (int, default `1`), `limit` (int, default `20`, max `100`)
 - **Body**: none
 - **Response**: 200 `{ success: true, data: NotificationListItem[], pagination: { page, limit, total, totalPages } }`; 401/403/500 on error
-- **Notes**: Scope comes from the Current Policy: own-branch scope is pinned to the server-pinned Home Branch; all-branch scope sees all. Each row includes joined `branch` and `order` details (customer name, order status, total).
+- **Notes**: Scope comes from the Current Policy: own-branch scope is pinned to the server-pinned Home Branch; all-branch scope sees all. Sejak Fase 7 #6, hasil pengingat pengemasan pribadi (tipe `packing_reminder`) milik pemanggil digabung dengan notifikasi order **sebelum** sorting terbaru (ID stabil saat waktu sama), filter baca dan pagination — satu pesan pengingat menambah badge satu, bukan satu per pesanan. Baris notifikasi order tetap menyertakan join `branch` dan `order` (customer name, order status, total); baris pengingat tidak memiliki `orderId` dan menampilkan cakupan asal (nama cabang / `Semua cabang` / `—`). Hasil nol tidak pernah muncul; baris pending/skipped/soft-deleted tidak terlihat.
 
 #### `PATCH` `/api/admin/notifications/{id}`
 - **Auth**: admin-session (`notifications:edit`)
-- **Purpose**: Mark a single notification as read.
-- **Params**: `{id}` — notification id
+- **Purpose**: Mark a single feed item as read (notifikasi order maupun pengingat pengemasan pribadi).
+- **Params**: `{id}` — notification id atau id pengingat pribadi `packing-reminder:<dayKey>:<adminId>`
 - **Body**: none
-- **Response**: 200 `{ success: true }`; 404 if notification not found or not in scope; 401/403/500 on error
-- **Notes**: Updates `isRead = true`, `readAt = now()`, `updatedAt = now()`.
+- **Response**: 200 `{ success: true }`; 404 if the item is not found, not in scope, **atau bukan milik pemanggil** (keberadaan pesan admin lain tidak dibocorkan); 401/403/500 on error
+- **Notes**: Server mengidentifikasi jenis item dari format id. Notifikasi order: `isRead = true`, `readAt = now()`, `updatedAt = now()`. Pengingat pengemasan: status baca pribadi `is_read`/`read_at` hanya untuk admin pemanggil — tidak pernah memengaruhi pengingat admin lain atau tahap order. Id `pending`/`skipped`/soft-deleted tetap 404.
 
 #### `POST` `/api/admin/notifications/mark-all-read`
 - **Auth**: admin-session (`notifications:edit`)
-- **Purpose**: Mark every unread notification in the user's scope as read.
+- **Purpose**: Mark every unread feed item in the user's scope as read (kedua jenis: notifikasi order + pengingat pengemasan pribadi milik pemanggil).
 - **Body**: none
 - **Response**: 200 `{ success: true, updated: N }`; 401/403/500 on error
-- **Notes**: The bell dropdown and the `/admin/notifications` page both call this on open (per product decision).
+- **Notes**: The bell dropdown and the `/admin/notifications` page both call this on open (per product decision). Untuk pengingat pengemasan, hanya baris milik pemanggil yang ditandai — rekan satu cabang tidak terpengaruh.
 
 #### `DELETE` `/api/admin/notifications/{id}`
 - **Auth**: admin-session (`notifications:delete`)
-- **Purpose**: Delete a single notification.
-- **Params**: `{id}` — notification id
+- **Purpose**: Delete a single feed item.
+- **Params**: `{id}` — notification id atau id pengingat pribadi `packing-reminder:<dayKey>:<adminId>`
 - **Body**: none
-- **Response**: 200 `{ success: true }`; 404 if not found or not in scope; 401/403/500 on error
-- **Notes**: Hard delete; no audit trail is kept for notification deletions.
+- **Response**: 200 `{ success: true }`; 404 if not found, not in scope, or not owned by the caller; 401/403/500 on error
+- **Notes**: Notifikasi order: hard delete, no audit trail is kept for notification deletions. Pengingat pengemasan (Fase 7 #6): **soft delete** (`deleted_at`) — menghilang dari tampilan pemanggil tanpa menghapus bukti idempotensi job; penghapusan tidak memicu pengiriman ulang dan tidak memengaruhi pengingat admin lain.
 
 #### `DELETE` `/api/admin/notifications/clear-all-read`
 - **Auth**: admin-session (`notifications:delete`)
-- **Purpose**: Bulk delete all already-read notifications in the user's scope.
+- **Purpose**: Bulk delete all already-read feed items in the user's scope (kedua jenis).
 - **Body**: none
 - **Response**: 200 `{ success: true, deleted: N }`; 401/403/500 on error
-- **Notes**: Used by the "Hapus Dibaca" button on `/admin/notifications`.
+- **Notes**: Used by the "Hapus Dibaca" button on `/admin/notifications`. Pengingat pengemasan yang sudah dibaca dihapus lunak (soft delete) milik pemanggil saja.
 
 ---
 

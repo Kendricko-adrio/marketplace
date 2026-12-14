@@ -98,7 +98,7 @@ async function exportOrdersHandler(request: Request): Promise<Response> {
 
   if (preflightResult.kind === "empty") {
     log.info(
-      `orders export kosong (userId ${ctx.user.id}, items 0, orders 0, durationMs ${Date.now() - startedAt}, outcome empty)`
+      `orders export kosong (userId ${ctx.user.id}, reminder ${filters.reminder ?? "none"}, items 0, orders 0, durationMs ${Date.now() - startedAt}, outcome empty)`
     );
     return new Response(null, {
       status: 204,
@@ -148,7 +148,7 @@ async function exportOrdersHandler(request: Request): Promise<Response> {
       return;
     }
     log.info(
-      `orders export selesai (userId ${ctx.user.id}, items ${stats.items}, orders ${stats.orders}, durationMs ${durationMs}, outcome ${stats.outcome})`
+      `orders export selesai (userId ${ctx.user.id}, reminder ${filters.reminder ?? "none"}, items ${stats.items}, orders ${stats.orders}, durationMs ${durationMs}, outcome ${stats.outcome})`
     );
   };
 

@@ -22,6 +22,7 @@ describe("parseOrderListFilters", () => {
       pickupFrom: null,
       pickupTo: null,
       search: "ORD-1",
+      reminder: null,
     });
 
     expect(
@@ -43,6 +44,7 @@ describe("parseOrderListFilters", () => {
       pickupFrom: "2026-12-13",
       pickupTo: "2026-12-13",
       search: null,
+      reminder: null,
     });
 
     expect(
@@ -62,7 +64,46 @@ describe("parseOrderListFilters", () => {
       pickupFrom: null,
       pickupTo: null,
       search: null,
+      reminder: null,
     });
+  });
+
+  it("menerima URL pengingat pengemasan kanonik dengan paritas mode list dan export", () => {
+    const canonical =
+      "fulfillment=delivery&queue=actionable&stage=Siapkan+barang&reminder=packing";
+    const expected = {
+      fulfillment: "delivery",
+      queue: "actionable",
+      issuesOnly: false,
+      stage: "Siapkan barang",
+      status: null,
+      branchId: null,
+      from: null,
+      to: null,
+      pickupFrom: null,
+      pickupTo: null,
+      search: null,
+      reminder: "packing",
+    } as const;
+    expect(
+      parseOrderListFilters(new URLSearchParams(canonical), "list")
+    ).toEqual(expected);
+    expect(
+      parseOrderListFilters(new URLSearchParams(canonical), "export")
+    ).toEqual(expected);
+
+    // Antrean boleh implisit (default actionable); issues/cabang/search boleh
+    // menyempit dan tetap dibawa sampai query export.
+    const narrowed = parseOrderListFilters(
+      new URLSearchParams(
+        "fulfillment=delivery&stage=Siapkan+barang&reminder=packing&issues=1&branchId=br-1&search=ORD-1"
+      ),
+      "export"
+    );
+    expect(narrowed?.reminder).toBe("packing");
+    expect(narrowed?.issuesOnly).toBe(true);
+    expect(narrowed?.branchId).toBe("br-1");
+    expect(narrowed?.search).toBe("ORD-1");
   });
 
   it("menjaga paritas filter antara mode list dan export untuk query valid", () => {
@@ -70,6 +111,7 @@ describe("parseOrderListFilters", () => {
       "fulfillment=delivery&queue=all&from=2026-12-13&to=2026-12-13",
       "fulfillment=pickup&status=processing&branchId=br-2&issues=1",
       "search=08123&from=2026-12-01&to=2026-12-15",
+      "fulfillment=delivery&queue=actionable&stage=Siapkan+barang&reminder=packing&branchId=br-2&search=ORD",
     ];
     for (const query of queries) {
       expect(
@@ -99,6 +141,15 @@ describe("parseOrderListFilters", () => {
     "branchId=br-1&branchId=br-2",
     "search=+++",
     "unknownParam=1",
+    "fulfillment=delivery&queue=monitoring&stage=Siapkan+barang&reminder=packing",
+    "fulfillment=delivery&queue=actionable&stage=Barang+siap&reminder=packing",
+    "fulfillment=delivery&queue=actionable&stage=Siapkan+barang&reminder=packing&from=2026-12-13",
+    "fulfillment=delivery&queue=actionable&stage=Siapkan+barang&reminder=packing&to=2026-12-13",
+    "fulfillment=delivery&queue=actionable&reminder=packing",
+    "fulfillment=pickup&reminder=packing",
+    "reminder=packing",
+    "fulfillment=delivery&queue=actionable&stage=Siapkan+barang&reminder=daily",
+    "fulfillment=delivery&queue=actionable&stage=Siapkan+barang&reminder=",
   ])("menolak filter export tidak valid atau lintas mode: %s", (query) => {
     expect(parseOrderListFilters(new URLSearchParams(query), "export")).toBeNull();
   });
@@ -107,6 +158,40 @@ describe("parseOrderListFilters", () => {
     const params = new URLSearchParams();
     params.set("search", "ORD\0INJECT");
     expect(parseOrderListFilters(params, "export")).toBeNull();
+  });
+
+  it("menolak parameter reminder berulang (ambigu) pada mode list", () => {
+    expect(
+      parseOrderListFilters(
+        new URLSearchParams(
+          "fulfillment=delivery&queue=actionable&stage=Siapkan+barang&reminder=packing&reminder=packing"
+        ),
+        "list"
+      )
+    ).toBeNull();
+  });
+
+  it("mode list: reminder=packing menolak semua duplikasi ambigu, filter lintas mode, dan kombinasi bertentangan", () => {
+    const base =
+      "fulfillment=delivery&queue=actionable&stage=Siapkan+barang&reminder=packing";
+    const rejected = [
+      "&status=completed",
+      "&pickupFrom=2026-12-13",
+      "&pickupTo=2026-12-13",
+      "&queue=actionable",
+      "&stage=Siapkan+barang",
+      "&fulfillment=delivery",
+      "&issues=1&issues=0",
+      "&search=ORD&search=ORD",
+      "&branchId=br-1&branchId=br-1",
+    ];
+    for (const suffix of rejected) {
+      expect(
+        parseOrderListFilters(new URLSearchParams(base + suffix), "list")
+      ).toBeNull();
+    }
+    // Dasar tetap valid tanpa duplikasi/lintas mode.
+    expect(parseOrderListFilters(new URLSearchParams(base), "list")).not.toBeNull();
   });
 
   it("mempertahankan kompatibilitas URL lama pada mode list", () => {

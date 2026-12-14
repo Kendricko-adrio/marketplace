@@ -22,6 +22,8 @@ export interface OrderExportFilters {
   to?: string;
   pickupFrom?: string;
   pickupTo?: string;
+  /** Filter khusus pengingat pengemasan (Fase 7 #6): batas WIB dihitung server. */
+  reminder?: "packing";
 }
 
 export interface OrderExportProgress {
@@ -74,6 +76,9 @@ export function extractOrderExportFilters(
     filters.queue = query.get("queue") ?? "actionable";
     const stage = query.get("stage");
     if (stage) filters.stage = stage;
+    // Filter pengingat ikut ke export bila pengguna memang berhak — jangan
+    // mengunduh semua tanggal karena parameter diabaikan (Fase 7 #6).
+    if (query.get("reminder") === "packing") filters.reminder = "packing";
   } else {
     const status = query.get("status");
     if (status) filters.status = status;
@@ -118,6 +123,7 @@ export function buildOrderExportSearchParams(
   if (filters.fulfillment === "delivery") {
     if (filters.queue) params.set("queue", filters.queue);
     if (filters.stage) params.set("stage", filters.stage);
+    if (filters.reminder) params.set("reminder", "packing");
   } else if (filters.status) {
     params.set("status", filters.status);
   }

@@ -428,6 +428,13 @@
       "when": 1797171836560,
       "tag": "0060_curved_lockheed",
       "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1797179862453,
+      "tag": "0061_secret_thunderbolt",
+      "breakpoints": true
     }
   ]
 }

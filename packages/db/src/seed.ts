@@ -2012,6 +2012,61 @@ async function seed() {
     }
 
     // =====================
+    // SAMPLE PACKING REMINDERS (Fase 7 #6 — pengingat pengemasan)
+    // =====================
+    // Inert by construction: hasil untuk hari WIB KEMARIN dengan run yang
+    // sudah completed_at, sehingga cron harian tidak pernah mengirim ulang
+    // maupun membuat baris ganda (idempoten lewat kunci unik
+    // kind + day_key + admin_id). Angka adalah nilai contoh, BUKAN hasil
+    // evaluasi daftar kerja — seeder tidak menduplikasi logika tahap
+    // delivery yang dimiliki aplikasi admin.
+    console.log("📦 Creating sample packing reminder rows (inert)...");
+    const wibOffsetMs = 7 * 60 * 60 * 1000;
+    const wibDayKey = (instant: Date) =>
+      new Date(instant.getTime() + wibOffsetMs).toISOString().slice(0, 10);
+    const reminderDay = wibDayKey(new Date(Date.now() - 24 * 60 * 60 * 1000));
+    const reminderCheckedAt = new Date(
+      Date.parse(`${reminderDay}T01:00:00+07:00`)
+    );
+    await db.insert(schema.packingReminderRuns).values({
+      id: `packing-reminder:${reminderDay}`,
+      dayKey: reminderDay,
+      windowBefore: new Date(Date.parse(`${reminderDay}T00:00:00+07:00`)),
+      claimedAt: reminderCheckedAt,
+      completedAt: reminderCheckedAt,
+      createdAt: reminderCheckedAt,
+      updatedAt: reminderCheckedAt,
+    });
+    await db.insert(schema.packingReminderRecipients).values([
+      {
+        id: `packing-reminder:${reminderDay}:${hqId}`,
+        kind: "packing",
+        dayKey: reminderDay,
+        adminId: hqId,
+        scopeMode: "all",
+        scopeBranchId: null,
+        status: "done",
+        count: 2,
+        checkedAt: reminderCheckedAt,
+        createdAt: reminderCheckedAt,
+        updatedAt: reminderCheckedAt,
+      },
+      {
+        id: `packing-reminder:${reminderDay}:${adminId}`,
+        kind: "packing",
+        dayKey: reminderDay,
+        adminId,
+        scopeMode: "own",
+        scopeBranchId: branchIds[0],
+        status: "done",
+        count: 1,
+        checkedAt: reminderCheckedAt,
+        createdAt: reminderCheckedAt,
+        updatedAt: reminderCheckedAt,
+      },
+    ]);
+
+    // =====================
     // SAMPLE CART (multi-branch — items from different branches)
     // =====================
     console.log("🛒 Creating sample cart (multi-branch)...");

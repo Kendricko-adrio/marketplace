@@ -142,6 +142,46 @@ A "Notifikasi" link was added to `AdminSidebar` under `/admin/notifications`.
 - **Hard deletes**: deleting a notification removes the row permanently.
 - **Document title**: changes to `(N) Admin Dashboard` when unread count > 0.
 
+## Pengingat pengemasan harian (Fase 7 #6)
+
+Selain notifikasi order realtime di atas, feed admin memuat **pengingat pengemasan**: ringkasan pribadi hasil pemeriksaan harian. Setiap hari kalender pukul **08.00 Asia/Jakarta (WIB)**, termasuk akhir pekan, job cron menghitung pesanan delivery yang pada waktu pemeriksaan cocok dengan **Perlu dikerjakan → Siapkan barang** dan dibuat **sebelum 00.00 WIB hari pemeriksaan** (batas eksklusif `orders.createdAt`, tanpa batas bawah — bukan waktu lunas, waktu verifikasi, `updatedAt` atau umur 24 jam). Satuan hitungan adalah **Branch Order** unik per cabang: HQ menerima satu angka gabungan lintas cabang, admin cabang hanya angka cabangnya.
+
+Ini pengingat operasional, bukan penilaian keterlambatan. Pengecualian identik dengan daftar kerja: pickup, hari ini, belum lunas, belum terverifikasi, terblokir, batal, sudah dikemas, sudah booking, dikirim atau selesai tidak dihitung. Angka pada pesan adalah kondisi **saat pemeriksaan** dan tidak berubah; daftar tujuan klik selalu dihitung ulang dari kondisi terkini menurut tanggal klik WIB.
+
+### Pemicu dan idempotensi
+
+- Endpoint mesin `POST /api/cron/packing-reminders` (header `X-Cron-Secret`, autentikasi terpisah — sesi admin tidak membuka trigger). Wrapper: `deployment/common/cron/packing-reminders.sh`; contoh jadwal `deployment/staging/packing-reminders.cron` dan `deployment/production/packing-reminders.cron` (pemicu tiap menit; job no-op di luar jendela). Endpoint tidak menerima tanggal/jumlah/pengguna/cabang dari pemanggil.
+- Sebelum 08.00 WIB job tidak berjalan; hari yang sudah lengkap menjadi no-op **tanpa memindai ulang order**; kegagalan/resp hilang diulang aman dalam hari WIB yang sama dan hanya memproses penerima yang belum tuntas. Tidak ada susulan untuk tanggal yang sudah lewat; pemeriksaan sukses dengan nol bukan kegagalan.
+- Satu pesan per admin per hari (kunci unik `kind + day_key + admin_id`). Hasil **nol tetap disimpan** sebagai bukti pemeriksaan tuntas, tetapi tidak pernah muncul di feed/badge. Pesanan tersisa diingatkan lagi esok hari.
+
+### Data model
+
+Dua tabel baru (migration `0061_secret_thunderbolt.sql`, schema `packages/db/src/schema/packing-reminders.ts`) — sengaja terpisah dari tabel `notifications` yang mewajibkan satu order dan satu cabang, karena ringkasan HQ lintas cabang tidak punya order pemilik tunggal dan status baca/hapus harus pribadi per admin:
+
+- `packing_reminder_run` — satu baris per hari kalender WIB (`day_key` UNIQUE mencegah dua worker membentuk daftar penerima berbeda); membekukan `window_before` (00.00 WIB) dan menandai `completed_at`.
+- `packing_reminder_recipient` — hasil per (jenis, `day_key`, `admin_id`) dengan kunci unik; `status` `pending → done | skipped` monoton (pembaruan bersyarat `status = 'pending'` membuat retry tidak me-reset status baca/hapus atau menimpa angka lama); `count`, `checked_at`, `is_read`/`read_at` pribadi, `deleted_at` lunak (hapus dari tampilan tanpa menghilangkan bukti idempotensi).
+
+Seeder menyertakan baris contoh inert agar `db:reset && db:seed` menghasilkan DB yang bisa diuji.
+
+### RBAC dan cakupan
+
+Penerima = irisan grant **`orders:view` dan `notifications:view`** berdasarkan cakupan server (module `apps/admin/src/features/packing-reminders/packing-reminder-access.ts`); hak mengemas tidak disyaratkan. Kedua grant all_branches → satu ringkasan gabungan (`scope.mode = "all"`); salah satu own_branch → ringkasan cabang dengan Home Branch yang dipin server (Home Branch hilang → fail closed, tidak pernah melebar ke all). System Owner mengikuti bypass `authorize`. Feed, badge, poll dan mutasi memvalidasi ulang hak terkini dari Current Policy — akses yang dicabut menyembunyikan pesan dan angka lama tanpa membocorkannya.
+
+### Permukaan UI
+
+Feed bersifat **campuran**: hasil pribadi digabung dengan notifikasi order **sebelum** sorting terbaru, filter baca dan pagination (union `NotificationListItem`; tipe item `packing_reminder`, id deterministik `packing-reminder:<dayKey>:<adminId>` yang tidak bertabrakan dengan UUID notifikasi).
+
+- **Lonceng**: judul `Pengingat pengemasan`, isi `Ada N pesanan delivery yang belum dikemas.`, keterangan `Diperiksa <tanggal>, <jam> WIB`, aksi utama **Lihat pesanan** (copy dari `apps/admin/src/components/PackingReminderContent.tsx` — satu sumber untuk lonceng dan riwayat). Satu pesan menambah badge satu, bukan satu per pesanan.
+- **Riwayat `/admin/notifications`**: baris ringkasan (bukan detail order palsu) dengan cakupan asal (nama cabang / `Semua cabang` / `—`); mengikuti filter baca dan pagination existing. Pada lebar < xl, jam WIB dan aksi **Lihat pesanan** tampil di sel pertama baris pengingat (satu CTA/jam yang dapat diakses pada setiap lebar) dan header halaman menumpuk sampai xl agar judul tidak terampatkan oleh kelompok aksi.
+- **Klik** (dari lonceng maupun riwayat): membuka `PACKING_REMINDER_LIST_URL` = Pesanan → Delivery → Perlu dikerjakan → Siapkan barang dengan filter `reminder=packing` di halaman 1. Daftar memakai batas eksklusif `orders.createdAt < 00.00 WIB` **tanggal klik**, bukan tanggal pesan — klik pesan lama tetap relevan. UI menampilkan keterangan bahwa jumlah bisa berubah sejak pengingat dikirim, dan aksi **Hapus filter pengingat** melepas batas khusus secara terlihat.
+- **Baca/hapus pribadi**: membuka lonceng menandai item milik sendiri dibaca; hapus pengingat bersifat soft delete dan hanya memengaruhi akun sendiri — rekan satu cabang tidak terpengaruh. Kontrak HTTP mutasi existing tidak berubah (lihat [API reference](../api-reference.md)).
+
+### Catatan operasional tambahan
+
+- **Urutan rollout**: schema (migration `0061`) harus diterapkan **sebelum** versi aplikasi pembaca feed aktif — halaman notifikasi/admin yang membaca tabel baru sebelum schema tersedia akan mengembalikan error 500 pada feed. Sinkronisasi DB dev, akses remote dan aktivasi cron memerlukan izin tersendiri; sampai cron diaktifkan, tidak ada pengingat yang terkirim.
+- **Menghentikan pengiriman**: komentari/nonaktifkan baris cron — hasil harian yang sudah tersimpan tidak dihapus oleh job ataupun pemicu berikutnya, dan notifikasi order biasa tidak terpengaruh.
+- **Runbook lengkap** (pemasangan, retry aman, monitoring, stop): lihat [deployment README](../deployment-docs/README.md) bagian *Pengingat pengemasan*.
+
 ## Files changed / added
 
 - `packages/db/src/schema/notifications.ts` — new table
@@ -159,5 +199,10 @@ A "Notifikasi" link was added to `AdminSidebar` under `/admin/notifications`.
 - `apps/admin/src/app/admin/notifications/layout.tsx` — permission gate
 - `apps/admin/src/app/admin/notifications/page.tsx` — full notifications page
 - `apps/admin/src/app/api/admin/notifications/*` — API routes
+- `packages/db/src/schema/packing-reminders.ts` — tabel `packing_reminder_run` + `packing_reminder_recipient` (Fase 7 #6, migration `0061`)
+- `apps/admin/src/features/packing-reminders/*` — `packing-window.ts`, `run-packing-reminders-service.ts`, `packing-reminders-repository.ts`, `packing-reminder-access.ts`, `personal-reminder-feed-repository.ts`, `packing-reminder-feed-types.ts` (Fase 7 #6)
+- `apps/admin/src/app/api/cron/packing-reminders/route.ts` — endpoint mesin harian (Fase 7 #6)
+- `apps/admin/src/components/PackingReminderContent.tsx` — copy pesan pengingat (Fase 7 #6)
+- `deployment/common/cron/packing-reminders.sh` + `deployment/{staging,production}/packing-reminders.cron` — wrapper dan contoh jadwal (Fase 7 #6)
 - `docs/api-reference.md` — endpoint docs
 - `docs/features/notifications.md` — this document

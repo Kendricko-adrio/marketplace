@@ -47,6 +47,12 @@ export const seedCleanupEntries: ReadonlyArray<
   // leaves a claim/lease pointing at a removed business row.
   ["orderEmailJobs", schema.orderEmailJobs],
   ["orderCommunicationEvents", schema.orderCommunicationEvents],
+  // Packing reminders (Fase 7 #6). Recipients reference their run's day_key
+  // (CASCADE) and the admin user (CASCADE), but both are cleared explicitly
+  // BEFORE the run and before `users` so a seed reset never leaves result
+  // rows pointing at removed business rows.
+  ["packingReminderRecipients", schema.packingReminderRecipients],
+  ["packingReminderRuns", schema.packingReminderRuns],
   // New RBAC tables: grants before roles; roles after users because
   // users.role_id references admin_role with ON DELETE RESTRICT.
   // (The legacy permission table was dropped by migration 0018.)

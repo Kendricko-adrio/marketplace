@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createModuleLogger, withRequestContext } from "@/lib/logger";
 import { guard } from "@/lib/rbac/guard";
+import { toPolicy } from "@/lib/rbac/resolver";
 import { notificationScopeFromAuthorization, markAllRead } from "@/lib/notifications";
+import { personalFeedViewerFromPolicy } from "@/features/packing-reminders/personal-reminder-feed-repository";
 
 /**
  * Module logger untuk route ini: dibuat sekali di module scope, sedangkan
@@ -39,7 +41,10 @@ async function markAllNotificationsRead(
         { status: 403 }
       );
     }
-    const updated = await markAllRead(scope);
+    const updated = await markAllRead(
+      scope,
+      personalFeedViewerFromPolicy(ctx.user.id, toPolicy(ctx.policy))
+    );
     log.info(
       `notifications.mark_all_read (updated ${updated}, scope ${scope.mode}, outcome success)`
     );

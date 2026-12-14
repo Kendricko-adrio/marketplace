@@ -103,6 +103,17 @@ it.each([
   "other=1",
   "fulfillment=pickup&queue=all",
   "from=2026-12-14&to=2026-12-13",
+  // Fase 7 #6 — kombinasi reminder=packing yang bertentangan/ambigu.
+  "reminder=packing&reminder=packing",
+  "fulfillment=delivery&queue=actionable&stage=Siapkan%20barang&reminder=packing&reminder=packing",
+  "fulfillment=delivery&queue=monitoring&stage=Siapkan%20barang&reminder=packing",
+  "fulfillment=delivery&queue=actionable&stage=Barang%20siap&reminder=packing",
+  "fulfillment=delivery&queue=actionable&stage=Siapkan%20barang&reminder=packing&from=2026-12-13",
+  "fulfillment=delivery&queue=actionable&stage=Siapkan%20barang&reminder=packing&to=2026-12-13",
+  "fulfillment=delivery&queue=actionable&stage=Siapkan%20barang&reminder=packing&status=completed",
+  "fulfillment=delivery&queue=actionable&stage=Siapkan%20barang&reminder=packing&pickupFrom=2026-12-13",
+  "fulfillment=delivery&queue=actionable&stage=Siapkan%20barang&reminder=daily",
+  "fulfillment=pickup&reminder=packing",
 ])("menolak %s", async (query) => {
   const response = await request(query);
   expect(response.status).toBe(400);
@@ -169,7 +180,7 @@ it("meneruskan filter tab delivery dan semua ke repository tanpa pagination", as
   );
   expect(deliveryRes.status).toBe(200);
   await deliveryRes.text();
-  expect(mocks.rows.mock.calls[0][0]).toEqual({
+expect(mocks.rows.mock.calls[0][0]).toEqual({
     fulfillment: "delivery",
     queue: "monitoring",
     issuesOnly: true,
@@ -181,6 +192,7 @@ it("meneruskan filter tab delivery dan semua ke repository tanpa pagination", as
     pickupFrom: null,
     pickupTo: null,
     search: null,
+    reminder: null,
   });
 
   const allRes = await request("status=cancelled&from=2026-12-13&to=2026-12-13");
@@ -198,7 +210,30 @@ it("meneruskan filter tab delivery dan semua ke repository tanpa pagination", as
     pickupFrom: null,
     pickupTo: null,
     search: null,
+    reminder: null,
   });
+});
+
+it("menerima reminder=packing valid dan meneruskan filter pengingat ke repository tanpa pagination (Fase 7 #6)", async () => {
+  const response = await request(
+    "fulfillment=delivery&queue=actionable&stage=Siapkan%20barang&reminder=packing&branchId=br-1&search=ORD"
+  );
+  expect(response.status).toBe(200);
+  expect(mocks.rows).toHaveBeenCalledTimes(1);
+  expect(mocks.rows.mock.calls[0][0]).toMatchObject({
+    fulfillment: "delivery",
+    queue: "actionable",
+    stage: "Siapkan barang",
+    reminder: "packing",
+    branchId: "br-1",
+    search: "ORD",
+    from: null,
+    to: null,
+  });
+  // Batas WIB dihitung repository dari waktu request (`now`), bukan dari
+  // notifikasi/browser; route hanya membawa flag reminder.
+  expect(mocks.rows.mock.calls[0][0]).not.toHaveProperty("page");
+  expect(mocks.rows.mock.calls[0][0]).not.toHaveProperty("limit");
 });
 
 it.each(["reader", "signal"])(

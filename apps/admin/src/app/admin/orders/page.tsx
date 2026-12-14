@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useState, useTransition } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { AlertTriangle, Loader2 } from "lucide-react";
+import { AlertTriangle, FilterX, Loader2 } from "lucide-react";
 import { useAuth } from "@/providers/auth-provider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -91,6 +91,10 @@ function OrdersList() {
   const issuesOnly = query.get("issues") === "1";
   const page = Number(query.get("page") ?? 1);
   const urlSearch = query.get("search") ?? "";
+  // Filter pengingat pengemasan (Fase 7 #6): URL spec
+  // `/admin/orders?tab=delivery&queue=actionable&stage=Siapkan%20barang&reminder=packing`.
+  const reminderActive =
+    tab === "delivery" && query.get("reminder") === "packing";
   const [searchInput, setSearchInput] = useState(urlSearch);
   const [retryKey, setRetryKey] = useState(0);
   const [rows, setRows] = useState<Row[]>([]);
@@ -152,6 +156,15 @@ function OrdersList() {
       next.delete("status");
       next.delete("queue");
     }
+    // Mengganti tab, antrean, tahap, atau rentang tanggal manual melepas
+    // filter pengingat secara terlihat dan kembali ke halaman 1 — jangan
+    // diam-diam menggabungkan dua aturan tanggal.
+    if (
+      reminderActive &&
+      ["tab", "queue", "stage", "from", "to"].includes(key)
+    ) {
+      next.delete("reminder");
+    }
     if (key === "queue" && value === "followup") {
       router.push(
         `/admin/orders/follow-up?returnTo=${encodeURIComponent(currentUrl)}`,
@@ -204,7 +217,13 @@ function OrdersList() {
       } catch {
         if (active) {
           setRows([]);
-          setError("Daftar pesanan belum berhasil dimuat.");
+          // Copy error mode pengingat sesuai spec; mode biasa memakai pola
+          // existing halaman pesanan.
+          setError(
+            reminderActive
+              ? "Pesanan gagal dimuat."
+              : "Daftar pesanan belum berhasil dimuat."
+          );
         }
       } finally {
         if (active) setLoading(false);
@@ -228,8 +247,12 @@ function OrdersList() {
       query.get("to") ||
       query.get("pickupFrom") ||
       query.get("pickupTo") ||
+      query.get("reminder") ||
       (tab === "delivery" && queue !== "actionable"),
   );
+  // Error bukan nol: saat mode pengingat gagal memuat, baris jumlah tidak
+  // dirender sama sekali — pesan error + Coba lagi ada di AdminErrorBanner.
+  const reminderError = reminderActive && !loading && Boolean(error);
 
   return (
     <div className="min-w-0 space-y-4">
@@ -418,12 +441,47 @@ function OrdersList() {
         </p>
       )}
 
+      {reminderActive && (
+        <div
+          className={cn(
+            "flex flex-col gap-3 rounded-md border px-3 py-3 sm:flex-row sm:items-center sm:justify-between",
+            getStatusToneClassName("info"),
+          )}
+        >
+          <div className="space-y-1">
+            <p className="text-sm font-medium">
+              Filter aktif: Dibuat sebelum hari ini (WIB)
+            </p>
+            <p className="text-sm">
+              Daftar ini menampilkan pesanan yang masih perlu dikemas. Jumlahnya
+              bisa berubah sejak pengingat dikirim.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => change("reminder", "")}
+            className="shrink-0"
+          >
+            <FilterX className="mr-1.5 h-4 w-4" aria-hidden="true" />
+            Hapus filter pengingat
+          </Button>
+        </div>
+      )}
+
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <p role="status" className="text-sm text-muted-foreground">
-          {loading
-            ? "Memuat pesanan…"
-            : `${pagination.total} hasil dari ${pagination.baseTotal} tanpa batas tanggal · 20 per halaman`}
-        </p>
+        {!reminderError && (
+          <p role="status" className="text-sm text-muted-foreground">
+            {loading
+              ? reminderActive
+                ? "Memuat pesanan..."
+                : "Memuat pesanan…"
+              : reminderActive
+                ? `${pagination.total} pesanan yang masih perlu dikemas · 20 per halaman`
+                : `${pagination.total} hasil dari ${pagination.baseTotal} tanpa batas tanggal · 20 per halaman`}
+          </p>
+        )}
         {canExport && (
           <OrderExportButton
             filters={exportFilters}
@@ -460,9 +518,13 @@ function OrdersList() {
           isFiltered={hasActiveFilter}
           emptyMessage="Belum ada pesanan."
           filteredMessage={
-            issuesOnly
-              ? "Tidak ada pesanan bermasalah yang cocok. Sesuaikan filter atau pencarian."
-              : "Tidak ada pesanan yang cocok. Sesuaikan pekerjaan, tahap, pencarian atau tanggal."
+            reminderActive
+              ? urlSearch
+                ? "Tidak ada pesanan yang sesuai dengan filter."
+                : "Tidak ada pesanan dari hari sebelumnya yang perlu dikemas."
+              : issuesOnly
+                ? "Tidak ada pesanan bermasalah yang cocok. Sesuaikan filter atau pencarian."
+                : "Tidak ada pesanan yang cocok. Sesuaikan pekerjaan, tahap, pencarian atau tanggal."
           }
         />
       ) : (

@@ -185,6 +185,10 @@ services:
       # URL the admin app uses to call the store's internal endpoints
       # (/api/internal/order-complete). Uses the compose service DNS name.
       STORE_INTERNAL_URL: "http://store:3000"
+      # Cron secret for the admin packing-reminders job
+      # (POST /api/cron/packing-reminders, header X-Cron-Secret). Same value
+      # as the store cron secret; never place it in the crontab.
+      CRON_SECRET: ${CRON_SECRET}
     volumes:
       - uploads:/app/uploads
     extra_hosts:

@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createModuleLogger, withRequestContext } from "@/lib/logger";
 import { guard } from "@/lib/rbac/guard";
+import { toPolicy } from "@/lib/rbac/resolver";
 import {
   listNotifications,
   notificationScopeFromAuthorization,
 } from "@/lib/notifications";
+import { personalFeedViewerFromPolicy } from "@/features/packing-reminders/personal-reminder-feed-repository";
 
 // Force dynamic so query params and auth context are always fresh.
 export const dynamic = "force-dynamic";
@@ -62,6 +64,10 @@ async function listNotificationsHandler(request: NextRequest): Promise<Response>
       isRead,
       page,
       limit,
+      // Feed pribadi pengingat pengemasan digabung di library dengan izin
+      // yang sama (irisan orders:view × notifications:view) — route hanya
+      // membawa identitas penerima + Current Policy.
+      viewer: personalFeedViewerFromPolicy(ctx.user.id, toPolicy(ctx.policy)),
     });
 
     log.info(

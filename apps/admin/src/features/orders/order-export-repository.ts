@@ -46,6 +46,7 @@ import {
   type OrderExportMapperState,
   type OrderExportPromoInfo,
 } from "./order-export-mapper";
+import { getPackingWindow } from "@/features/packing-reminders/packing-window";
 import type { OrderListFilters } from "./order-list-filters";
 
 type DbClient = typeof appDb;
@@ -161,7 +162,11 @@ function buildEverPaidPredicate(tx: TxClient): SQL {
   )!;
 }
 
-function buildSqlFilterWhere(tx: TxClient, filters: OrderListFilters): SQL {
+function buildSqlFilterWhere(
+  tx: TxClient,
+  filters: OrderListFilters,
+  reminderBefore: Date | null
+): SQL {
   const everPaid = buildEverPaidPredicate(tx);
   if (filters.fulfillment === "delivery") {
     return and(
@@ -169,6 +174,7 @@ function buildSqlFilterWhere(tx: TxClient, filters: OrderListFilters): SQL {
         scope: { mode: "all" },
         branchId: filters.branchId,
         search: filters.search,
+        ...(reminderBefore ? { reminderBefore } : {}),
       }),
       ...buildDeliveryDateSqlConditions(filters.from, filters.to),
       everPaid
@@ -583,6 +589,7 @@ async function preflightDeliveryFilteredCapacity(
             stage: filters.stage,
             queue: filters.queue,
             issuesOnly: filters.issuesOnly,
+            requireActionable: filters.reminder === "packing",
           })
         ) {
           matchedOrderIds.push(row.order.id);
@@ -610,12 +617,13 @@ async function preflightDeliveryFilteredCapacity(
 async function produceSqlBatches(
   tx: TxClient,
   filters: OrderListFilters,
+  reminderBefore: Date | null,
   batchSize: number,
   maxItems: number,
   shouldStop: () => boolean,
   pushBatch: (rows: OrderExportRow[]) => Promise<boolean>
 ): Promise<void> {
-  const baseWhere = buildSqlFilterWhere(tx, filters);
+  const baseWhere = buildSqlFilterWhere(tx, filters, reminderBefore);
   const preflightCount = await countSqlMatchingItems(tx, baseWhere);
   if (preflightCount === 0 || shouldStop()) return;
   if (preflightCount > maxItems) {
@@ -722,12 +730,13 @@ async function produceSqlBatches(
 async function produceDeliveryFilteredBatches(
   tx: TxClient,
   filters: OrderListFilters,
+  reminderBefore: Date | null,
   batchSize: number,
   maxItems: number,
   shouldStop: () => boolean,
   pushBatch: (rows: OrderExportRow[]) => Promise<boolean>
 ): Promise<void> {
-  const baseWhere = buildSqlFilterWhere(tx, filters);
+  const baseWhere = buildSqlFilterWhere(tx, filters, reminderBefore);
   const sqlUpperBound = await countSqlMatchingItems(tx, baseWhere);
   if (sqlUpperBound === 0 || shouldStop()) return;
   if (sqlUpperBound > maxItems) {
@@ -838,6 +847,7 @@ async function produceDeliveryFilteredBatches(
           stage: filters.stage,
           queue: filters.queue,
           issuesOnly: filters.issuesOnly,
+          requireActionable: filters.reminder === "packing",
         })
       ) {
         const entityKey = row.order.orderGroupId ?? row.order.id;
@@ -1023,13 +1033,19 @@ function createExportRendezvousChannel(signal: AbortSignal): ExportRendezvousCha
  * `REPEATABLE READ READ ONLY`. Memori terikat pada satu batch (`batchSize`),
  * backpressure mengikuti kecepatan consumer, dan koneksi DB langsung dilepas
  * saat iterator selesai, `iterator.return()`, error, atau `signal` dibatalkan.
+ *
+ * Filter `reminder=packing` (Fase 7 #6) memakai batas eksklusif 00.00 WIB yang
+ * dihitung SERVER dari `now` (default waktu request) — predikat tahap Siapkan
+ * barang + antrean actionable sama dengan daftar kerja, dan seluruh pembatas
+ * export lain (ever-paid, kapasitas) tetap berlaku.
  */
 export async function* readOrderExportRows(
   filters: OrderListFilters,
   signal: AbortSignal,
   batchSize = DEFAULT_BATCH_SIZE,
   database: DbClient = appDb,
-  maxItems = MAX_EXPORT_ITEMS
+  maxItems = MAX_EXPORT_ITEMS,
+  now: () => Date = () => new Date()
 ): AsyncGenerator<OrderExportRow> {
   if (signal.aborted) {
     throw createAbortError(signal);
@@ -1040,13 +1056,19 @@ export async function* readOrderExportRows(
     Math.max(1, Math.trunc(batchSize))
   );
 
+  const reminderBefore =
+    filters.reminder === "packing" ? getPackingWindow(now()).before : null;
+
   const channel = createExportRendezvousChannel(signal);
   const onAbort = () => channel.close();
   signal.addEventListener("abort", onAbort, { once: true });
 
   const needsDeliveryStageFilter =
     filters.fulfillment === "delivery" &&
-    (filters.queue !== "all" || Boolean(filters.stage) || filters.issuesOnly);
+    (filters.reminder === "packing" ||
+      filters.queue !== "all" ||
+      Boolean(filters.stage) ||
+      filters.issuesOnly);
 
   const txPromise = database
     .transaction(
@@ -1055,6 +1077,7 @@ export async function* readOrderExportRows(
           await produceDeliveryFilteredBatches(
             tx,
             filters,
+            reminderBefore,
             effectiveBatchSize,
             maxItems,
             channel.shouldStop,
@@ -1064,6 +1087,7 @@ export async function* readOrderExportRows(
           await produceSqlBatches(
             tx,
             filters,
+            reminderBefore,
             effectiveBatchSize,
             maxItems,
             channel.shouldStop,

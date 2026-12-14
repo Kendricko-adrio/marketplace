@@ -5,6 +5,12 @@ import bcrypt from "bcryptjs";
 import dotenv from "dotenv";
 import { strFromU8, unzipSync } from "fflate";
 import { Pool } from "pg";
+// Modul murni (tanpa runtime DB/HTTP/config) untuk snapshot pricing fixture.
+import { buildPricingSnapshot } from "../../packages/db/src/versioned-pricing";
+import type {
+  DeliverySnapshotPayload,
+  PricingSnapshotPayloadProviderV2,
+} from "../../packages/db/src/schema/orders";
 
 dotenv.config({ path: ".env" });
 
@@ -126,7 +132,7 @@ function makePolicy(options: {
   };
 }
 
-function makeOrderListPayload(count = 1) {
+function makeOrderListPayload(count = 1, page = 2) {
   const data = Array.from({ length: count }, (_, idx) => ({
     id: `0012345${idx + 1}`,
     createdAt: "2026-12-13T10:00:00.000Z",
@@ -144,7 +150,7 @@ function makeOrderListPayload(count = 1) {
       total: count,
       baseTotal: count,
       totalPages: count > 0 ? 2 : 0,
-      page: 2,
+      page,
     },
   };
 }
@@ -469,6 +475,233 @@ test.describe("Admin Orders — Export Excel HQ Mock UI & Stream (AC1-2, AC7, AC
       await expect(
         page.getByRole("button", { name: "Export Excel" }),
       ).toBeDisabled();
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("AC9/AC10/AC11 (scope daftar): filter pengingat pengemasan pada URL spec, banner, jumlah terkini, export terikat, dan pelepasan filter", async () => {
+    const page = await mockContext.newPage();
+    let capturedListUrl = "";
+    let capturedExportUrl = "";
+    try {
+      await setupBaseRoutes(page, { ordersPayload: makeOrderListPayload(4, 1) });
+      await page.unroute("**/api/admin/orders?*");
+      await page.route("**/api/admin/orders?*", (route) => {
+        capturedListUrl = route.request().url();
+        return route.fulfill({ status: 200, json: makeOrderListPayload(4, 1) });
+      });
+      // Registrasi export SETELAH route daftar: Playwright memakai route
+      // terakhir yang cocok, dan pola `orders?*` juga menangkap `/export`.
+      await page.route("**/api/admin/orders/export*", (route) => {
+        capturedExportUrl = route.request().url();
+        return route.fulfill({ status: 204 });
+      });
+
+      const reminderPath =
+        "/admin/orders?tab=delivery&queue=actionable&stage=Siapkan%20barang&reminder=packing";
+      await page.goto(reminderPath);
+
+      // Jumlah terkini (hasil pemeriksaan ulang saat klik, bukan angka pesan)
+      // tampil sebelum pagination.
+      await expect(
+        page.getByText("4 pesanan yang masih perlu dikemas · 20 per halaman"),
+      ).toBeVisible();
+
+      // URL spec persis diteruskan ke API list.
+      const listUrl = new URL(capturedListUrl);
+      expect(listUrl.searchParams.get("fulfillment")).toBe("delivery");
+      expect(listUrl.searchParams.get("queue")).toBe("actionable");
+      expect(listUrl.searchParams.get("stage")).toBe("Siapkan barang");
+      expect(listUrl.searchParams.get("reminder")).toBe("packing");
+
+      // Banner filter aktif + keterangan sesuai spec.
+      await expect(
+        page.getByText("Filter aktif: Dibuat sebelum hari ini (WIB)"),
+      ).toBeVisible();
+      await expect(
+        page.getByText(
+          "Daftar ini menampilkan pesanan yang masih perlu dikemas. Jumlahnya bisa berubah sejak pengingat dikirim.",
+        ),
+      ).toBeVisible();
+
+      // Export membawa filter pengingat (batas WIB dihitung server), bukan
+      // semua tanggal; pagination tetap tidak ikut.
+      const exportButton = page.getByRole("button", { name: "Export Excel" });
+      await expect(exportButton).toBeEnabled();
+      await exportButton.click();
+      await expect(
+        page.getByText("Tidak ada pesanan yang pernah lunas untuk filter ini."),
+      ).toBeVisible();
+      const exportUrl = new URL(capturedExportUrl);
+      expect(exportUrl.searchParams.get("reminder")).toBe("packing");
+      expect(exportUrl.searchParams.get("queue")).toBe("actionable");
+      expect(exportUrl.searchParams.get("stage")).toBe("Siapkan barang");
+      expect(exportUrl.searchParams.has("from")).toBe(false);
+      expect(exportUrl.searchParams.has("to")).toBe(false);
+      expect(exportUrl.searchParams.has("page")).toBe(false);
+      expect(exportUrl.searchParams.has("limit")).toBe(false);
+
+      // Aksi Hapus filter pengingat kembali ke daftar biasa tanpa batas
+      // khusus, dan tetap di halaman 1.
+      const removeButton = page.getByRole("button", {
+        name: "Hapus filter pengingat",
+      });
+      await removeButton.click();
+      await expect(page).not.toHaveURL(/reminder=packing/);
+      await expect(page).not.toHaveURL(/\bpage=/);
+      await expect(
+        page.getByText("Filter aktif: Dibuat sebelum hari ini (WIB)"),
+      ).toHaveCount(0);
+      await expect
+        .poll(() => new URL(capturedListUrl).searchParams.get("reminder"))
+        .toBeNull();
+      const afterRemove = new URL(capturedListUrl);
+      expect(afterRemove.searchParams.get("queue")).toBe("actionable");
+      expect(afterRemove.searchParams.get("stage")).toBe("Siapkan barang");
+
+      // Mengganti antrean saat filter pengingat aktif melepas filter secara
+      // terlihat dan kembali ke halaman 1 — bukan menggabung dua aturan.
+      await page.goto(reminderPath);
+      await expect(
+        page.getByText("Filter aktif: Dibuat sebelum hari ini (WIB)"),
+      ).toBeVisible();
+      await page
+        .getByRole("combobox", { name: "Pekerjaan pengiriman" })
+        .click();
+      await page.getByRole("option", { name: "Monitoring" }).click();
+      await expect(page).toHaveURL(/queue=monitoring/);
+      await expect(page).not.toHaveURL(/reminder=packing/);
+      await expect(
+        page.getByText("Filter aktif: Dibuat sebelum hari ini (WIB)"),
+      ).toHaveCount(0);
+
+      // Mengisi rentang tanggal manual juga melepas filter pengingat.
+      await page.goto(reminderPath);
+      await page.getByLabel("Tanggal order dari").fill("2026-12-01");
+      await expect(page).not.toHaveURL(/reminder=packing/);
+      await expect(page).toHaveURL(/from=2026-12-01/);
+
+      // Mobile 360px: banner tetap terbaca dan aksi tetap dapat diaktifkan
+      // dengan keyboard (AC11).
+      await page.setViewportSize({ width: 360, height: 800 });
+      await page.goto(reminderPath);
+      const mobileRemove = page.getByRole("button", {
+        name: "Hapus filter pengingat",
+      });
+      await expect(mobileRemove).toBeVisible();
+      const box = await mobileRemove.boundingBox();
+      expect(box).not.toBeNull();
+      expect(box!.x).toBeGreaterThanOrEqual(0);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(360);
+      await mobileRemove.focus();
+      await expect(mobileRemove).toBeFocused();
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("AC11 (scope daftar): copy loading/error persis spec, error tidak menampilkan nol, Coba lagi memuat ulang URL yang sama", async () => {
+    const page = await mockContext.newPage();
+    let capturedListUrls: string[] = [];
+    try {
+      await setupBaseRoutes(page);
+      await page.unroute("**/api/admin/orders?*");
+
+      // Gerbang satu kali: request daftar pertama ditahan sampai asersi
+      // loading selesai, lalu dibebaskan selamanya.
+      let openFirstRequest: (() => void) | null = null;
+      const firstRequestGate = new Promise<void>((resolve) => {
+        openFirstRequest = resolve;
+      });
+      await page.route("**/api/admin/orders?*", async (route) => {
+        capturedListUrls.push(route.request().url());
+        if (openFirstRequest) {
+          await firstRequestGate;
+        }
+        return route.fulfill({ status: 200, json: makeOrderListPayload(4, 1) });
+      });
+
+      const reminderPath =
+        "/admin/orders?tab=delivery&queue=actionable&stage=Siapkan%20barang&reminder=packing";
+
+      // Loading terlihat dengan copy persis spec sebelum data tiba.
+      // `.first()`: teks yang sama juga tampil di sel tabel loading.
+      await page.goto(reminderPath);
+      await expect(page.getByText("Memuat pesanan...").first()).toBeVisible();
+      openFirstRequest?.();
+      await expect(
+        page.getByText("4 pesanan yang masih perlu dikemas · 20 per halaman"),
+      ).toBeVisible();
+
+      // Gagal memuat: copy error persis spec, tanpa baris "0 pesanan".
+      // Handler kegagalan juga menangkap URL agar request gagal teramati;
+      // handler mendorong URL sebelum fulfill, sehingga saat copy error
+      // tampil, tangkapan sudah deterministik.
+      await page.unroute("**/api/admin/orders?*");
+      capturedListUrls = [];
+      await page.route("**/api/admin/orders?*", (route) => {
+        capturedListUrls.push(route.request().url());
+        return route.fulfill({ status: 500, json: { success: false } });
+      });
+      await page.goto(reminderPath);
+      await expect(page.getByText("Pesanan gagal dimuat.")).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Coba lagi" }),
+      ).toBeVisible();
+      await expect(
+        page.getByText("0 pesanan yang masih perlu dikemas · 20 per halaman"),
+      ).toHaveCount(0);
+      // Dev mode can issue the same initial request more than once.
+      // This contract is about the request URL, not the number of fetches.
+      const failedUrl = capturedListUrls[0];
+      expect([...new Set(capturedListUrls)]).toEqual([failedUrl]);
+      const failedParsed = new URL(failedUrl);
+      expect(failedParsed.searchParams.get("reminder")).toBe("packing");
+      expect(failedParsed.searchParams.get("queue")).toBe("actionable");
+      expect(failedParsed.searchParams.get("stage")).toBe("Siapkan barang");
+
+      // Coba lagi memuat ulang URL yang sama dan pulih saat server sembuh.
+      // Handler pemulihan juga menangkap URL; tampilnya jumlah terkini
+      // menjamin request retry sudah masuk tangkapan.
+      await page.unroute("**/api/admin/orders?*");
+      capturedListUrls = [];
+      await page.route("**/api/admin/orders?*", (route) => {
+        capturedListUrls.push(route.request().url());
+        return route.fulfill({ status: 200, json: makeOrderListPayload(4, 1) });
+      });
+      await page.getByRole("button", { name: "Coba lagi" }).click();
+      await expect(
+        page.getByText("4 pesanan yang masih perlu dikemas · 20 per halaman"),
+      ).toBeVisible();
+      await expect(page.getByText("Pesanan gagal dimuat.")).toHaveCount(0);
+
+      // Request retry identik dengan request yang gagal: URL sama persis,
+      // termasuk filter pengingat, antrean dan tahap.
+      expect([...new Set(capturedListUrls)]).toEqual([failedUrl]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("AC11 (scope daftar): empty state pengingat dengan dan tanpa pencarian tambahan", async () => {
+    const page = await mockContext.newPage();
+    try {
+      await setupBaseRoutes(page, { ordersPayload: makeOrderListPayload(0, 1) });
+      const reminderPath =
+        "/admin/orders?tab=delivery&queue=actionable&stage=Siapkan%20barang&reminder=packing";
+
+      await page.goto(reminderPath);
+      await expect(
+        page.getByText(
+          "Tidak ada pesanan dari hari sebelumnya yang perlu dikemas.",
+        ),
+      ).toBeVisible();
+
+      await page.goto(`${reminderPath}&search=ORD-404`);
+      await expect(
+        page.getByText("Tidak ada pesanan yang sesuai dengan filter."),
+      ).toBeVisible();
     } finally {
       await page.close();
     }
@@ -893,5 +1126,472 @@ test.describe("Admin Orders — Export Excel HQ Integrasi Nyata DB Disposable (A
       contentType: "application/json",
       body: Buffer.from(JSON.stringify(summary, null, 2)),
     });
+  });
+
+  // ==========================================================================
+  // AC9, AC10 — pengingat lama vs daftar aktual: backend & browser nyata
+  // (tanpa route mock pada feed/list/detail; satu jalur pengguna utuh).
+  //
+  // Fixture (ID unik per run, dibersihkan di finally — rerun-safe):
+  // - Pengingat pribadi LAMA tersimpan job: day_key = 3 hari kalender WIB
+  //   lalu, snapshot angka 5 (persisted), checked_at 08.00 WIB hari itu.
+  // - Tiga order delivery layak identik (processing, paid, settlement Jubelio
+  //   terverifikasi, delivery snapshot, tanpa blokir/shipment):
+  //     * 5 hari WIB lalu      → sebelum cutoff pengingat lama,
+  //     * kemarin 23.00 WIB    → setelah cutoff pengingat, sebelum hari ini,
+  //     * TEPAT 00.00 WIB hari ini → dikecualikan batas eksklusif.
+  //
+  // Jam fixture dihitung SQL independen (Asia/Jakarta) relatif `now()` DB —
+  // bukan jam browser/tes, dan TANPA test clock pada produk. Batas daftar
+  // hasil klik dihitung SERVER dari WIB tanggal klik, bukan tanggal pesan.
+  // Fixture tidak mengubah notifikasi yang sudah ada pada DB disposable.
+  // ==========================================================================
+  test("AC9, AC10: klik Lihat pesanan pengingat lama — angka snapshot tetap, daftar aktual dihitung ulang dengan batas 00.00 WIB tanggal klik, dan filter bertahan detail → kembali → refresh sampai dilepas", async () => {
+    const OLD_ORDER_ID = `${PREFIX}-pk-old`;
+    const YTD_ORDER_ID = `${PREFIX}-pk-ytd`;
+    const TODAY_ORDER_ID = `${PREFIX}-pk-today`;
+    const ORDER_IDS = [OLD_ORDER_ID, YTD_ORDER_ID, TODAY_ORDER_ID];
+    const PACKING_GROUP_IDS = ORDER_IDS.map((orderId) => `${orderId}-grp`);
+    const PK_CLIENT_ID = `${PREFIX}-pk-cli`;
+    const PK_CLIENT_EMAIL = `${PREFIX}-pk@example.test`;
+    const PK_SEARCH = `${PREFIX}-pk`;
+    const PACKING_LIST_URL =
+      "/admin/orders?tab=delivery&queue=actionable&stage=Siapkan%20barang&reminder=packing";
+    const packingCountText = (n: number) =>
+      `${n} pesanan yang masih perlu dikemas · 20 per halaman`;
+
+    // Type alias (bukan interface): pg QueryResultRow butuh implicit index
+    // signature yang hanya dimiliki object literal type (konvensi fixture DB).
+    type PackingFixtureTimes = {
+      day_key: string;
+      window_before: Date;
+      checked_at: Date;
+      old_created_at: Date;
+      yesterday_created_at: Date;
+      today_created_at: Date;
+    };
+
+    // Waktu fixture: satu sumber kebenaran SQL (zona Asia/Jakarta), bukan jam
+    // host/tes. Kemarin dihitung dengan interval kalender dari tengah malam.
+    const timesRes = await pool.query<PackingFixtureTimes>(
+      `SELECT
+         to_char((date_trunc('day', now() AT TIME ZONE 'Asia/Jakarta') - interval '3 days')::date, 'YYYY-MM-DD')
+           AS day_key,
+         ((date_trunc('day', now() AT TIME ZONE 'Asia/Jakarta') - interval '3 days')) AT TIME ZONE 'Asia/Jakarta'
+           AS window_before,
+         (((date_trunc('day', now() AT TIME ZONE 'Asia/Jakarta') - interval '3 days')) AT TIME ZONE 'Asia/Jakarta') + interval '8 hours'
+           AS checked_at,
+         ((date_trunc('day', now() AT TIME ZONE 'Asia/Jakarta')) AT TIME ZONE 'Asia/Jakarta') - interval '5 days'
+           AS old_created_at,
+         (((date_trunc('day', now() AT TIME ZONE 'Asia/Jakarta')) AT TIME ZONE 'Asia/Jakarta') - interval '1 hour')
+           AS yesterday_created_at,
+         ((date_trunc('day', now() AT TIME ZONE 'Asia/Jakarta')) AT TIME ZONE 'Asia/Jakarta')
+           AS today_created_at`,
+    );
+    expect(timesRes.rows.length).toBe(1);
+    const times = timesRes.rows[0];
+
+    // Run memakai ID fixture agar cleanup tidak menyentuh run lain untuk hari yang sama.
+    const REMINDER_RUN_ID = `${PREFIX}-pk-reminder-run`;
+    const REMINDER_ID = `packing-reminder:${times.day_key}:${OWNER_USER_ID}`;
+    const SETTLE_SEED = (Number.parseInt(RUN, 36) % 100000) + 1;
+
+    async function cleanupFixture(): Promise<void> {
+      const statements: Array<[string, unknown[]]> = [
+        [`DELETE FROM packing_reminder_recipient WHERE id = $1`, [REMINDER_ID]],
+        [
+          `DELETE FROM packing_reminder_run WHERE id = $1
+           AND NOT EXISTS (
+             SELECT 1 FROM packing_reminder_recipient WHERE day_key = $2
+           )`,
+          [REMINDER_RUN_ID, times.day_key],
+        ],
+        [`DELETE FROM delivery_shipment WHERE order_id = ANY($1::text[])`, [ORDER_IDS]],
+        [`DELETE FROM jubelio_sales_operation WHERE order_id = ANY($1::text[])`, [ORDER_IDS]],
+        [`DELETE FROM order_item WHERE order_id = ANY($1::text[])`, [ORDER_IDS]],
+        [`DELETE FROM orders WHERE id = ANY($1::text[])`, [ORDER_IDS]],
+        [`DELETE FROM order_group WHERE id = ANY($1::text[])`, [PACKING_GROUP_IDS]],
+        [`DELETE FROM client WHERE id = $1`, [PK_CLIENT_ID]],
+      ];
+      for (const [statement, params] of statements) {
+        await pool.query(statement, params);
+      }
+    }
+
+    function makePackingDeliverySnapshot(branchId: string): DeliverySnapshotPayload {
+      return {
+        address: {
+          recipientName: "Penerima Fixture Packing",
+          phone: "081234567890",
+          fullAddress: "Jl. Fixture No. 1",
+          provinceId: "31",
+          province: "DKI Jakarta",
+          cityId: "3174",
+          city: "Jakarta Selatan",
+          districtId: "317401",
+          district: "Tebet",
+          areaId: "3174011001",
+          area: "Tebet Barat",
+          postalCode: "12810",
+        },
+        origin: {
+          branchId,
+          name: branchA.name,
+          phone: "0215551234",
+          address: "Jl. Cabang No. 2",
+          zipcode: "12810",
+          areaId: "3174011001",
+        },
+        parcel: {
+          weight: 500,
+          items: [
+            {
+              item_name: "Barang Fixture Packing",
+              quantity: 1,
+              value: 200000,
+              weight: 500,
+              length: 25,
+              width: 15,
+              height: 10,
+            },
+          ],
+        },
+        service: {
+          courierId: 1,
+          serviceId: 10,
+          name: "JNE REG",
+          shippingCost: "15000",
+        },
+        pricing: {
+          subtotal: "200000",
+          discount: "0",
+          taxableBase: "200000",
+          shippingCost: "15000",
+          serviceFee: "0",
+          ppnRatePercent: "0",
+          ppnAmount: "0",
+          total: "215000",
+        },
+      };
+    }
+
+    function makePackingPricingSnapshot(
+      variantId: string,
+    ): PricingSnapshotPayloadProviderV2 {
+      return buildPricingSnapshot({
+        fulfillmentMethod: "delivery",
+        ppnRatePercent: "0",
+        shippingBeforeSubsidy: "15000",
+        lines: [
+          {
+            variantId,
+            quantity: 1,
+            sourceUnitPrice: "200000",
+            effectiveUnitPrice: "200000",
+          },
+        ],
+      }) as PricingSnapshotPayloadProviderV2;
+    }
+
+    await cleanupFixture();
+    const page = await ownerContext.newPage();
+    try {
+      await pool.query(
+        `INSERT INTO client (id, name, email) VALUES ($1, $2, $3)`,
+        [PK_CLIENT_ID, `E2E Packing Customer ${PREFIX}-pk`, PK_CLIENT_EMAIL],
+      );
+      await pool.query(
+        `INSERT INTO order_group (
+           id, user_id, contact_phone, contact_email, payment_status, payment_method,
+           subtotal, shipping_cost, discount, shipping_before_subsidy, shipping_subsidy,
+           merchant_funding, service_fee, ppn_rate, ppn_amount, total, created_at, updated_at
+         )
+         SELECT group_id, $2, '081200000001', $3, 'paid', 'gopay',
+                200000, 15000, 0, 15000, 0, 0, 0, 0, 0, 215000, created_at, created_at
+         FROM unnest($1::text[], $4::timestamptz[]) AS fixtures(group_id, created_at)`,
+        [
+          PACKING_GROUP_IDS,
+          PK_CLIENT_ID,
+          PK_CLIENT_EMAIL,
+          [times.old_created_at, times.yesterday_created_at, times.today_created_at],
+        ],
+      );
+
+      const variantRes = await pool.query<{ id: string }>(
+        `SELECT id FROM product_variant ORDER BY id LIMIT 3`,
+      );
+      expect(variantRes.rows.length).toBeGreaterThanOrEqual(3);
+      const [variantOld, variantYtd, variantToday] = variantRes.rows.map((r) => r.id);
+
+      const variantByOrderId: Record<string, string> = {
+        [OLD_ORDER_ID]: variantOld,
+        [YTD_ORDER_ID]: variantYtd,
+        [TODAY_ORDER_ID]: variantToday,
+      };
+      const createdAtByOrderId: Record<string, Date> = {
+        [OLD_ORDER_ID]: times.old_created_at,
+        [YTD_ORDER_ID]: times.yesterday_created_at,
+        [TODAY_ORDER_ID]: times.today_created_at,
+      };
+      const deliverySnapshot = makePackingDeliverySnapshot(branchA.id);
+
+      for (const [index, orderId] of ORDER_IDS.entries()) {
+        await pool.query(
+          `INSERT INTO orders (
+             id, order_group_id, user_id, branch_id, status, payment_method, payment_status,
+             contact_phone, contact_email,
+             subtotal, shipping_cost, discount, service_fee, ppn_rate, ppn_amount, total,
+             pricing_contract_version, pricing_engine_version, provider_contract_version, pricing_currency,
+             source_goods_subtotal, markdown_total, net_goods, shipping_before_subsidy, shipping_subsidy,
+             merchant_funding, taxable_base, expected_provider_payable, pricing_snapshot,
+             fulfillment_method, delivery_snapshot, fulfillment_blocked_reason, created_at
+           ) VALUES (
+             $1, $2, $3, $4, 'processing', 'gopay', 'paid',
+             '081200000001', $5,
+             200000, 15000, 0, 0, 0, 0, 215000,
+             1, 1, 2, 'IDR',
+             200000, 0, 200000, 15000, 0,
+             0, 200000, 215000, $6::jsonb,
+             'delivery', $7::jsonb, NULL, $8
+           )`,
+          [
+            orderId,
+            PACKING_GROUP_IDS[index],
+            PK_CLIENT_ID,
+            branchA.id,
+            PK_CLIENT_EMAIL,
+            JSON.stringify(makePackingPricingSnapshot(variantByOrderId[orderId])),
+            JSON.stringify(deliverySnapshot),
+            createdAtByOrderId[orderId],
+          ],
+        );
+      }
+
+      await pool.query(
+        `INSERT INTO order_item (
+           id, order_id, variant_id, product_name, variant_info, price, quantity,
+           pricing_contract_version, source_unit_price, markdown_amount,
+           goods_discount_amount, net_line_amount, created_at
+         ) VALUES
+         ($1, $4, $7, 'Kaus E2E Packing', 'Hitam / L', 200000, 1, 1, 200000, 0, 0, 200000, $10),
+         ($2, $5, $8, 'Celana E2E Packing', 'Navy / M', 200000, 1, 1, 200000, 0, 0, 200000, $11),
+         ($3, $6, $9, 'Sepatu E2E Packing', 'Putih / 42', 200000, 1, 1, 200000, 0, 0, 200000, $12)`,
+        [
+          `${PREFIX}-pk-item-a`,
+          `${PREFIX}-pk-item-b`,
+          `${PREFIX}-pk-item-c`,
+          OLD_ORDER_ID,
+          YTD_ORDER_ID,
+          TODAY_ORDER_ID,
+          variantOld,
+          variantYtd,
+          variantToday,
+          times.old_created_at,
+          times.yesterday_created_at,
+          times.today_created_at,
+        ],
+      );
+
+      // Settlement Jubelio terverifikasi (pola packing-reminders.db.test.ts):
+      // invoice + payment 'confirmed' dengan ID yang cocok pada baris order.
+      for (const [index, orderId] of ORDER_IDS.entries()) {
+        const soId = 820000 + SETTLE_SEED + index;
+        const invId = 920000 + SETTLE_SEED + index;
+        const payId = 970000 + SETTLE_SEED + index;
+        await pool.query(
+          `UPDATE orders
+           SET jubelio_sales_order_id = $2, jubelio_invoice_id = $3, jubelio_payment_id = $4
+           WHERE id = $1`,
+          [orderId, soId, invId, payId],
+        );
+        await pool.query(
+          `INSERT INTO jubelio_sales_operation
+             (id, order_id, type, status, reference, payload, sales_order_id, invoice_id, payment_id, confirmed_at)
+           VALUES ($1, $2, 'invoice', 'confirmed', $3, '{}'::jsonb, $4, $5, NULL, now()),
+                  ($6, $2, 'payment', 'confirmed', $7, '{}'::jsonb, $4, $5, $8, now())`,
+          [
+            `${orderId}-op-inv`,
+            orderId,
+            `${orderId}-ref-inv`,
+            soId,
+            invId,
+            `${orderId}-op-pay`,
+            `${orderId}-ref-pay`,
+            payId,
+          ],
+        );
+      }
+
+      // Pengingat pribadi LAMA: hasil job tersimpan dengan snapshot angka 5.
+      await pool.query(
+        `INSERT INTO packing_reminder_run
+           (id, day_key, window_before, claimed_at, completed_at, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $4, $4, $4)
+         ON CONFLICT (day_key) DO NOTHING`,
+        [REMINDER_RUN_ID, times.day_key, times.window_before, times.checked_at],
+      );
+      await pool.query(
+        `INSERT INTO packing_reminder_recipient
+           (id, kind, day_key, admin_id, scope_mode, scope_branch_id, status, count, checked_at, is_read, created_at, updated_at)
+         VALUES ($1, 'packing', $2, $3, 'all', NULL, 'done', 5, $4, false, $4, $4)
+         ON CONFLICT (id) DO NOTHING`,
+        [REMINDER_ID, times.day_key, OWNER_USER_ID, times.checked_at],
+      );
+
+      // Lonceng: pesan pengingat memakai angka snapshot tersimpan (5).
+      const pollLoaded = page.waitForResponse(
+        (res) => res.url().includes("/api/admin/notifications/poll") && res.ok(),
+      );
+      await page.goto("/admin/orders?tab=all");
+      await pollLoaded;
+
+      const bellButton = page.getByRole("button", { name: "Notifikasi", exact: true });
+      await bellButton.click();
+      const popover = page.getByRole("dialog");
+      await expect(popover.getByText("Pengingat pengemasan")).toBeVisible();
+      await expect(
+        popover.getByText("Ada 5 pesanan delivery yang belum dikemas."),
+      ).toBeVisible();
+      await expect(
+        popover.getByText(/Cakupan: Semua cabang · Diperiksa .*, 08\.00 WIB/),
+      ).toBeVisible();
+
+      // Klik Lihat pesanan → daftar dihitung ulang dengan batas WIB tanggal
+      // klik dari server, bukan tanggal pesan (AC9).
+      await popover.getByRole("link", { name: "Lihat pesanan" }).click();
+      await page.waitForURL(/reminder=packing/);
+      await expect(page.getByText("Memuat pesanan...")).toHaveCount(0);
+      await expect(
+        page.getByText("Filter aktif: Dibuat sebelum hari ini (WIB)"),
+      ).toBeVisible();
+      await expect(
+        page.getByText(
+          "Daftar ini menampilkan pesanan yang masih perlu dikemas. Jumlahnya bisa berubah sejak pengingat dikirim.",
+        ),
+      ).toBeVisible();
+
+      // Search cakupan fixture (nama client unik): tepat 2 pekerjaan tersisa —
+      // angka daftar ≠ angka snapshot pesan (5).
+      const searchBox = page.getByRole("textbox", { name: "Cari pesanan" });
+      await searchBox.fill(PK_SEARCH);
+      await expect(page).toHaveURL(new RegExp(`search=${PK_SEARCH}`));
+      await expect(page.getByText(packingCountText(2))).toBeVisible();
+      const oldRowLink = page.locator(
+        `a[href^="/admin/orders/${OLD_ORDER_ID}?returnTo"]`,
+      );
+      const ytdRowLink = page.locator(
+        `a[href^="/admin/orders/${YTD_ORDER_ID}?returnTo"]`,
+      );
+      const todayRowLink = page.locator(
+        `a[href^="/admin/orders/${TODAY_ORDER_ID}?returnTo"]`,
+      );
+      // Pesanan 5 hari lalu (sebelum cutoff pengingat lama) tetap layak.
+      await expect(oldRowLink).toHaveCount(1);
+      // Pesanan kemarin (setelah cutoff pengingat lama) ikut batas tanggal klik.
+      await expect(ytdRowLink).toHaveCount(1);
+      // Pesanan TEPAT 00.00 WIB hari ini dikecualikan batas eksklusif.
+      await expect(todayRowLink).toHaveCount(0);
+
+      // Bukti eksak cutoff via search satu order: tengah malam hari ini kosong.
+      await searchBox.fill(TODAY_ORDER_ID);
+      await expect(page).toHaveURL(new RegExp(`search=${TODAY_ORDER_ID}`));
+      await expect(
+        page.getByText("Tidak ada pesanan yang sesuai dengan filter."),
+      ).toBeVisible();
+
+      // --- Mutasi di antara muat ulang: pesanan kemarin ditandai dikemas ---
+      // Tahap berubah Siapkan barang → Barang siap, jadi keluar dari daftar
+      // pengingat; snapshot angka pesan tidak boleh ikut berubah.
+      await pool.query(
+        `INSERT INTO delivery_shipment
+           (id, order_id, state, stored_request, attempt_count, packed_by, dispatched_by, booked_by,
+            dispatched_at, booked_at, shipment_id, awb, tracking_url, quote_rates, booked_price, billed_price)
+         VALUES ($1, $2, 'packed', '{"ref_no":"ref"}'::jsonb, 1, $3, $3, $3,
+                 now() - interval '5 days', NULL, NULL, NULL,
+                 'http://127.0.0.1:3112/tracking/x', '20000.00', NULL, NULL)`,
+        [`${PREFIX}-pk-ship-ytd`, YTD_ORDER_ID, OWNER_USER_ID],
+      );
+
+      await page.reload();
+      await expect(page.getByText("Memuat pesanan...")).toHaveCount(0);
+      await searchBox.fill(PK_SEARCH);
+      await expect(page).toHaveURL(new RegExp(`search=${PK_SEARCH}`));
+      // Daftar terstruktur ulang: kemarin keluar, pesanan lama tetap, jumlah
+      // tepat 1 pada backend nyata.
+      await expect(page.getByText(packingCountText(1))).toBeVisible();
+      await expect(oldRowLink).toHaveCount(1);
+      await expect(ytdRowLink).toHaveCount(0);
+      await expect(todayRowLink).toHaveCount(0);
+
+      // Snapshot pesan tetap 5 setelah mutasi daftar (AC9).
+      await bellButton.click();
+      await expect(
+        popover.getByText("Ada 5 pesanan delivery yang belum dikemas."),
+      ).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(popover).toHaveCount(0);
+
+      // --- Detail → Kembali → refresh: filter pengingat + search bertahan ---
+      await oldRowLink.click();
+      await page.waitForURL((url) => url.pathname === `/admin/orders/${OLD_ORDER_ID}`);
+      await expect(page.getByRole("heading", { name: /Pesanan #/ })).toBeVisible();
+      const backLink = page.getByRole("link", { name: "Kembali ke Pesanan" });
+      await expect(backLink).toHaveAttribute("href", /reminder=packing/);
+      await expect(backLink).toHaveAttribute(
+        "href",
+        new RegExp(`search=${PK_SEARCH}`),
+      );
+      await backLink.click();
+      await page.waitForURL(
+        (url) =>
+          url.pathname === "/admin/orders" &&
+          url.searchParams.get("reminder") === "packing" &&
+          url.searchParams.get("search") === PK_SEARCH,
+      );
+      await expect(page.getByText(packingCountText(1))).toBeVisible();
+      await expect(oldRowLink).toHaveCount(1);
+      await expect(
+        page.getByText("Filter aktif: Dibuat sebelum hari ini (WIB)"),
+      ).toBeVisible();
+
+      // Refresh: URL dan hasil identik (AC10).
+      await page.reload();
+      await expect(page.getByText(packingCountText(1))).toBeVisible();
+      await expect(oldRowLink).toHaveCount(1);
+
+      // --- Pelepasan filter: daftar biasa tanpa batas tanggal (AC10) ---
+      await page.getByRole("button", { name: "Hapus pencarian" }).click();
+      await expect(page).not.toHaveURL(/search=/);
+      await expect(oldRowLink).toHaveCount(1);
+      await expect(todayRowLink).toHaveCount(0);
+      await page
+        .getByRole("button", { name: "Hapus filter pengingat" })
+        .click();
+      await expect(page).not.toHaveURL(/reminder=packing/);
+      await expect(page.getByText(/tanpa batas tanggal/)).toBeVisible();
+      // Tanpa batas pengingat, pesanan tengah malam ikut daftar biasa —
+      // bukti batas WIB pengingat (bukan daftar biasa) yang mengecualikannya.
+      await expect(oldRowLink).toHaveCount(1);
+      await expect(todayRowLink).toHaveCount(1);
+
+      // --- Riwayat: angka snapshot tetap 5 setelah seluruh perubahan ---
+      await page.goto("/admin/notifications");
+      const reminderRow = page
+        .getByRole("row")
+        .filter({ hasText: "Pengingat pengemasan" });
+      await expect(reminderRow).toHaveCount(1);
+      await expect(
+        reminderRow.getByText("Ada 5 pesanan delivery yang belum dikemas."),
+      ).toBeVisible();
+      await expect(
+        reminderRow.getByRole("link", { name: "Lihat pesanan" }),
+      ).toHaveAttribute("href", PACKING_LIST_URL);
+    } finally {
+      try {
+        await page.close();
+      } finally {
+        await cleanupFixture();
+      }
+    }
   });
 });

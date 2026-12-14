@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createModuleLogger, withRequestContext } from "@/lib/logger";
 import { guard } from "@/lib/rbac/guard";
+import { toPolicy } from "@/lib/rbac/resolver";
 import {
   notificationScopeFromAuthorization,
   clearReadNotifications,
 } from "@/lib/notifications";
+import { personalFeedViewerFromPolicy } from "@/features/packing-reminders/personal-reminder-feed-repository";
 
 /**
  * Module logger untuk route ini: dibuat sekali di module scope, sedangkan
@@ -42,7 +44,10 @@ async function clearReadNotificationsHandler(
         { status: 403 }
       );
     }
-    const deleted = await clearReadNotifications(scope);
+    const deleted = await clearReadNotifications(
+      scope,
+      personalFeedViewerFromPolicy(ctx.user.id, toPolicy(ctx.policy))
+    );
     log.info(
       `notifications.clear_read (deleted ${deleted}, scope ${scope.mode}, outcome success)`
     );

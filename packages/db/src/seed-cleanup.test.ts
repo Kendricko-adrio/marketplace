@@ -102,4 +102,16 @@ describe("seed cleanup order", () => {
       names.indexOf("priceChangeBatches")
     );
   });
+  it("clears packing-reminder results before their run and before admin users", () => {
+    // `packing_reminder_recipient` references its run's day_key and the admin
+    // user (both CASCADE), but the rows are still deleted explicitly first so
+    // a seed reset never leaves result rows outliving their owners.
+    const names = seedCleanupEntries.map(([name]) => name);
+    expect(names).toContain("packingReminderRecipients");
+    expect(names).toContain("packingReminderRuns");
+    expect(names.indexOf("packingReminderRecipients")).toBeLessThan(
+      names.indexOf("packingReminderRuns")
+    );
+    expect(names.indexOf("packingReminderRuns")).toBeLessThan(names.indexOf("users"));
+  });
 });

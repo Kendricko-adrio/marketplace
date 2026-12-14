@@ -20,31 +20,28 @@ pesanan HQ (#7).
   berjalan pada 14 Desember → tampilkan jumlah transaksi yang masih perlu
   ditangani. Jika sudah diproses sebelum pengingat berjalan, jangan dihitung.
 - Jangan mengasumsikan pengingat harus menunggu 24 jam sejak pembayaran.
-- Usulan bentuk: satu notifikasi ringkas dalam aplikasi per cakupan akses,
+- Bentuk disepakati: satu notifikasi ringkas dalam aplikasi per admin sesuai cakupan akses,
   dengan tautan ke daftar transaksi terkait. Contoh: “Ada 3 pesanan yang belum
   diproses. Lihat pesanan”. Status dibaca terpisah dari status pemrosesan order.
 - Instant diabaikan: menurut pengguna, penonaktifan sementara dapat dilakukan
   melalui Jubelio. Tidak ada perubahan checkout, kode, atau konfigurasi
   marketplace oleh agen. Ini bukan konfirmasi bahwa Instant sudah dinonaktifkan.
 
-## Keputusan pengguna yang masih terbuka
+## Keputusan pengguna
 
-1. **Hari acuan:** waktu order masuk atau waktu order siap diproses.
-2. **Indikator “belum diproses”:** definisi untuk delivery (belum dikemas,
-   sudah dikemas, sudah booking) dan untuk pickup (`ready_for_pickup`).
-3. **Jadwal dan zona waktu:** jam berapa pengingat berjalan dan atas dasar zona
-   waktu mana.
-4. **Penerima:** per role, per cabang, atau per cakupan akses.
-5. **Pengulangan:** apakah transaksi lama ikut diingatkan lagi setiap hari
-   sampai diproses, dan bagaimana mencegah notifikasi ganda.
+- Setiap hari pukul **08.00 WIB**, periksa pesanan yang dibuat sebelum pukul 00.00 WIB hari itu. Acuan tanggal dibuat, bukan tanggal lunas atau durasi 24 jam.
+- Hanya delivery yang saat pemeriksaan masuk **Perlu dikerjakan → Siapkan barang**: pembayaran terverifikasi, tidak terblokir, belum dikemas. Kecualikan pickup, pesanan batal, belum lunas, terblokir, sudah dikemas dan sudah booking.
+- Satu ringkasan harian sesuai akses pesanan admin. Hitung per pesanan cabang, bukan pembayaran: satu checkout Jakarta + Bandung yang keduanya belum dikemas berarti 2 untuk HQ dan 1 bagi masing-masing cabang.
+- Ulangi setiap hari selama memenuhi syarat, terlepas dari status dibaca. Tanggal 15, dua pesanan tersisa dari tanggal 13 dan tiga dari tanggal 14 menghasilkan satu ringkasan berisi lima pesanan.
+
+- Tidak ada pesan jika nol. Jika gagal, susul pada hari yang sama. Angka dan waktu pesan tetap; klik membuka daftar aktual sampai kemarin WIB menurut tanggal klik. Buka lonceng menandai dibaca hanya bagi admin tersebut. Baca/hapus tidak memengaruhi admin lain.
 
 ## Status
 
-- Belum ada spec/plan implementasi, belum ada tiket, dan belum ada kode.
-- Penelitian awal tersedia di [research](research/pengingat-pesanan-belum-diproses.md).
-- Tidak ada perubahan aplikasi, data, atau konfigurasi.
+- Rancangan dan verifikasi implementasi dicatat di [indeks](../index.md) dan [bukti AC1–AC12](ticket/verifikasi-pengingat-pengemasan.md).
+- Riset teknis dan keputusan pengguna tersedia di [research](research/pengingat-pesanan-belum-diproses.md).
+- Rollout terpisah: terapkan migrasi `0061` sebelum versi admin baru dijalankan. Cron belum diaktifkan.
 
 ## Dokumen fase
 
-[Riset awal](research/pengingat-pesanan-belum-diproses.md) · Spec dan rencana
-(belum ada) · Tiket (belum ada)
+[Riset dan keputusan](research/pengingat-pesanan-belum-diproses.md) · [Spec Pengingat Pengemasan](plan/pengingat-pengemasan.md) · [Bukti verifikasi](ticket/verifikasi-pengingat-pengemasan.md)

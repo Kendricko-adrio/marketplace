@@ -164,6 +164,10 @@ _Avoid_: selalu berarti barang sudah sampai
 Order delivery yang pembayaran customer, invoice Jubelio, dan pembayaran Jubelio sudah terverifikasi sehingga dapat disiapkan untuk pengiriman. Belum berarti barang telah diserahkan kepada kurir.
 _Avoid_: barang sudah dikirim, barang sudah sampai
 
+**Pengingat Pengemasan**:
+Ringkasan harian per admin atas Branch Order delivery yang dibuat sebelum hari ini menurut WIB, sudah siap diproses, dan belum dikemas dalam cakupan aksesnya. Membaca pengingat tidak berarti barang sudah dikemas.
+_Avoid_: pelanggaran SLA, jumlah pembayaran, pengingat pickup
+
 **Delivery Mulai Diantar**:
 Tahap ketika petugas mencatat penyerahan barang kepada kurir atau kurir mengonfirmasi barang sudah dibawa, mana yang lebih dahulu. Pembuatan resi saja bukan bukti barang mulai diantar.
 _Avoid_: resi terbit, booking berhasil

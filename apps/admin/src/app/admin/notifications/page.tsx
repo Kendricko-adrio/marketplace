@@ -50,6 +50,9 @@ import {
   AdminErrorBanner,
   AdminLoadingState,
 } from "@/components/admin/patterns/AdminStateFeedback";
+import { PackingReminderContent, formatPackingCheckedAt } from "@/components/PackingReminderContent";
+import { isPackingReminderItem } from "@/features/packing-reminders/packing-reminder-feed-types";
+import { PACKING_REMINDER_LIST_URL } from "@/features/packing-reminders/packing-window";
 import type { NotificationListItem } from "@/lib/notifications";
 import {
   getFulfillmentMethodLabel,
@@ -235,6 +238,9 @@ function NotificationsList() {
       <AdminPageHeader
         title="Notifikasi"
         description="Pantau pesanan yang sudah dibayar secara real-time."
+        // Tiga tombol aksi memampatkan judul pada konten sempit akibat
+        // sidebar (bukti visual 768px) — header menumpuk sampai xl.
+        rowFrom="xl"
         actions={
           <>
             <Button variant="outline" size="sm" onClick={toggleMute}>
@@ -335,16 +341,52 @@ function NotificationsList() {
                       className={!n.isRead ? "bg-muted/30" : undefined}
                     >
                       <TableCell>
-                        <div className="font-medium">{n.title}</div>
-                        {n.message && (
-                          <div className="line-clamp-2 max-w-xs text-xs text-muted-foreground">
-                            {n.message}
-                          </div>
+                        {isPackingReminderItem(n) ? (
+                          // Baris ringkasan pengingat. Pesan selalu utuh
+                          // (tanpa line-clamp); di <xl kolom Waktu dan aksi
+                          // "Lihat pesanan" berada di luar scroll region,
+                          // sehingga jam WIB dan CTA tampil di sel pertama
+                          // (blok mobile di bawah). Tepat satu CTA dan satu
+                          // jam dapat diakses pada setiap lebar — duplikat
+                          // di kolom lain disembunyikan lewat CSS.
+                          <>
+                            <PackingReminderContent
+                              item={n}
+                              showCheckedAt={false}
+                              clampMessage={false}
+                            />
+                            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 xl:hidden">
+                              <span className="text-xs text-muted-foreground">
+                                {`Diperiksa ${formatPackingCheckedAt(n.checkedAt)}`}
+                              </span>
+                              <Button
+                                asChild
+                                variant="outline"
+                                size="sm"
+                                onClick={() => {
+                                  if (!n.isRead) void handleMarkRead(n.id, false);
+                                }}
+                              >
+                                <Link href={PACKING_REMINDER_LIST_URL}>
+                                  Lihat pesanan
+                                </Link>
+                              </Button>
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div className="font-medium">{n.title}</div>
+                            {n.message && (
+                              <div className="line-clamp-2 max-w-xs text-xs text-muted-foreground">
+                                {n.message}
+                              </div>
+                            )}
+                          </>
                         )}
                       </TableCell>
                       {isAllBranchViewer && (
                         <TableCell>
-                          {n.branch ? (
+                          {!isPackingReminderItem(n) && n.branch ? (
                             <div className="text-sm">
                               {n.branch.name}
                               <div className="text-xs text-muted-foreground">
@@ -352,6 +394,8 @@ function NotificationsList() {
                               </div>
                             </div>
                           ) : (
+                            // Cakupan pengingat pribadi bukan cabang notifikasi —
+                            // kolom yang tidak berlaku tampil "—" (spec riwayat).
                             <span className="text-xs text-muted-foreground">
                               —
                             </span>
@@ -359,7 +403,7 @@ function NotificationsList() {
                         </TableCell>
                       )}
                       <TableCell>
-                        {n.order ? (
+                        {!isPackingReminderItem(n) && n.order ? (
                           <div className="text-sm">
                             <Link
                               href={`/admin/orders/${n.orderId}`}
@@ -387,7 +431,7 @@ function NotificationsList() {
                         )}
                       </TableCell>
                       <TableCell>
-                        {n.order?.fulfillmentMethod ? (
+                        {!isPackingReminderItem(n) && n.order?.fulfillmentMethod ? (
                           <Badge variant="outline">
                             {getFulfillmentMethodLabel(
                               n.order.fulfillmentMethod,
@@ -400,15 +444,23 @@ function NotificationsList() {
                         )}
                       </TableCell>
                       <TableCell className="whitespace-nowrap text-sm">
-                        {new Date(n.createdAt).toLocaleString("id-ID", {
-                          day: "numeric",
-                          month: "short",
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })}
+                        {isPackingReminderItem(n) ? (
+                          // Di <xl jam pemeriksaan tampil di sel pertama
+                          // (blok mobile); jangan tampil dua kali.
+                          <span className="hidden xl:inline">
+                            {formatPackingCheckedAt(n.checkedAt)}
+                          </span>
+                        ) : (
+                          new Date(n.createdAt).toLocaleString("id-ID", {
+                            day: "numeric",
+                            month: "short",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })
+                        )}
                       </TableCell>
                       <TableCell>
-                        {n.order ? (
+                        {!isPackingReminderItem(n) && n.order ? (
                           <StatusBadge
                             tone={getStatusTone("order", n.order.status)}
                           >
@@ -430,7 +482,11 @@ function NotificationsList() {
                               onClick={() => handleMarkRead(n.id)}
                               disabled={actionId === n.id}
                               title="Tandai dibaca"
-                              aria-label={`Tandai notifikasi ${n.title} dibaca`}
+                              aria-label={`Tandai notifikasi ${
+                                isPackingReminderItem(n)
+                                  ? "Pengingat pengemasan"
+                                  : n.title
+                              } dibaca`}
                             >
                               {actionId === n.id ? (
                                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -439,7 +495,30 @@ function NotificationsList() {
                               )}
                             </Button>
                           )}
-                          {n.order?.fulfillmentMethod === "delivery" ? (
+                          {isPackingReminderItem(n) ? (
+                            // Versi desktop aksi "Lihat pesanan"; di <xl CTA
+                            // tampil di sel pertama baris pengingat.
+                            <span className="hidden xl:inline-flex">
+                              <Button
+                                asChild
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8"
+                              >
+                                <Link
+                                  href={PACKING_REMINDER_LIST_URL}
+                                  title="Lihat pesanan"
+                                  aria-label="Lihat pesanan"
+                                  onClick={() => {
+                                    if (!n.isRead)
+                                      void handleMarkRead(n.id, false);
+                                  }}
+                                >
+                                  <ExternalLink className="h-4 w-4" />
+                                </Link>
+                              </Button>
+                            </span>
+                          ) : n.order?.fulfillmentMethod === "delivery" ? (
                             <Button
                               asChild
                               variant="ghost"
@@ -483,7 +562,11 @@ function NotificationsList() {
                             onClick={() => handleDelete(n.id)}
                             disabled={actionId === n.id}
                             title="Hapus"
-                            aria-label={`Hapus notifikasi ${n.title}`}
+                            aria-label={`Hapus notifikasi ${
+                              isPackingReminderItem(n)
+                                ? "Pengingat pengemasan"
+                                : n.title
+                            }`}
                           >
                             {actionId === n.id ? (
                               <Loader2 className="h-4 w-4 animate-spin" />

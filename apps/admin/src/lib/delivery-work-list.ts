@@ -8,11 +8,20 @@ import { projectOrderIssueSummary } from "@/features/orders/order-issue-projecti
 export const DELIVERY_QUEUES = ["actionable", "monitoring", "completed", "all"] as const;
 export type DeliveryQueue = typeof DELIVERY_QUEUES[number];
 
+/**
+ * Tahap pekerjaan pengemasan untuk pengingat harian (Fase 7 #6): satu-satunya
+ * tahap yang dihitung daftar/penghitung/export pengingat. Kontrak URL:
+ * `/admin/orders?tab=delivery&queue=actionable&stage=Siapkan%20barang&reminder=packing`.
+ */
+export const PACKING_REMINDER_STAGE = "Siapkan barang";
+
 export interface DeliveryWorkSqlFilterInput {
   scope: { mode: "own"; branchId: string } | { mode: "all" };
   branchId?: string | null;
   search?: string | null;
   orderIds?: string[];
+  /** Batas eksklusif khusus pengingat pengemasan (00.00 WIB dihitung server). */
+  reminderBefore?: Date | null;
 }
 
 export function buildDeliveryWorkSqlConditions(input: DeliveryWorkSqlFilterInput): SQL[] {
@@ -22,6 +31,7 @@ export function buildDeliveryWorkSqlConditions(input: DeliveryWorkSqlFilterInput
   }
   if (input.scope.mode === "own") conditions.push(eq(orders.branchId, input.scope.branchId));
   else if (input.branchId) conditions.push(eq(orders.branchId, input.branchId));
+  if (input.reminderBefore) conditions.push(lt(orders.createdAt, input.reminderBefore));
   if (input.search) {
     const searchCond = or(
       ilike(orders.id, `%${input.search}%`),
@@ -53,10 +63,46 @@ export function buildDeliveryDateSqlConditions(
   return conditions;
 }
 
+/**
+ * Bukti order minimum yang dibaca `evaluateDeliveryWorkRow`. Proyeksi query
+ * (mis. penghitung pengingat) cukup menyediakan kolom ini — tanpa PII kontak
+ * customer. Baris `orders` utuh memenuhi interface ini secara struktural.
+ */
+export interface DeliveryWorkOrderEvidence {
+  status: string;
+  paymentStatus: string;
+  paymentFailureReason: string | null;
+  fulfillmentBlockedReason: string | null;
+  deliveryFailureCode: string | null;
+  deliverySnapshot: typeof orders.$inferSelect["deliverySnapshot"];
+  deliveryManualAt: typeof orders.$inferSelect["deliveryManualAt"];
+  jubelioSalesOrderId: number | null;
+  jubelioInvoiceId: number | null;
+  jubelioPaymentId: number | null;
+}
+
+/** Bukti shipment minimum untuk evaluasi tahap/antrean (tanpa AWB/URL). */
+export interface DeliveryWorkShipmentEvidence {
+  state: string;
+  latestStatus: string | null;
+  handedOverAt: Date | null;
+  attemptCount: number;
+}
+
+/** Bukti sales operation minimum: settlement + ringkasan kendala manual review. */
+export interface DeliveryWorkSalesOpEvidence {
+  type: string;
+  status: string;
+  salesOrderId: number | null;
+  invoiceId: number | null;
+  paymentId: number | null;
+  lastError: string | null;
+}
+
 export function evaluateDeliveryWorkRow(
-  order: typeof orders.$inferSelect,
-  shipment: typeof deliveryShipments.$inferSelect | null,
-  orderOps: Array<typeof jubelioSalesOperations.$inferSelect>,
+  order: DeliveryWorkOrderEvidence,
+  shipment: DeliveryWorkShipmentEvidence | null,
+  orderOps: DeliveryWorkSalesOpEvidence[],
   stockNeedsReview: boolean
 ) {
   const manualSalesOps = orderOps.filter((op) => op.status === "manual_review");
@@ -100,8 +146,18 @@ export function evaluateDeliveryWorkRow(
 
 export function matchesDeliveryWorkStageAndQueue(
   evaluated: ReturnType<typeof evaluateDeliveryWorkRow>,
-  filter: { stage?: string | null; queue: DeliveryQueue; issuesOnly?: boolean }
+  filter: { stage?: string | null; queue: DeliveryQueue; issuesOnly?: boolean; requireActionable?: boolean }
 ): boolean {
+  if (filter.requireActionable) {
+    // Mode pengingat pengemasan: antrean Perlu dikerjakan + tahap Siapkan
+    // barang wajib. `issuesOnly` hanya MENYEMPIT (irisan), tidak pernah
+    // menggantikan syarat antrean — jangan bypass actionable.
+    return (
+      (!filter.stage || filter.stage === evaluated.stage.label) &&
+      evaluated.actionable &&
+      (!filter.issuesOnly || evaluated.issueSummary.hasIssue)
+    );
+  }
   return (
     (!filter.stage || filter.stage === evaluated.stage.label) &&
     (filter.issuesOnly
@@ -116,6 +172,9 @@ export function matchesDeliveryWorkStageAndQueue(
 
 // Public scoped read seam. The route supplies current server policy scope.
 // All intersections and both totals precede pagination. No provider or writes.
+// `reminderBefore` (batas eksklusif 00.00 WIB dari `getPackingWindow`) memakai
+// predikat tahap/antrean yang sama dengan penghitung harian — lihat
+// `@/features/orders/count-packing-orders-repository`.
 export async function listDeliveryWork(database: typeof appDb, input: {
   scope: { mode: "own"; branchId: string } | { mode: "all" };
   branchId?: string | null;
@@ -127,6 +186,7 @@ export async function listDeliveryWork(database: typeof appDb, input: {
   to?: string | null;
   page: number;
   orderIds?: string[];
+  reminderBefore?: Date | null;
 }) {
   const conditions = buildDeliveryWorkSqlConditions(input);
   return database.transaction(async (tx) => {
@@ -148,7 +208,12 @@ export async function listDeliveryWork(database: typeof appDb, input: {
         stockReviewSet.has(row.order.id)
       );
       return { ...row.order, customer: row.customer, branch: row.branch, ...evaluated };
-    }).filter((row) => matchesDeliveryWorkStageAndQueue(row, input));
+    }).filter((row) => matchesDeliveryWorkStageAndQueue(row, {
+      stage: input.stage,
+      queue: input.queue,
+      issuesOnly: input.issuesOnly,
+      requireActionable: Boolean(input.reminderBefore),
+    }));
     const from = input.from ? new Date(`${input.from}T00:00:00Z`).getTime() : -Infinity;
     const to = input.to ? new Date(`${input.to}T00:00:00Z`).getTime() + 86400000 : Infinity;
     const matching = base.filter((row) => row.createdAt.getTime() >= from && row.createdAt.getTime() < to);

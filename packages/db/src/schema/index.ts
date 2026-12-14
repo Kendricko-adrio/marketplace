@@ -41,6 +41,10 @@ export * from "./discounts";
 // Notifications schema
 export * from "./notifications";
 
+// Packing reminders (Fase 7 #6): hasil pemeriksaan pengemasan pribadi per
+// admin per hari kalender WIB + klaim/progres harian yang idempoten.
+export * from "./packing-reminders";
+
 // Order communications (spec penyelarasan status/notifikasi/email): durable
 // fakta komunikasi + antrean pekerjaan email per (order, kind).
 export * from "./order-communications";

@@ -3,7 +3,12 @@
 import { useState } from "react";
 import Link from "next/link";
 import { Bell, BellOff, Volume2, Trash2, CheckCheck, Loader2 } from "lucide-react";
+import { toast } from "sonner";
 import { useNotifications } from "@/providers/notification-provider";
+import type { NotificationListItem } from "@/lib/notifications";
+import { PackingReminderContent } from "@/components/PackingReminderContent";
+import { isPackingReminderItem } from "@/features/packing-reminders/packing-reminder-feed-types";
+import { PACKING_REMINDER_LIST_URL } from "@/features/packing-reminders/packing-window";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -14,6 +19,11 @@ import {
 import { cn } from "@/lib/utils";
 
 const MAX_DROPDOWN_ITEMS = 10;
+
+/** Label baris untuk aksesibilitas — pengingat pengemasan tidak memakai judul order. */
+function itemRowLabel(n: NotificationListItem): string {
+  return isPackingReminderItem(n) ? "Pengingat pengemasan" : n.title;
+}
 
 export default function NotificationBell() {
   const {
@@ -30,8 +40,12 @@ export default function NotificationBell() {
   const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
     if (nextOpen && unreadCount > 0) {
-      // User decision: opening the bell marks all in-scope notifications as read.
-      markAllRead();
+      // User decision: opening the bell marks all in-scope notifications as read
+      // (termasuk pengingat pengemasan pribadi). Bila mutasi gagal, status dibaca
+      // ulang dari server oleh provider; beri tanda yang terlihat, bukan diam.
+      void markAllRead().then((ok) => {
+        if (!ok) toast.error("Status baca gagal diperbarui.");
+      });
     }
   };
 
@@ -105,26 +119,41 @@ export default function NotificationBell() {
                   )}
                 >
                   <div className="flex-1 min-w-0">
-                    <Link
-                      href={`/admin/orders/${n.orderId}`}
-                      className="block text-sm font-medium hover:underline"
-                      onClick={() => setOpen(false)}
-                    >
-                      {n.title}
-                    </Link>
-                    {n.message && (
-                      <p className="mt-0.5 text-xs text-muted-foreground line-clamp-2">
-                        {n.message}
-                      </p>
+                    {isPackingReminderItem(n) ? (
+                      <>
+                        <PackingReminderContent item={n} />
+                        <Link
+                          href={PACKING_REMINDER_LIST_URL}
+                          className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                          onClick={() => setOpen(false)}
+                        >
+                          Lihat pesanan
+                        </Link>
+                      </>
+                    ) : (
+                      <>
+                        <Link
+                          href={`/admin/orders/${n.orderId}`}
+                          className="block text-sm font-medium hover:underline"
+                          onClick={() => setOpen(false)}
+                        >
+                          {n.title}
+                        </Link>
+                        {n.message && (
+                          <p className="mt-0.5 text-xs text-muted-foreground line-clamp-2">
+                            {n.message}
+                          </p>
+                        )}
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {new Date(n.createdAt).toLocaleString("id-ID", {
+                            day: "numeric",
+                            month: "short",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
+                        </p>
+                      </>
                     )}
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      {new Date(n.createdAt).toLocaleString("id-ID", {
-                        day: "numeric",
-                        month: "short",
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </p>
                   </div>
                   <Button
                     variant="ghost"
@@ -132,7 +161,7 @@ export default function NotificationBell() {
                     className="h-6 w-6 shrink-0 text-muted-foreground hover:text-destructive"
                     onClick={() => handleDelete(n.id)}
                     disabled={deletingId === n.id}
-                    aria-label={`Hapus notifikasi ${n.title}`}
+                    aria-label={`Hapus notifikasi ${itemRowLabel(n)}`}
                   >
                     {deletingId === n.id ? (
                       <Loader2 className="h-3 w-3 animate-spin" />

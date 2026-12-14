@@ -1,5 +1,9 @@
 import { ORDER_STATUS_LABELS } from "@/lib/admin-labels";
-import { DELIVERY_QUEUES, type DeliveryQueue } from "@/lib/delivery-work-list";
+import {
+  DELIVERY_QUEUES,
+  PACKING_REMINDER_STAGE,
+  type DeliveryQueue,
+} from "@/lib/delivery-work-list";
 import { DELIVERY_STAGE_LABELS } from "@/lib/delivery-workflow";
 
 export interface OrderListFilters {
@@ -14,10 +18,12 @@ export interface OrderListFilters {
   pickupFrom: string | null;
   pickupTo: string | null;
   search: string | null;
+  /** Filter khusus pengingat pengemasan (Fase 7 #6): batas WIB dihitung server. */
+  reminder: "packing" | null;
 }
 
 const supported = new Set(["fulfillment", "queue", "stage", "status", "branchId",
-  "from", "to", "pickupFrom", "pickupTo", "issues", "search"]);
+  "from", "to", "pickupFrom", "pickupTo", "issues", "search", "reminder"]);
 
 function validDate(value: string) {
   return /^\d{4}-\d\d-\d\d$/.test(value) && Number.isFinite(Date.parse(value));
@@ -38,6 +44,32 @@ export function parseOrderListFilters(params: URLSearchParams, mode: "list" | "e
     (stage && !DELIVERY_STAGE_LABELS.includes(stage)) ||
     [from, to].some(value => value && !validDate(value)))) return null;
 
+  // Filter pengingat pengemasan: mode tidak dikenal, parameter berulang
+  // ambigu, dan kombinasi bertentangan (tab/antrean/tahap lain, rentang
+  // tanggal manual, atau filter lintas mode) ditolak — jangan pilih nilai
+  // pertama atau perluas hasil secara diam-diam. `issues` tetap boleh menyempit.
+  const reminderRaw = params.get("reminder");
+  let reminder: "packing" | null = null;
+  if (reminderRaw !== null) {
+    if (reminderRaw !== "packing") return null;
+    const ambiguousKeys = [
+      "reminder", "fulfillment", "queue", "stage", "status", "issues",
+      "from", "to", "pickupFrom", "pickupTo", "branchId", "search",
+    ];
+    if (ambiguousKeys.some((key) => params.getAll(key).length > 1)) return null;
+    if (
+      !delivery ||
+      queue !== "actionable" ||
+      stage !== PACKING_REMINDER_STAGE ||
+      from !== null ||
+      to !== null ||
+      status !== null ||
+      pickupFrom !== null ||
+      pickupTo !== null
+    ) return null;
+    reminder = "packing";
+  }
+
   if (mode === "export") {
     for (const [key, value] of params) {
       if (key === "page" || key === "limit") continue;
@@ -54,6 +86,6 @@ export function parseOrderListFilters(params: URLSearchParams, mode: "list" | "e
   return {
     fulfillment, queue: delivery ? queue as DeliveryQueue : "actionable", stage, status,
     issuesOnly: issues === "1" || issues === "true", branchId: params.get("branchId"),
-    from, to, pickupFrom, pickupTo, search: params.get("search"),
+    from, to, pickupFrom, pickupTo, search: params.get("search"), reminder,
   };
 }

@@ -62,6 +62,31 @@ deployment/
 | 23 | [order-communications.md](order-communications.md) | Cron komunikasi order (proyeksi fakta + antrean email/retry) |
 | 24 | [first-production-deployment.md](first-production-deployment.md) | Bootstrap production pertama: preflight → migrate → seed referensi → Owner → full import Jubelio → verifier, recovery dan gate go-live |
 
+## Pengingat pengemasan (cron harian 08.00 WIB — Fase 7 #6)
+
+Runbook operasional untuk pengingat pengemasan harian admin. Fitur ini sudah diimplementasikan, tetapi **belum diaktifkan di environment manapun** — pemasangan cron, sinkronisasi DB remote dan akses server memerlukan izin tersendiri.
+
+**Prasyarat (urutan wajib):**
+
+1. Migration `0061_secret_thunderbolt.sql` (tabel `packing_reminder_run` + `packing_reminder_recipient`) **harus diterapkan sebelum** versi aplikasi admin yang membaca feed notifikasi di-deploy — sebaliknya halaman notifikasi/lonceng admin akan mengalami error 500 pada feed sampai schema tersedia.
+2. `CRON_SECRET` terisi di env admin (sudah ada di `.env.example`, `deployment/staging/.env.example` dan `deployment/production/.env.example`) dengan nilai yang sama untuk wrapper cron dan container admin.
+
+**Pemasangan:**
+
+- Wrapper: `deployment/common/cron/packing-reminders.sh` — dipanggil tiap menit; job sendiri yang menentukan jendela 08.00 WIB. Contoh jadwal siap pakai: `deployment/staging/packing-reminders.cron` dan `deployment/production/packing-reminders.cron` (berkas contoh — tidak ada pemasangan otomatis).
+- Pemakaian: `packing-reminders.sh --url https://<admin-host> --env-file <env admin> --log-dir <dir log>`. Secret dibaca dari env/`.env`, tidak pernah berada di argv/crontab/log (header dikirim lewat file konfigurasi curl sementara bermode 0600 yang dihapus saat keluar).
+- Wrapper menulis satu baris hasil per pemanggilan ke `<log-dir>/marketplace-packing-reminders-YYYY-MM-DD.log` dan membersihkan log lebih tua dari `--retention-days` (default 7).
+
+**Retry aman (idempoten):**
+
+- Sebelum 08.00 WIB → job no-op. Setelah hasil harian lengkap → no-op **tanpa memindai ulang order**. Endpoint `POST /api/cron/packing-reminders` aman dipanggil berulang kapan pun: kegagalan/timeout/resp hilang hanya menyisakan penerima `pending`, dan pemicu berikutnya dalam hari WIB yang sama hanya melanjutkan sisa batch (batas 200 penerima per pass) tanpa mengirim ulang ringkasan yang sudah berhasil dan tanpa me-reset status baca/hapus admin.
+- Tidak ada susulan untuk tanggal yang sudah lewat — bila pemulihan terjadi besok, job menunggu jendela 08.00 WIB hari baru.
+- Respons non-200 (401/503) atau baris log `success: false` = tanda gagal; koreksi penyebab (env/DB) lalu biarkan pemicu menit berikutnya menyusul sendiri.
+
+**Menghentikan pengiriman:** komentari/nonaktifkan baris cron saja. Hasil harian yang sudah tersimpan **tidak dihapus** oleh job ataupun pemicu berikutnya, notifikasi order biasa tidak terpengaruh, dan feed tidak mengirim ulang hari-hari yang sudah lengkap. Tidak perlu mengubah DB untuk berhenti.
+
+**Monitoring:** log aplikasi `packing-reminders-run` (info hasil per pass: jumlah penerima, positif, nol, dilewati, durasi, tanggal bisnis) dan `packing-reminders-cron` (error tanpa rahasia). Uji wrapper tanpa jaringan nyata: `bash deployment/common/cron/packing-reminders.test.sh`.
+
 ## Cutover staging fase 2
 
 Untuk upgrade staging lama ke tenant sandbox dengan data baru, ikuti

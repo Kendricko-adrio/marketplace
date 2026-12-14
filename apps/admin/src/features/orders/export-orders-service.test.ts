@@ -23,6 +23,7 @@ const baseFilters: OrderListFilters = {
   pickupFrom: null,
   pickupTo: null,
   search: null,
+  reminder: null,
 };
 
 function makeRow(orderId: string, itemLabel: string): OrderExportRow {

@@ -83,10 +83,10 @@ ADRs dan referensi arsitektur permanen tetap berada di `docs/`.
 | Menu, size, harga dan filter katalog | [Filter katalog](features/filter-katalog.md) · [Infinite scroll](features/infinite-scroll.md) |
 | Home delivery lifecycle | [`docs/features/home-delivery.md`](features/home-delivery.md) |
 | Delivery follow-up | [`docs/features/delivery-follow-up.md`](features/delivery-follow-up.md) |
-| Komunikasi order (status, notifikasi admin, email + retry) | [`docs/features/order-communications.md`](features/order-communications.md) |
+| Komunikasi order (status, notifikasi admin, email + retry) | [`docs/features/order-communications.md`](features/order-communications.md) · Notifikasi admin realtime: [`docs/features/notifications.md`](features/notifications.md) (termasuk pengingat pengemasan harian 08.00 WIB Fase 7 #6) |
 | Delivery handoff and tracking | [`docs/features/delivery-tracking.md`](features/delivery-tracking.md) |
 | Delivery packing and booking | [`docs/features/delivery-fulfillment.md`](features/delivery-fulfillment.md) |
-| Guided admin delivery workflow | [`docs/features/admin-delivery-workflow.md`](features/admin-delivery-workflow.md) |
+| Guided admin delivery workflow | [`docs/features/admin-delivery-workflow.md`](features/admin-delivery-workflow.md) (termasuk filter `reminder=packing` pengingat pengemasan Fase 7 #6) |
 | Delivery orders and settlement | [`docs/features/delivery-orders.md`](features/delivery-orders.md) |
 | Delivery checkout quotes | [`docs/features/delivery-quotes.md`](features/delivery-quotes.md) |
 | Versioned checkout pricing (money snapshot, PPN goods-only, provider payable) | [`docs/features/versioned-checkout-pricing.md`](features/versioned-checkout-pricing.md) |

@@ -92,6 +92,40 @@ describe("filter parity helpers", () => {
     expect(allParams.has("queue")).toBe(false);
     expect(allParams.has("pickupFrom")).toBe(false);
   });
+
+  it("meneruskan reminder=packing dari URL daftar ke query export dan menjaga paritas", () => {
+    const reminderParams = buildOrderExportSearchParams(
+      extractOrderExportFilters(
+        new URLSearchParams(
+          "tab=delivery&queue=actionable&stage=Siapkan%20barang&reminder=packing&search=ORD&page=2",
+        ),
+      ),
+    );
+    expect(reminderParams.get("fulfillment")).toBe("delivery");
+    expect(reminderParams.get("queue")).toBe("actionable");
+    expect(reminderParams.get("stage")).toBe("Siapkan barang");
+    expect(reminderParams.get("reminder")).toBe("packing");
+    expect(reminderParams.has("page")).toBe(false);
+    expect(reminderParams.has("limit")).toBe(false);
+
+    // Nilai reminder lain tidak pernah diteruskan (server menolaknya).
+    const unknownParams = buildOrderExportSearchParams(
+      extractOrderExportFilters(
+        new URLSearchParams(
+          "tab=delivery&queue=actionable&stage=Siapkan%20barang&reminder=daily",
+        ),
+      ),
+    );
+    expect(unknownParams.has("reminder")).toBe(false);
+
+    // Tab bukan delivery tidak membawa reminder.
+    const pickupParams = buildOrderExportSearchParams(
+      extractOrderExportFilters(
+        new URLSearchParams("tab=pickup&reminder=packing"),
+      ),
+    );
+    expect(pickupParams.has("reminder")).toBe(false);
+  });
 });
 
 describe("formatOrderExportFilename & formatOrderExportProgress", () => {

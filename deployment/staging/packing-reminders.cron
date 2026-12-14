@@ -1,0 +1,15 @@
+# Jadwal cron STAGING untuk pengingat pengemasan (Fase 7 #6). Berkas ini
+# HANYA contoh konfigurasi — tidak ada pemasangan cron, akses remote, atau
+# deployment yang dilakukan agent.
+#
+# Prasyarat: migration packing_reminder_run + packing_reminder_recipient
+# (0061) sudah diterapkan, dan env CRON_SECRET tersedia di file env
+# (docker-compose admin menerima nilai yang sama).
+#
+# Endpoint admin POST /api/cron/packing-reminders memakai header X-Cron-Secret
+# dengan CRON_SECRET yang sama dengan cron store. Pemicu tiap menit: sebelum
+# 08.00 WIB job no-op, setelah hasil harian lengkap job no-op, penyusulan dalam
+# hari WIB yang sama hanya memproses penerima yang belum tuntas.
+# Menghentikan pengiriman: komentari baris ini — hasil harian yang sudah
+# tersimpan tidak dihapus oleh job ataupun pemicu berikutnya.
+* * * * * /home/ops/marketplace/deployment/common/cron/packing-reminders.sh --url https://dev-admin.adfsport.cloud --env-file /home/ops/marketplace/deployment/staging/.env --log-dir /home/ops/log/marketplace-packing-reminders/staging

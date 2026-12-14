@@ -49,6 +49,9 @@ const GROUP_DLV_FILTERED = `${DLVGRP_TAG}-grp`;
 const ORDER_DLV_GRP_NEW_BLOCKED = `${DLVGRP_TAG}-new-blocked`;
 const ORDER_DLV_GRP_OLD_ACTIONABLE = `${DLVGRP_TAG}-old-act`;
 const ORDER_DLV_MID_ACTIONABLE = `${DLVGRP_TAG}-mid-act`;
+// Fase 7 #6: delivery belum pernah lunas — kandidat SQL reminder, ditolak
+// tahap (pending) dan ever-paid; pengaman ganda jalur export pengingat.
+const ORDER_DLV_NEVER_PAID = `${DLVGRP_TAG}-neverpaid`;
 
 // >20 orders parity fixture across 3 tabs (AC2)
 const BULK_TAG = `${PREFIX}-bulk`;
@@ -74,6 +77,7 @@ function defaultFilters(overrides: Partial<OrderListFilters> = {}): OrderListFil
     pickupFrom: null,
     pickupTo: null,
     search: PREFIX,
+    reminder: null,
     ...overrides,
   };
 }
@@ -215,10 +219,21 @@ async function insertVerifiedDeliverySettlement(
   );
 }
 
-async function collectRows(filters: OrderListFilters, batchSize?: number) {
+async function collectRows(
+  filters: OrderListFilters,
+  batchSize?: number,
+  now?: () => Date
+) {
   const ac = new AbortController();
   const rows = [];
-  for await (const row of readOrderExportRows(filters, ac.signal, batchSize, testDb!)) {
+  for await (const row of readOrderExportRows(
+    filters,
+    ac.signal,
+    batchSize,
+    testDb!,
+    undefined,
+    now ?? (() => new Date())
+  )) {
     rows.push(row);
   }
   return rows;
@@ -461,6 +476,43 @@ describe.skipIf(!enabled)("order-export-repository (PostgreSQL)", () => {
       );
       await insertVerifiedDeliverySettlement(id, 100 + i);
     }
+
+    // Fase 7 #6: delivery belum pernah lunas, dibuat sebelum batas pengingat
+    // manapun — harus ditolak ever-paid (dan tahap: pending tidak pernah
+    // actionable) sehingga tidak pernah bocor ke export pengingat.
+    await pool.query(
+      `INSERT INTO orders (
+        id, user_id, branch_id, status, payment_method, payment_status,
+        contact_phone, contact_email,
+        subtotal, shipping_cost, discount, service_fee, ppn_rate, ppn_amount, total,
+        pricing_contract_version, pricing_engine_version, provider_contract_version, pricing_currency,
+        source_goods_subtotal, markdown_total, net_goods, shipping_before_subsidy, shipping_subsidy,
+        merchant_funding, taxable_base, expected_provider_payable, pricing_snapshot,
+        fulfillment_method, delivery_snapshot, created_at
+      ) VALUES (
+        $1, $2, $3, 'pending_payment', NULL, 'pending', '081111111111', $4,
+        200000, 15000, 0, 0, 0, 0, 215000,
+        1, 1, 2, 'IDR',
+        200000, 0, 200000, 15000, 0,
+        0, 200000, 215000, $5::jsonb,
+        'delivery', $6::jsonb, '2026-12-13T12:00:00Z'
+      )`,
+      [
+        ORDER_DLV_NEVER_PAID,
+        CLIENT_ID,
+        BRANCH_JKT,
+        `${PREFIX}@example.test`,
+        JSON.stringify(snapDelivery),
+        JSON.stringify(dlvSnapJkt),
+      ]
+    );
+    await pool.query(
+      `INSERT INTO order_item (
+        id, order_id, variant_id, product_name, variant_info, price, quantity,
+        pricing_contract_version, source_unit_price, markdown_amount, goods_discount_amount, net_line_amount, created_at
+      ) VALUES ($1, $2, $3, 'Sepatu Belum Lunas', NULL, 200000, 1, 1, 200000, 0, 0, 200000, '2026-12-13T12:00:01Z')`,
+      [`${ORDER_DLV_NEVER_PAID}-item`, ORDER_DLV_NEVER_PAID, VAR_SEPATU]
+    );
 
     // Group manual promo that ONLY allocates to Jakarta (not Bandung!)
     await pool.query(
@@ -739,5 +791,46 @@ describe.skipIf(!enabled)("order-export-repository (PostgreSQL)", () => {
       2
     );
     await expect(iter.next()).rejects.toThrow(OrderExportCapacityError);
+  });
+
+  it("reminder=packing (Fase 7 #6): batas WIB dari now server, tahap Siapkan barang, dan ever-paid tetap berlaku (AC10)", async () => {
+    const reminderFilters = defaultFilters({
+      fulfillment: "delivery",
+      queue: "actionable",
+      stage: "Siapkan barang",
+      reminder: "packing",
+      search: DLVGRP_TAG,
+    });
+
+    // Pemeriksaan lebar 15 Des 08.00 WIB → batas eksklusif 15 Des 00.00 WIB
+    // (2026-12-14T17:00Z). NEW_BLOCKED dibuat 14 Des 17.00 WIB
+    // (2026-12-14T10:00Z), SEBELUM batas, namun terblokir → ditolak tahap,
+    // bukan oleh batas. NEVER_PAID (dibuat 13 Des 19.00 WIB) delivery belum
+    // lunas → ditolak ever-paid/tahap. Urutan emit: pesanan lolos terbaru
+    // dahulu → MID (13 Des 17.00 WIB) sebelum OLD (12 Des 17.00 WIB).
+    const wide = await collectRows(
+      reminderFilters,
+      2,
+      () => new Date("2026-12-15T01:00:00.000Z")
+    );
+    expect(wide.map((r) => r[0])).toEqual([
+      ORDER_DLV_MID_ACTIONABLE,
+      ORDER_DLV_GRP_OLD_ACTIONABLE,
+    ]);
+    expect(wide.map((r) => r[0])).not.toContain(ORDER_DLV_GRP_NEW_BLOCKED);
+    expect(wide.map((r) => r[0])).not.toContain(ORDER_DLV_NEVER_PAID);
+    // Anggota grup yang lolos menandai cakupan parsial (1 dari 2 order grup).
+    expect(wide[1][5]).toBe(GROUP_DLV_FILTERED);
+    expect(wide[1][7]).toBe("Sebagian order grup masuk filter");
+
+    // Pemeriksaan sempit 13 Des 17.30 WIB (2026-12-13T10:30Z) → batas 13 Des
+    // 00.00 WIB (2026-12-12T17:00Z): MID dibuat 13 Des 17.00 WIB, SETELAH
+    // 00.00 WIB hari pemeriksaan → hanya OLD_ACTIONABLE tersisa.
+    const tight = await collectRows(
+      reminderFilters,
+      2,
+      () => new Date("2026-12-13T10:30:00.000Z")
+    );
+    expect(tight.map((r) => r[0])).toEqual([ORDER_DLV_GRP_OLD_ACTIONABLE]);
   });
 });

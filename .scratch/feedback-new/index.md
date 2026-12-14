@@ -16,7 +16,7 @@ Fase 1 mengumpulkan pertanyaan yang cukup dijawab dengan informasi. Fase 2–7 h
 
 | Plan | Status | Persetujuan dan batas eksekusi |
 |---|---|---|
-| [Spec dan rencana rollout staging](plan/rollout-staging.md) | Draft | 2026-12-14 — gate Fase 7 lulus (`172839c`) · cron staging tetap termasuk rollout. Verifikasi mode wrapper `100755` pada commit target dan izin eksekusi di host sebelum aktivasi. Menunggu persetujuan dokumen lengkap; belum ada eksekusi atau bukti server. |
+| [Spec dan rencana rollout staging](plan/rollout-staging.md) | Done | 2026-12-14 — Pemilik menyetujui rilis penuh dan retry setelah perbaikan `0059`. [R1–R7 Verified](ticket/verifikasi-rollout-staging.md) · `bca7a4d` aktif, 62 migrasi cocok, store/admin healthy, cron otomatis OK dua kali. |
 
 ## Keputusan di luar pekerjaan aktif
 

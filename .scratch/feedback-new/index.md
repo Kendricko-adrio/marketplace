@@ -12,6 +12,12 @@ Fase 1 mengumpulkan pertanyaan yang cukup dijawab dengan informasi. Fase 2–7 h
 | [Fase 6](fase-6/README.md) | Target voucher berdasarkan brand atau produk | #8 | [Done](fase-6/plan/target-voucher-brand-dan-produk.md) — 2026-12-13 · [AC1–AC12 Verified](fase-6/ticket/verifikasi.md), typecheck admin & store lulus, unit+DB `2.830` lulus / `39` skip (`244` file lulus, `4` skip), mock E2E `33/33`, non-mock `target-voucher.spec.ts` `4/4` (provider lokal, DB disposable `marketplace_discounts_test_f6_t4x`), dan review manual UX 9 screenshot (`360×800`, `768×1024`, `1280×800`). DB development lokal belum diubah; rollout terpisah (schema → semua reader → publish). |
 | [Fase 7](fase-7/README.md) | Pengingat Pengemasan | #6 | [Done](fase-7/plan/pengingat-pengemasan.md) — 2026-12-14 · [AC1–AC12 Verified](fase-7/ticket/verifikasi-pengingat-pengemasan.md): typecheck admin dan wrapper cron lulus; unit serial 2.944 lulus / 39 dilewati; E2E standar 7/7, mock 17/17; review Chromium 360/768/1280 px. DB dev/remote tidak diubah; rollout dan aktivasi cron terpisah. |
 
+## Rilis lintas fase
+
+| Plan | Status | Persetujuan dan batas eksekusi |
+|---|---|---|
+| [Spec dan rencana rollout staging](plan/rollout-staging.md) | Draft | 2026-12-14 — gate Fase 7 lulus (`172839c`) · cron staging tetap termasuk rollout. Verifikasi mode wrapper `100755` pada commit target dan izin eksekusi di host sebelum aktivasi. Menunggu persetujuan dokumen lengkap; belum ada eksekusi atau bukti server. |
+
 ## Keputusan di luar pekerjaan aktif
 
 - #5 Diabaikan sesuai arahan pengguna karena [filter kategori](../../apps/store/src/features/products/list-storefront-categories.ts) sudah mensyaratkan [stok yang bisa dijual](../../apps/store/src/lib/storefront-stock.ts) di setidaknya satu cabang aktif yang terhubung ke Jubelio. Dasar: pemeriksaan kode, bukan UAT.
